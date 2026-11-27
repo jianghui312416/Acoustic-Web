@@ -2,10 +2,16 @@
   <div ref="rootEl" class="tl-volume-root" :class="{ 'module-open': sidebarOpen, 'terrain-mode': viewMode === 'terrain', 'terrain-leaving': terrainLeaving }">
     <div id="earthContainer" ref="cesiumContainer" class="cesium-container"></div>
 
+    <!-- 侧边栏收起时，全球 / 场景预览都显示半透明公司图标。 -->
+    <div v-if="sidebarCollapsed" class="scene-brand-watermark" aria-hidden="true">
+      <img src="/branding/xingtu-shenhai.svg" alt="" />
+    </div>
+
     <TerrainGlobeSelector
       v-if="viewerReady"
       :active="viewMode === 'globe' && !terrainLeaving"
       :viewer="activeViewer"
+      :sidebar-collapsed="sidebarCollapsed"
       :selection-bounds="globeSelection"
       :return-active="terrainReturnAvailable"
       @load="loadGlobeTerrain"
@@ -27,6 +33,10 @@
       @station-run="runAtTerrainStation" @station-parameters="loadTerrainStationParameters"
       @station-pick="syncSimulationLocationFromTerrain"
       @receiver-pick="pickHydrophoneLocation"
+      @receiver-select="selectMeasurementPoint"
+      @receiver-move="updateHydrophonePosition"
+      @receiver-update="updateHydrophonePosition"
+      @receiver-delete="deleteMeasurementPoint"
       @load-terrain="syncSimulationSourceToBoundsCenter"
       :viewer="activeViewer"
       :initial-center="{ lon: calcParams.coordX, lat: calcParams.coordY }"
@@ -35,6 +45,8 @@
       :texture="terrainTexture"
       :source="terrainRunVisible ? terrainSource : null"
       :receiver="receiverArrayMarker"
+      :receivers="measurementPoints"
+      :active-receiver-id="activeMeasurementId"
       :receiver-placed="hydrophoneReceiverReady"
       :radius-km="terrainRadiusKm"
       :ray-data="profileTerrainRayData"
@@ -144,11 +156,13 @@
       signal-channel="receiver"
       window-role="receiver"
       :audio-url="signalReceiverAudioUrl"
-      :backend-clip-path="signalTransmissionSession.result?.files?.receiver_monitor_wav || ''"
-      :waveform="signalReceiverWaveform"
+      :backend-clip-path="activeReceiverResult?.files?.receiver_monitor_wav || signalTransmissionSession.result?.files?.receiver_monitor_wav || ''"
+      :receivers="measurementPoints"
+      :active-receiver-id="activeMeasurementId"
+      :waveform="receiverWaveformProp"
       :show-waveform="signalTransmissionControls.showWaveform"
       :waveform-minimized="vesselWaveformMinimized"
-      :spectrogram="receiverDisplaySpectrogram"
+      :spectrogram="receiverSpectrogramProp"
       :frequency-scale="signalTransmissionControls.spectrogramFrequencyScale"
       :show-spectrogram="signalTransmissionControls.showTimeFrequency"
       :spectrogram-minimized="vesselSpectrogramMinimized"
@@ -164,13 +178,14 @@
       :busy="vesselPlaybackBusy"
       :status-text="vesselPlaybackStatus"
       :error-text="vesselPlaybackError"
-      :receiver-metrics="signalTransmissionSession.result?.metrics"
+      :receiver-metrics="activeReceiverResult?.metrics"
       :vessel="vesselPlaybackVessel"
       :source-spectrum="vesselPlaybackSpectrum"
       :propagation-model="vesselPlaybackModel"
       @update:time="setVesselPlaybackTime"
       @update:playing="setVesselPlaybackPlaying"
       @update:rate="vesselPlaybackRate = $event"
+      @select-receiver="selectMeasurementPoint"
       @minimize-waveform="minimizeTerrainWindow('waveform')"
       @close-waveform="closeTerrainWindow('waveform')"
       @minimize-spectrogram="minimizeTerrainWindow('spectrogram')"
@@ -186,10 +201,10 @@
       window-role="source"
       :audio-url="signalSourceAudioUrl"
       :backend-clip-path="signalTransmissionSession.result?.files?.source_monitor_wav || ''"
-      :waveform="signalSourceWaveform"
+      :waveform="sourceWaveformProp"
       :show-waveform="signalTransmissionControls.showSourceWaveform"
       :waveform-minimized="sourceWaveformMinimized"
-      :spectrogram="signalSourceSpectrogram"
+      :spectrogram="sourceSpectrogramProp"
       :frequency-scale="signalTransmissionControls.spectrogramFrequencyScale"
       :show-spectrogram="signalTransmissionControls.showSourceTimeFrequency"
       :spectrogram-minimized="sourceSpectrogramMinimized"
@@ -1339,6 +1354,7 @@ import {
   rollingBackendWaveformSeries,
 } from '@/modules/acoustic/signalTransmissionNoise.js'
 import {
+  TRACK_ROUTE_COLORS,
   clearTrackPoints,
   ensureDrawingTrackRoute,
   restoreTrackPoints,
@@ -1451,6 +1467,7 @@ import { adapt3dRayResponseToAzimuths } from '@/utils/threeDRayAdapter.js'
 const props = defineProps({
   activeSubmoduleId: { type: String, default: '3d' },
   sidebarOpen: { type: Boolean, default: false },
+  sidebarCollapsed: { type: Boolean, default: false },
   submoduleSelectionVersion: { type: Number, default: 0 },
   viewMode: { type: String, default: 'globe' },
   runToken: { type: Number, default: 0 },
@@ -1507,8 +1524,8 @@ const terrainNoiseMinimized = ref(false)
 const terrainSource = ref({ lon: 116, lat: 16, depth: 150 })
 /** 默认地形框边长 100 km×100 km；acousticTerrainBounds 按 6× 半径展开。 */
 const DEFAULT_TERRAIN_SPAN_KM = 100
-/** 到达结构保持 50 m 精度；三维声场体每 500 m 更新一次，避免重复重算。 */
-const SIGNAL_ARRIVAL_WAYPOINT_SPACING_M = 50
+/** Bellhop 到达结构每海里重算一次；相邻站位之间由后端按传播路径连续插值。 */
+const SIGNAL_ARRIVAL_WAYPOINT_SPACING_M = 1852
 /** 后端有四个独立声场进程；航迹点按四个一组提交，避免结果无限堆积在浏览器内存。 */
 const TRACK_FIELD_CONCURRENCY = 4
 const terrainRadiusKm = ref(DEFAULT_TERRAIN_SPAN_KM / 6)
@@ -2389,7 +2406,10 @@ function closeTerrainRun() {
   terrainSliceOpen.value = false
   terrainProfileOpen.value = false
   try { soundField?.destroy?.() } catch {}
-  soundField = viewer ? new SoundField(viewer, { depthExaggeration: depthExaggeration.value }) : null
+  soundField = viewer ? new SoundField(viewer, {
+    depthExaggeration: depthExaggeration.value,
+    renderVolume: false,
+  }) : null
   volumeData.value = null
   raySourceData.value = null
   currentVolumeTexture = null
@@ -2758,6 +2778,82 @@ const hydrophoneReceiverReady = computed(() => {
     && lon >= -180 && lon <= 180
     && lat >= -90 && lat <= 90
 })
+
+/** 多个测量点（测量航迹）；receiverArrayMarker 始终镜像当前选中的测量点。 */
+const measurementPoints = ref([])
+const activeMeasurementId = ref('')
+let measurementPointSeq = 0
+function newMeasurementPointId() {
+  measurementPointSeq += 1
+  return `measure-${Date.now().toString(36)}-${measurementPointSeq}`
+}
+function activeMeasurementPoint() {
+  return measurementPoints.value.find(point => point.id === activeMeasurementId.value) || null
+}
+function selectMeasurementPoint(id) {
+  const target = measurementPoints.value.find(point => point.id === String(id || ''))
+  if (!target) return false
+  activeMeasurementId.value = target.id
+  receiverArrayMarker.value = { ...target }
+  hydrophonePlaced.value = true
+  refreshPickMarkers()
+  viewer?.scene?.requestRender?.()
+  return true
+}
+function addMeasurementPointFromTerrain(point) {
+  const lon = Number(point?.lon ?? point?.longitude)
+  const lat = Number(point?.lat ?? point?.latitude)
+  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return false
+  const depth = Math.max(0.01, Number(signalTransmissionControls.receiverDepthM) || Number(point?.depthM) || 30)
+  const next = {
+    id: newMeasurementPointId(),
+    lon: Number(lon.toFixed(6)),
+    lat: Number(lat.toFixed(6)),
+    depthM: depth,
+  }
+  measurementPoints.value = [...measurementPoints.value, next]
+  activeMeasurementId.value = next.id
+  receiverArrayMarker.value = { ...next }
+  signalTransmissionControls.receiverDepthM = depth
+  calcParams.value.receiverX = Number(lon.toFixed(4))
+  calcParams.value.receiverY = Number(lat.toFixed(4))
+  hydrophonePlaced.value = true
+  refreshPickMarkers()
+  viewer?.scene?.requestRender?.()
+  return true
+}
+function deleteMeasurementPoint(id) {
+  const target = String(id || '')
+  if (!target) return
+  const remaining = measurementPoints.value.filter(point => point.id !== target)
+  measurementPoints.value = remaining
+  if (activeMeasurementId.value === target) {
+    const next = remaining[remaining.length - 1] || null
+    activeMeasurementId.value = next ? next.id : ''
+    receiverArrayMarker.value = next ? { ...next } : null
+    if (!next) hydrophonePlaced.value = false
+  }
+  refreshPickMarkers()
+  viewer?.scene?.requestRender?.()
+}
+// 其它入口（切片接收位置、缓存恢复、默认点）直接写 receiverArrayMarker 时同步到列表。
+watch(receiverArrayMarker, (marker) => {
+  if (!marker) return
+  const lon = Number(marker.lon)
+  const lat = Number(marker.lat)
+  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return
+  const depthM = Math.max(0, Number(marker.depthM) || 0)
+  const hasActive = measurementPoints.value.some(point => point.id === activeMeasurementId.value)
+  if (!hasActive) {
+    const point = { id: newMeasurementPointId(), lon, lat, depthM }
+    measurementPoints.value = [...measurementPoints.value, point]
+    activeMeasurementId.value = point.id
+    return
+  }
+  measurementPoints.value = measurementPoints.value.map(point => (
+    point.id === activeMeasurementId.value ? { ...point, lon, lat, depthM } : point
+  ))
+}, { deep: true })
 const vesselPlaybackOpen = ref(false)
 const vesselPlaybackPlaying = ref(false)
 const vesselPlaybackRate = ref(1)
@@ -2783,9 +2879,16 @@ const vesselReceiverDistancesM = ref([])
 const vesselFieldCache = new Map()
 const vesselFieldRequests = new Map()
 const REALTIME_PREVIEW_DURATION_S = 24 * 60 * 60
+/**
+ * 播放时钟每帧推进，但响应式时间/图表只按 10 Hz 提交。
+ * 时频图每帧滚动会同时触发 4 份滚动数据重建与画布重绘，是完整链路播放卡顿的主因。
+ */
+const PLAYBACK_UI_INTERVAL_S = 0.1
 let vesselPlaybackGeneration = 0
 let vesselPlaybackRaf = 0
 let vesselPlaybackLastFrameAt = 0
+/** 非响应式的精确播放时钟；`vesselPlaybackTimeS` 是它按 UI 频率提交的快照。 */
+let vesselPlaybackClockS = 0
 /** 从信号/航迹播放切回普通地形声场时，下一次计算不要再次进入船舶航迹仿真。 */
 let skipVesselSimulationOnce = false
 const signalPlaybackMode = computed(() => Boolean(
@@ -2868,8 +2971,14 @@ const spectrogramFrequencyBounds = computed(() => ({
   maximumHz: Math.max(20, Number(signalTransmissionControls.sampleRate) / 2 || 24000),
 }))
 // 完整传输链路的四个图只消费后端结果；前端负责格式转换和绘制。
+const activeReceiverResult = computed(() => {
+  const receivers = signalTransmissionSession.result?.receiver_results
+  if (!Array.isArray(receivers) || !receivers.length) return signalTransmissionSession.result
+  const activeId = String(activeMeasurementId.value || '')
+  return receivers.find(receiver => String(receiver?.receiver_id || '') === activeId) || receivers[0]
+})
 const sourceBackendMatrix = computed(() => backendSpectrogramMatrix(signalTransmissionSession.result?.spectrograms?.source_pressure))
-const receiverBackendMatrix = computed(() => backendSpectrogramMatrix(signalTransmissionSession.result?.spectrograms?.adc_calibrated_pressure))
+const receiverBackendMatrix = computed(() => backendSpectrogramMatrix(activeReceiverResult.value?.spectrograms?.adc_calibrated_pressure))
 const signalSourceSpectrogramData = computed(() => rollingBackendSpectrogramMatrix(
   sourceBackendMatrix.value,
   vesselPlaybackTimeS.value,
@@ -2886,7 +2995,7 @@ const signalSourceWaveform = computed(() => rollingBackendWaveformSeries(
   vesselTimeFrequencyWindowS.value,
 ))
 const signalReceiverWaveform = computed(() => rollingBackendWaveformSeries(
-  backendWaveformSeries(signalTransmissionSession.result?.waveforms?.adc_calibrated_pressure_pa),
+  backendWaveformSeries(activeReceiverResult.value?.waveforms?.adc_calibrated_pressure_pa),
   vesselPlaybackTimeS.value,
   vesselTimeFrequencyWindowS.value,
 ))
@@ -2964,6 +3073,42 @@ const signalSourceSpectrogram = computed(() => (
 ))
 const receiverDisplaySpectrogram = computed(() => (
   withSpectrogramColorRange(receiverSpectrogramData.value, signalSpectrogramColorRange.value)
+))
+/**
+ * 只有窗口真正可见时才把滚动数据交给图表组件。时频/波形每 0.1 s 都要从
+ * 后端缓冲区重新裁剪，窗口关闭或最小化时继续计算纯属浪费主线程。
+ */
+const receiverSpectrogramVisible = computed(() => (
+  receiverPlaybackPanelActive.value
+    && signalTransmissionControls.showTimeFrequency
+    && !vesselSpectrogramMinimized.value
+))
+const receiverWaveformVisible = computed(() => (
+  receiverPlaybackPanelActive.value
+    && signalTransmissionControls.showWaveform
+    && !vesselWaveformMinimized.value
+))
+const sourceSpectrogramVisible = computed(() => (
+  sourcePlaybackPanelActive.value
+    && signalTransmissionControls.showSourceTimeFrequency
+    && !sourceSpectrogramMinimized.value
+))
+const sourceWaveformVisible = computed(() => (
+  sourcePlaybackPanelActive.value
+    && signalTransmissionControls.showSourceWaveform
+    && !sourceWaveformMinimized.value
+))
+const receiverSpectrogramProp = computed(() => (
+  receiverSpectrogramVisible.value ? receiverDisplaySpectrogram.value : null
+))
+const receiverWaveformProp = computed(() => (
+  receiverWaveformVisible.value ? signalReceiverWaveform.value : null
+))
+const sourceSpectrogramProp = computed(() => (
+  sourceSpectrogramVisible.value ? signalSourceSpectrogram.value : null
+))
+const sourceWaveformProp = computed(() => (
+  sourceWaveformVisible.value ? signalSourceWaveform.value : null
 ))
 /** KeepAlive 恢复后让结果图重新布局/绘制（嵌套图表不一定收到 activated 钩子）。 */
 const chartRefreshToken = ref(0)
@@ -3189,6 +3334,8 @@ function captureWorkspaceSnapshot() {
     calcParams: calcParams.value,
     noiseParams: noiseParams.value,
     receiverArrayMarker: receiverArrayMarker.value,
+    measurementPoints: measurementPoints.value.map(point => ({ ...point })),
+    activeMeasurementId: activeMeasurementId.value,
     hydrophonePlaced: hydrophonePlaced.value,
     signalControls: Object.fromEntries(
       Object.keys(signalTransmissionControls).filter(key => key !== 'receiverReady')
@@ -3242,6 +3389,20 @@ async function applyWorkspaceSnapshot(snapshot) {
     Object.assign(noiseParams.value, snapshot.noiseParams)
   }
   receiverArrayMarker.value = snapshot.receiverArrayMarker || null
+  if (Array.isArray(snapshot.measurementPoints) && snapshot.measurementPoints.length) {
+    measurementPoints.value = snapshot.measurementPoints
+      .filter(point => Number.isFinite(Number(point?.lon)) && Number.isFinite(Number(point?.lat)))
+      .map(point => ({
+        id: String(point.id || newMeasurementPointId()),
+        lon: Number(point.lon),
+        lat: Number(point.lat),
+        depthM: Math.max(0, Number(point.depthM) || 30),
+      }))
+    const active = measurementPoints.value.find(point => point.id === String(snapshot.activeMeasurementId || ''))
+    activeMeasurementId.value = active ? active.id : (measurementPoints.value[0]?.id || '')
+    const selected = activeMeasurementPoint()
+    if (selected) receiverArrayMarker.value = { ...selected }
+  }
   hydrophonePlaced.value = Boolean(snapshot.hydrophonePlaced && receiverArrayMarker.value)
   if (snapshot.signalControls && typeof snapshot.signalControls === 'object') {
     for (const key of Object.keys(signalTransmissionControls)) {
@@ -3249,6 +3410,11 @@ async function applyWorkspaceSnapshot(snapshot) {
         signalTransmissionControls[key] = snapshot.signalControls[key]
       }
     }
+  }
+  // 旧快照可能同时保存了“发射航线设置”和“航线编辑”，互斥时以航线编辑为准，
+  // 否则会一直处于加点状态，点击航迹点无法打开参数卡片。
+  if (signalTransmissionControls.routeEditMode && signalTransmissionControls.selectTrackPoints) {
+    signalTransmissionControls.selectTrackPoints = false
   }
   // 先让“航迹点选择”开关的现有 watcher 完成清理，再写入记录中的权威航迹。
   await nextTick()
@@ -4793,10 +4959,12 @@ function refreshPickMarkers() {
 
   const rx = Number(calcParams.value.receiverX)
   const ry = Number(calcParams.value.receiverY)
+  // 只有真正布设过测量点才显示接收标识；打开“测量航迹设置”本身不再凭空出现默认点。
+  const hasReceiver = hydrophonePlaced.value
+    || Boolean(receiverArrayMarker.value)
+    || measurementPoints.value.length > 0
   const showReceiver = !has2dResult && (
-    hydrophonePlaced.value
-      ? !signalTransmissionControls.showReceiver
-      : (signalTransmissionControls.showReceiver || (show && analysisMode.value === '2d'))
+    hasReceiver || (show && analysisMode.value === '2d')
   )
   if (showReceiver && Number.isFinite(rx) && Number.isFinite(ry)) {
     upsertPickMarker('receiver', rx, ry, '#49e68b')
@@ -4850,9 +5018,53 @@ function applyHydrophoneLocation(lon, lat) {  const nextLon = Number(lon)
 function pickHydrophoneLocation(point) {
   if (!signalTransmissionControls.showReceiver || !point) return
   if (Number(point.elevation) >= 0) return
-  if (applyHydrophoneLocation(point.lon ?? point.longitude, point.lat ?? point.latitude)) {
-    signalTransmissionControls.showReceiver = false
+  // 保持“测量航迹设置”打开，连续点击可布设多个测量点。
+  addMeasurementPointFromTerrain({
+    lon: point.lon ?? point.longitude,
+    lat: point.lat ?? point.latitude,
+  })
+}
+
+/** 测量编辑：拖动或参数卡片更新测量点的经纬度/测量深度。 */
+function updateHydrophonePosition(patch = {}) {
+  if (!patch || typeof patch !== 'object') return false
+  const current = receiverArrayMarker.value || {}
+  const lon = Number(patch.lon ?? current.lon ?? calcParams.value.receiverX)
+  const lat = Number(patch.lat ?? current.lat ?? calcParams.value.receiverY)
+  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return false
+  const depthRaw = Number(
+    patch.depthM
+      ?? signalTransmissionControls.receiverDepthM
+      ?? current.depthM
+      ?? noiseParams.value.depth
+      ?? 30
+  )
+  const depth = Math.max(0.01, Number.isFinite(depthRaw) ? depthRaw : 30)
+  receiverArrayMarker.value = {
+    ...current,
+    lon: Number(lon.toFixed(6)),
+    lat: Number(lat.toFixed(6)),
+    depthM: depth,
+    rangeM: Number.isFinite(Number(current.rangeM))
+      ? Number(current.rangeM)
+      : Math.max(0, Number(routeDistanceNm.value) * 1852),
+    bearingDeg: Number.isFinite(Number(current.bearingDeg))
+      ? Number(current.bearingDeg)
+      : (Number(routeBearingDeg.value) || 0),
   }
+  signalTransmissionControls.receiverDepthM = depth
+  calcParams.value.receiverX = Number(lon.toFixed(4))
+  calcParams.value.receiverY = Number(lat.toFixed(4))
+  if (isNoiseMode.value) {
+    noiseParams.value.receiverX = Number(lon.toFixed(4))
+    noiseParams.value.receiverY = Number(lat.toFixed(4))
+    noiseParams.value.depth = depth
+    invalidateEnvironmentNoiseLink()
+  }
+  hydrophonePlaced.value = true
+  refreshPickMarkers()
+  viewer?.scene?.requestRender?.()
+  return true
 }
 
 /* ── 航迹点选择：全球视图在海洋区域单击落点，双击结束 ── */
@@ -4873,8 +5085,6 @@ function addTrackPointFeature(feature) {
   try { trackPointFeatures.push(feature.addTo(viewer.features) || feature) } catch {}
 }
 
-const TRACK_ROUTE_CESIUM_COLORS = ['#38d6ff', '#39e6d1', '#ff9d5c', '#65a8ff', '#f06fa9']
-
 function renderTrackPointFeatures() {
   if (!viewer?.features) return
   clearTrackPointFeatures()
@@ -4890,9 +5100,8 @@ function renderTrackPointFeatures() {
   }
   routes.forEach((route, routeIndex) => {
     const isActive = route.id === trackPointState.activeRouteId
-    const hex = isActive
-      ? TRACK_ROUTE_CESIUM_COLORS[0]
-      : TRACK_ROUTE_CESIUM_COLORS[(routeIndex + 1) % TRACK_ROUTE_CESIUM_COLORS.length]
+    // 同一航线所有航迹点共用一种颜色；不同航线按顺序取不同颜色。
+    const hex = TRACK_ROUTE_COLORS[routeIndex % TRACK_ROUTE_COLORS.length]
     const color = Cesium.Color.fromCssColorString(hex)
     const points = route.points
     for (const point of points) {
@@ -5034,6 +5243,21 @@ function trackPointSpeedKn(params, fallback) {
   return Math.min(60, Math.max(0.1, Number(value) || 0.1))
 }
 
+/** 把某条航线的独立发射信号参数整理成请求字段（缺省回退侧栏当前值）。 */
+function routeSignalFields(signal) {
+  const source = signal && typeof signal === 'object' ? signal : {}
+  return {
+    signal_type: source.signalType || signalTransmissionControls.signalType,
+    transmit_mode: source.transmitMode || signalTransmissionControls.transmitMode,
+    chirp_direction: source.chirpDirection || signalTransmissionControls.chirpDirection,
+    center_frequency_hz: Number(source.centerFrequencyHz) || Number(signalTransmissionControls.centerFrequencyHz) || 0,
+    bandwidth_hz: Number(source.bandwidthHz) || Number(signalTransmissionControls.bandwidthHz) || 0,
+    pulse_width_ms: Number(source.pulseWidthMs) || Number(signalTransmissionControls.pulseWidthMs) || 0,
+    pulse_repetition_ms: Number(source.pulseRepetitionMs) || Number(signalTransmissionControls.pulseRepetitionMs) || 0,
+    source_level_db: Number(source.sourceLevelDb) || Number(signalTransmissionControls.sourceLevelDb) || 0,
+  }
+}
+
 async function runSignalTransmission() {
   skipVesselSimulationOnce = false
   normalizeSignalTransmissionControls(signalTransmissionControls)
@@ -5065,6 +5289,7 @@ async function runSignalTransmission() {
         points: route.points,
         params: route.params,
         transmitTime: route.transmitTime,
+        signal: route.signal,
       }))
   const primaryRoute = transmissionRoutes[0]
   if (!selectedAisVessel.value && primaryRoute?.id) {
@@ -5092,6 +5317,17 @@ async function runSignalTransmission() {
   const sourceProfile = liveSignalSourceProfile.value
   const sourceDepth = Math.max(0.01, Number(sourceProfile.sourceDepthM) || Number(signalTransmissionControls.navigationDepthM) || Number(calcParams.value.srcDepth) || 1)
   const receiverDepth = Math.max(0.01, Number(signalTransmissionControls.receiverDepthM) || Number(receiver.depthM) || 30)
+  // 多测量点：优先提交全部测量点；没有列表时退回当前单个接收点。
+  const receiverList = (measurementPoints.value.length
+    ? measurementPoints.value
+    : [{ id: activeMeasurementId.value || 'primary', lon: receiverLon, lat: receiverLat, depthM: receiverDepth }])
+    .map(point => ({
+      id: String(point.id || ''),
+      lon: Number(point.lon),
+      lat: Number(point.lat),
+      depth_m: Math.max(0.01, Number(point.depthM) || receiverDepth),
+    }))
+    .filter(point => Number.isFinite(point.lon) && Number.isFinite(point.lat))
   const waterDepth = Math.max(1000, sourceDepth + 100, receiverDepth + 100)
   const depression = Math.min(90, Math.abs(Number(calcParams.value.grazingAngleMin) || 45))
   const elevation = Math.min(90, Math.abs(Number(calcParams.value.grazingAngleMax) || 45))
@@ -5110,6 +5346,8 @@ async function runSignalTransmission() {
   // 每条航线：起始发射时间 + 航迹点（每个点携带其之后航段的航速）。
   const sourceRoutes = transmissionRoutes.map(route => ({
     transmit_time: normalizeTransmitTimeString(route.transmitTime) || String(calcParams.value.time || ''),
+    // 每条航线可独立设置发射信号参数。
+    ...routeSignalFields(route.signal),
     points: route.points.map((point, index) => ({
       lon: Number(point.lon),
       lat: Number(point.lat),
@@ -5117,6 +5355,7 @@ async function runSignalTransmission() {
       speed_kn: trackPointSpeedKn(route.params[index], fallbackSpeedKn),
     })),
   }))
+  const primarySignal = routeSignalFields(primaryRoute?.signal)
   const primaryTransmitTime = normalizeTransmitTimeString(primaryRoute?.transmitTime) || calcParams.value.time
   const signalRequest = {
     channel_mode: 'waypoint',
@@ -5127,6 +5366,15 @@ async function runSignalTransmission() {
     source_band_levels_db: sourceBands.map(item => item.level),
     source_level_db: sourceProfile.broadbandSourceLevelDb,
     sample_rate: signalTransmissionControls.sampleRate,
+    // 发射信号参数：顶层取第一条航线（无航线时回退侧栏默认），每条航线的实际值在 source_routes 内。
+    signal_type: primarySignal.signal_type,
+    chirp_direction: primarySignal.chirp_direction,
+    transmit_mode: primarySignal.transmit_mode,
+    center_frequency_hz: primarySignal.center_frequency_hz,
+    bandwidth_hz: primarySignal.bandwidth_hz,
+    pulse_width_ms: primarySignal.pulse_width_ms,
+    pulse_repetition_ms: primarySignal.pulse_repetition_ms,
+    pulse_envelope: signalTransmissionControls.pulseEnvelope,
     // 固定声源时长；移动源由后端按完整航迹、航速确定发射时长。
     duration_s: Math.min(
       signalTransmissionControls.simulationDurationS,
@@ -5142,6 +5390,8 @@ async function runSignalTransmission() {
     receiver_lon: receiverLon,
     receiver_lat: receiverLat,
     receiver_depth_m: receiverDepth,
+    // 多测量点：[{ lon, lat, depth_m }]；单点字段仍保留兼容。
+    receivers: receiverList,
     water_depth_m: waterDepth,
     depression_angle_deg: depression,
     elevation_angle_deg: elevation,
@@ -5193,6 +5443,7 @@ function stopSignalTransmission() {
     if (sample && totalDistance > 0) {
       vesselPlaybackTimeS.value = vesselPlaybackPreRollS.value
         + vesselRouteDurationS.value * (Number(sample.distanceM) || 0) / totalDistance
+      vesselPlaybackClockS = vesselPlaybackTimeS.value
     }
     vesselPlaybackStatus.value = `已停止 · 船舶停在站位 ${frozenIndex + 1}/${vesselRouteSamples.value.length}`
   }
@@ -5235,7 +5486,10 @@ function syncHydrophonePreviewPlayback() {
     vesselPlaybackLastFrameAt = 0
     return
   }
-  if (vesselPlaybackTimeS.value >= playbackDurationS) vesselPlaybackTimeS.value = 0
+  if (vesselPlaybackTimeS.value >= playbackDurationS) {
+    vesselPlaybackTimeS.value = 0
+    vesselPlaybackClockS = 0
+  }
   vesselPlaybackPlaying.value = true
   vesselPlaybackLastFrameAt = 0
   ensureVesselPlaybackClock()
@@ -5247,6 +5501,8 @@ function setVesselPlaybackTime(value) {
     : hydrophoneDisplayDurationS.value
   const availableFrom = signalPlaybackMode.value ? Number(signalTransmissionSession.result?.available_from_s) || 0 : 0
   const next = Math.max(availableFrom, Math.min(hydrophoneDisplayDurationS.value, available, Number(value) || 0))
+  // 外部拖动/跳转以提交值为准，下一帧从该位置继续推进。
+  vesselPlaybackClockS = next
   vesselPlaybackTimeS.value = next
   if (signalPlaybackMode.value) signalTransmissionSession.playbackTimeS = next
   const nextWindowStart = next <= vesselTimeFrequencyWindowS.value
@@ -5274,7 +5530,7 @@ function vesselPlaybackFrame(timestamp) {
   if (vesselPlaybackPlaying.value) {
     if (!vesselPlaybackLastFrameAt) vesselPlaybackLastFrameAt = timestamp
     const deltaS = Math.max(0, Math.min(0.25, (timestamp - vesselPlaybackLastFrameAt) / 1000))
-    const next = vesselPlaybackTimeS.value + deltaS * vesselPlaybackRate.value
+    const next = vesselPlaybackClockS + deltaS * vesselPlaybackRate.value
     if (next >= hydrophoneDisplayDurationS.value) {
       if (vesselPlaybackOpen.value) {
         setVesselPlaybackTime(hydrophoneDisplayDurationS.value)
@@ -5283,7 +5539,11 @@ function vesselPlaybackFrame(timestamp) {
         setVesselPlaybackTime(0)
       }
     } else {
-      setVesselPlaybackTime(next)
+      // 仅推进内部时钟；图表/进度条按 10 Hz 提交，避免每帧重建时频矩阵。
+      vesselPlaybackClockS = next
+      if (next - vesselPlaybackTimeS.value >= PLAYBACK_UI_INTERVAL_S) {
+        setVesselPlaybackTime(next)
+      }
     }
   }
   vesselPlaybackLastFrameAt = timestamp
@@ -5300,6 +5560,7 @@ function ensureVesselPlaybackClock() {
 function setVesselPlaybackPlaying(value) {
   if (!hydrophonePlaybackPanelActive.value) return
   if (value && vesselPlaybackTimeS.value >= hydrophoneDisplayDurationS.value) setVesselPlaybackTime(0)
+  if (value) vesselPlaybackClockS = vesselPlaybackTimeS.value
   vesselPlaybackPlaying.value = Boolean(value)
   vesselPlaybackLastFrameAt = 0
   ensureVesselPlaybackClock()
@@ -5419,7 +5680,10 @@ function applyVesselFieldRecord(record) {
   vesselAppliedSampleIndex.value = record.index
   invalidateMovingSourceRayData()
   if (soundField?.loaded) soundField.destroy()
-  soundField = new SoundField(viewer, { depthExaggeration: depthExaggeration.value })
+  soundField = new SoundField(viewer, {
+    depthExaggeration: depthExaggeration.value,
+    renderVolume: false,
+  })
   soundField.displayAboveWater = false
   soundField.setVolume(record.texture, raw => raw)
   raySourceData.value = record.parsed
@@ -5566,6 +5830,7 @@ async function startVesselNoiseSimulation() {
   vesselRouteDurationS.value = Math.max(1, routeDurationSeconds(samples, speedKn))
   vesselPlaybackDurationS.value = vesselRouteDurationS.value
   vesselPlaybackTimeS.value = 0
+  vesselPlaybackClockS = 0
   vesselSpectrogramWindowStartS.value = 0
   vesselPlaybackSampleIndex.value = 0
   vesselAppliedSampleIndex.value = 0
@@ -5717,6 +5982,7 @@ async function startSignalRouteFieldPlayback(result) {
     ? vesselRouteDurationS.value
     : REALTIME_PREVIEW_DURATION_S
   vesselPlaybackTimeS.value = 0
+  vesselPlaybackClockS = 0
   vesselSpectrogramWindowStartS.value = 0
   vesselPlaybackSampleIndex.value = 0
   vesselAppliedSampleIndex.value = 0
@@ -5745,7 +6011,7 @@ async function startSignalRouteFieldPlayback(result) {
   if (!vesselPlaybackError.value) {
     signalTransmissionSession.error = ''
     signalTransmissionSession.message = samples.length > 1
-      ? `连续传输中；到达结构每50米计算，声场体按 ${samples.length} 个航迹点移动`
+      ? `连续传输中；到达结构每1海里计算并插值，声场体按 ${samples.length} 个航迹点移动`
       : `固定发射位置实时传输中；${selectedModel.toUpperCase()} 声场与 Bellhop 到达结构持续更新`
   }
 }
@@ -5758,8 +6024,7 @@ watch(
     if (!requestId || requestId !== lastSignalFieldRequestId) return
     if (result?.continuous) {
       vesselPlaybackDurationS.value = result.duration_s
-      // result.waypoints 是 50 m 到达结构节点，不能覆盖前端独立的 500 m
-      // 三维声场站位；否则声场体仍会每 50 m 重算和移动。
+      // result.waypoints 是 1 海里到达结构节点，不能覆盖前端独立的三维声场站位。
       return
     }
     signalTransmissionSession.message = '链路后台结果已就绪；实时航迹播放继续运行'
@@ -6225,10 +6490,15 @@ function clearResultLayers({ preserveVolume = false } = {}) {
   sliceCurtainTimer = 0
   resultPanelOpen.value = false
   receiverPlacementEnabled.value = false
-  receiverArrayMarker.value = null
+  // 保留用户布设的测量点；仅在没有任何测量点时清除当前接收标记。
+  const activePoint = activeMeasurementPoint()
+  receiverArrayMarker.value = activePoint ? { ...activePoint } : null
   if (!preserveVolume && soundField?.loaded) {
     soundField.destroy()
-    soundField = viewer ? new SoundField(viewer, { depthExaggeration: depthExaggeration.value }) : null
+    soundField = viewer ? new SoundField(viewer, {
+      depthExaggeration: depthExaggeration.value,
+      renderVolume: false,
+    }) : null
   }
   volumeData.value = null
   if (!preserveVolume) {
@@ -7206,7 +7476,10 @@ function archiveCurrent3dRun() {
   if (!selectedProfileLayerId.value) {
     selectedProfileLayerId.value = id
   }
-  soundField = viewer ? new SoundField(viewer, { depthExaggeration: depthExaggeration.value }) : null
+  soundField = viewer ? new SoundField(viewer, {
+    depthExaggeration: depthExaggeration.value,
+    renderVolume: false,
+  }) : null
 }
 
 function submitCalculation() {
@@ -7585,7 +7858,10 @@ async function loadData(precomputed = null) {
     // 确保 db=0/null 等无效值裁剪后能彻底重建纹理并重新渲染。
     if (soundField.loaded) {
       soundField.destroy()
-      soundField = new SoundField(viewer, { depthExaggeration: depthExaggeration.value })
+      soundField = new SoundField(viewer, {
+        depthExaggeration: depthExaggeration.value,
+        renderVolume: false,
+      })
     }
     // 新计算不再保留上一组三维结果。否则旧的原始/解析数据、RGBA 纹理和缓存
     // 会一直活到下一次维度切换，并与本次解码峰值叠加。
@@ -8061,9 +8337,8 @@ async function loadTlrdData(precomputedResponse = null) {
   // 不再根据水深自动改写倍率，因此 1× 始终代表真实物理比例。
   depthExaggeration.value = Math.min(50, Math.max(0.5, Number(volumeRenderingControls.terrainExaggeration) || 3))
   soundField.depthExaggeration = depthExaggeration.value
-  // 地形预览使用自己的 WebGL GPU 体渲染；全球视图的 Cesium 体渲染器在
-  // 地形模式下由 syncSoundField() 释放，不会常驻 GPU。这里仍保留 CPU 侧的
-  // 体对象，供 UI 就绪状态、切面和返回全球视图时复用。
+  // 只保留 CPU 侧体对象，供独立 WebGL GPU 地形渲染器、切面、声线与指针复用。
+  // 此 SoundField 已永久禁用 Cesium 体 primitive，任何同步/异常路径都不会重建。
   soundField.setVolume(texture, (raw) => raw)
 
   // 模拟运行阶段只计算三维传播损失。动态声线延迟到用户点击
@@ -8261,7 +8536,10 @@ onMounted(() => {
   viewer.scene.requestRender?.()
   webgl2Supported.value = !!getWebGL2(viewer.scene.context)
 
-  soundField = new SoundField(viewer, { depthExaggeration: depthExaggeration.value })
+  soundField = new SoundField(viewer, {
+    depthExaggeration: depthExaggeration.value,
+    renderVolume: false,
+  })
   enableEarthInteraction()
   viewerReady.value = true
   loadCatalogOptions()
@@ -8293,7 +8571,7 @@ onMounted(() => {
     if (!activeMapPick.value) {
       if (signalTransmissionControls.showReceiver) {
         if (Number.isFinite(elevation) && elevation > 0) return
-        if (applyHydrophoneLocation(lon, lat)) signalTransmissionControls.showReceiver = false
+        addMeasurementPointFromTerrain({ lon, lat })
       }
       return
     }
@@ -8301,9 +8579,7 @@ onMounted(() => {
       calcParams.value.coordX = Number(lon.toFixed(4))
       calcParams.value.coordY = Number(lat.toFixed(4))
     } else {
-      if (applyHydrophoneLocation(lon, lat) && signalTransmissionControls.showReceiver) {
-        signalTransmissionControls.showReceiver = false
-      }
+      addMeasurementPointFromTerrain({ lon, lat })
     }
     activeMapPick.value = ''
     refreshPickMarkers()
@@ -8324,11 +8600,10 @@ onMounted(() => {
       activeMapPick.value,
       analysisMode.value,
       signalTransmissionControls.showReceiver,
+      signalTransmissionControls.receiverEditMode,
     ],
     () => {
-      if (signalTransmissionControls.showReceiver && !hydrophonePlaced.value) {
-        ensureDefaultHydrophoneMarker()
-      }
+      // 打开“测量航迹设置/测量编辑”时不自动生成测量点，必须由用户在地形上点击布设。
       refreshPickMarkers()
     }
   )
@@ -8448,6 +8723,26 @@ onBeforeUnmount(() => {
 .cesium-container {
   width: 100%;
   height: 100%;
+}
+
+/* 侧边栏收起时的半透明公司图标：全球视图与场景预览共用，位于地形图层之上、面板之下。 */
+.scene-brand-watermark {
+  position: absolute;
+  top: 10px;
+  left: 16px;
+  z-index: 9;
+  width: 150px;
+  max-width: 42%;
+  opacity: 0.28;
+  pointer-events: none;
+  filter: drop-shadow(0 4px 10px rgba(0, 8, 18, 0.5));
+}
+
+.scene-brand-watermark img {
+  display: block;
+  width: 100%;
+  height: auto;
+  object-fit: contain;
 }
 
 .cesium-container :deep(.cesium-viewer),

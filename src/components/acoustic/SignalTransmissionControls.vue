@@ -11,30 +11,22 @@
     </label>
 
     <label class="st-select">
-      <span>船舶航速</span>
+      <span>AIS航速</span>
       <span class="st-number">
         <input
-          v-if="selectedVessel"
-          :value="selectedVesselSpeed"
+          :value="selectedVessel ? selectedVesselSpeed : state.vesselSpeedKn"
           type="number"
-          aria-label="AIS 船舶航速"
+          aria-label="船舶航速"
           readonly
-          :placeholder="selectedVesselSpeed === '' ? 'AIS 缺失' : ''"
+          :placeholder="selectedVessel && selectedVesselSpeed === '' ? 'AIS 缺失' : ''"
         />
-        <input
-          v-else
-          v-model.number="state.vesselSpeedKn"
-          type="number"
-          min="0.1"
-          max="60"
-          step="0.1"
-          aria-label="手动船舶航速"
-          @change="normalize"
-        />
-        <em>{{ selectedVessel ? 'kn · AIS' : 'kn' }}</em>
+        <em>{{ selectedVessel ? 'kn · AIS' : 'kn · 默认值' }}</em>
       </span>
     </label>
 
+    <details class="st-advanced st-signal-fold" @toggle="onSignalFoldToggle">
+      <summary>发射信号参数</summary>
+      <div class="st-advanced-body">
     <label class="st-select">
       <span>发射声源级</span>
       <span class="st-number">
@@ -50,8 +42,8 @@
       </span>
     </label>
 
-    <label class="st-select">
-      <span>声源设置</span>
+    <!-- <label class="st-select">
+      <span>中心频率设置</span>
       <span class="st-number">
         <input
           v-model="state.frequencyHzText"
@@ -64,8 +56,122 @@
         />
         <em>Hz</em>
       </span>
-    </label>
-    <div class="st-waveform-preview" aria-label="发射信号时域图预览">
+    </label> -->
+
+    <div v-if="!selectedVessel" class="st-signal-params" aria-label="发射信号参数">
+      <label class="st-select">
+        <span>信号类型</span>
+        <select v-model="state.signalType" aria-label="信号类型" @change="normalize">
+          <option value="cw">CW</option>
+          <option value="lfm">LFM</option>
+          <!-- <option value="fsk">FSK</option>
+          <option value="bpsk">BPSK</option>
+          <option value="ofdm">OFDM</option> -->
+        </select>
+      </label>
+
+      <label v-if="state.signalType === 'lfm'" class="st-select">
+        <span>调频方向</span>
+        <select v-model="state.chirpDirection" aria-label="调频方向" @change="normalize">
+          <option value="up">上扫频</option>
+          <option value="down">下扫频</option>
+        </select>
+      </label>
+
+      <label class="st-select">
+        <span>发射方式</span>
+        <select v-model="state.transmitMode" aria-label="发射方式" @change="normalize">
+          <option value="single">单次脉冲发射</option>
+          <option value="periodic">周期性脉冲发射</option>
+        </select>
+      </label>
+
+      <label class="st-select">
+        <span>中心频率</span>
+        <span class="st-number">
+          <input v-model.number="state.centerFrequencyHz" type="number" min="1" step="1" aria-label="中心频率" @change="normalize" />
+          <em>Hz</em>
+        </span>
+      </label>
+
+      <label class="st-select">
+        <span>信号带宽</span>
+        <span class="st-number">
+          <input v-model.number="state.bandwidthHz" type="number" min="0" step="1" aria-label="信号带宽" @change="normalize" />
+          <em>Hz</em>
+        </span>
+      </label>
+
+      <label class="st-select">
+        <span>脉宽</span>
+        <span class="st-number">
+          <input v-model.number="state.pulseWidthMs" type="number" min="0.01" step="1" aria-label="脉宽" @change="normalize" />
+          <em>ms</em>
+        </span>
+      </label>
+
+      <label class="st-select">
+        <span>重复周期</span>
+        <span class="st-number">
+          <input v-model.number="state.pulseRepetitionMs" type="number" min="0.01" step="1" aria-label="重复周期" @change="normalize" />
+          <em>ms</em>
+        </span>
+      </label>
+
+    </div>
+
+    <!-- 手动频率源：时域波形（包络内叠加载波）+ 时频分布。 -->
+    <section v-if="!selectedVessel" class="st-signal-preview" aria-label="发射信号预览">
+      <div class="st-preview-panel">
+        <header class="st-preview-head">
+          <span>时域波形</span>
+          <label class="st-preview-window">
+            <span>窗</span>
+            <select v-model="state.pulseEnvelope" aria-label="脉冲包络窗" @change="normalize">
+              <option v-for="option in envelopeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+          </label>
+        </header>
+        <svg viewBox="0 0 260 92" class="st-waveform-svg" role="img" aria-label="发射信号时域波形">
+          <g class="st-preview-grid">
+            <line v-for="tick in waveformPreview.yTicks" :key="`wy-${tick.value}`" x1="30" x2="252" :y1="tick.y" :y2="tick.y" />
+            <line v-for="tick in waveformPreview.xTicks" :key="`wx-${tick.value}`" :x1="tick.x" :x2="tick.x" y1="8" y2="72" />
+          </g>
+          <!-- 完整包络填充带 -->
+          <path class="st-waveform-band" :d="waveformPreview.bandPath" />
+          <line class="st-waveform-center" x1="30" x2="252" :y1="waveformPreview.bandMiddle" :y2="waveformPreview.bandMiddle" />
+          <!-- 包络内部的示意载波波形 -->
+          <path class="st-carrier-line" :d="waveformPreview.carrierPath" />
+          <text v-for="tick in waveformPreview.yTicks" :key="`wyl-${tick.value}`" x="26" :y="tick.y + 3" text-anchor="end">{{ tick.label }}</text>
+          <text v-for="tick in waveformPreview.xTicks" :key="`wxl-${tick.value}`" :x="tick.x" y="86" text-anchor="middle">{{ tick.label }}</text>
+          <text x="141" y="90" text-anchor="middle">时间 / ms</text>
+        </svg>
+        <footer class="st-preview-foot">
+          <span>{{ envelopePreview.modeLabel }} · {{ envelopePreview.windowLabel }}</span>
+          <b>{{ waveformPreview.summary }}</b>
+        </footer>
+      </div>
+
+      <div class="st-preview-panel">
+        <header class="st-preview-head">
+          <span>时频分布</span>
+          <b>{{ spectrogramPreview.signalLabel }}</b>
+        </header>
+        <canvas
+          ref="spectrogramCanvasEl"
+          class="st-spectrogram-canvas"
+          width="520"
+          height="180"
+          aria-label="发射信号时频分布"
+        ></canvas>
+        <footer class="st-preview-foot">
+          <span>频率 / 时间</span>
+          <b>{{ spectrogramPreview.axisLabel }}</b>
+        </footer>
+      </div>
+    </section>
+
+    <div v-else class="st-waveform-preview" aria-label="发射信号时域图预览">
       <header>
         <span>发射信号时域预览</span>
         <b>{{ selectedVessel ? 'AIS 船舶谱合成' : '手动频率合成' }}</b>
@@ -86,22 +192,24 @@
     <p v-if="selectedVessel" class="st-track-help">
       已使用该船舶的 20 Hz–20 kHz 声源谱；频率设置在选船模式下不起作用。
     </p>
+      </div>
+    </details>
 
-    <label class="st-select">
+    <!-- <label class="st-select">
       <span>航行深度</span>
       <span class="st-number">
         <input v-model.number="state.navigationDepthM" type="number" min="0" step="1" aria-label="航行深度" @change="normalize" />
         <em>m</em>
       </span>
-    </label>
+    </label> -->
 
-    <label class="st-select">
+    <!-- <label class="st-select">
       <span>水听器深度</span>
       <span class="st-number">
         <input v-model.number="state.receiverDepthM" type="number" min="0.01" step="1" aria-label="水听器深度" @change="normalize" />
         <em>m</em>
       </span>
-    </label>
+    </label> -->
 
     <details class="st-advanced">
       <summary>传播与多途</summary>
@@ -110,7 +218,7 @@
           <span>到达结构</span>
           <b>Bellhop arrivals</b>
         </div>
-        <p class="st-track-help">每个分钟站位重新计算；三维声场使用“仿真配置”选择的模型。</p>
+        <p class="st-track-help">沿每条航线每 1 海里重算一次，到达结构在相邻站位间连续插值；三维声场使用“仿真配置”选择的模型。</p>
         <label class="st-select">
           <span>到达波束数</span>
           <span class="st-number">
@@ -158,10 +266,25 @@
     </details>
 
     <label class="st-switch">
-      <input v-model="state.showReceiver" type="checkbox" />
+      <input v-model="state.showReceiver" type="checkbox" @change="onShowReceiverChange" />
       <span class="st-track"><i></i></span>
       <span class="st-label">测量航迹设置</span>
     </label>
+    <p v-if="state.showReceiver" class="st-track-help">
+      在地形上连续点击可布设多个测量点；再次关闭开关结束。
+    </p>
+
+    <label
+      class="st-switch"
+      :title="state.receiverEditMode ? '已打开：可拖动测量点或修改其参数' : '打开后可拖动测量点、调整测量深度与经纬度'"
+    >
+      <input v-model="state.receiverEditMode" type="checkbox" @change="onReceiverEditChange" />
+      <span class="st-track"><i></i></span>
+      <span class="st-label">测量编辑</span>
+    </label>
+    <p v-if="state.receiverEditMode" class="st-track-help">
+      在地形上拖动测量点调整位置，单击测量点可修改测量深度、经度和纬度。
+    </p>
 
     <label class="st-switch">
       <input
@@ -179,7 +302,20 @@
     <p v-else-if="state.selectTrackPoints" class="st-track-help">
       在地形区域单击添加发射航迹点，右键撤销最后一点，双击完成当前航线。完成后可点“添加航线”继续设置下一条；单个点表示固定发射位置。
     </p>
+    <p v-if="!selectedVessel" class="st-track-help">
+      打开“航线编辑”后可编辑已完成航线：在地形上拖动航迹点调整位置，单击航迹点打开“调整参数”，右键单击航迹点删除；展开航线可“编辑航线”继续加点。关闭后已完成航线只读。
+    </p>
     <button v-if="!selectedVessel" type="button" class="st-add-route" @click="addRoute">＋ 添加航线</button>
+
+    <label
+      v-if="!selectedVessel"
+      class="st-switch"
+      :title="state.routeEditMode ? '已打开：可拖动/删除/继续编辑已完成的航线' : '打开后才能编辑已完成的航线'"
+    >
+      <input v-model="state.routeEditMode" type="checkbox" @change="onRouteEditChange" />
+      <span class="st-track"><i></i></span>
+      <span class="st-label">航线编辑</span>
+    </label>
 
     <p class="st-section-title">显示</p>
 
@@ -298,7 +434,21 @@
                 <span class="st-point-coordinate"><small>航速</small><b>{{ formatSpeed(route.params[pointIndex]?.speedKn) }}</b></span>
               </li>
             </ol>
-            <button type="button" class="st-route-remove" @click="removeRoute(route.id)">删除该航线</button>
+            <button
+              v-if="route.finished"
+              type="button"
+              class="st-route-edit"
+              :disabled="!state.routeEditMode"
+              :title="state.routeEditMode ? '' : '请先打开“航线编辑”'"
+              @click="editRoute(route.id)"
+            >编辑航线（继续加点）</button>
+            <button
+              type="button"
+              class="st-route-remove"
+              :disabled="!state.routeEditMode"
+              :title="state.routeEditMode ? '' : '请先打开“航线编辑”'"
+              @click="removeRoute(route.id)"
+            >删除该航线</button>
           </div>
         </li>
       </ul>
@@ -330,7 +480,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import {
   applyHydrophonePreampDefaults,
   combinedTonePreviewDurationS,
@@ -357,13 +507,21 @@ import {
   formatTransmitTimeForDisplay,
   normalizeTransmitTimeInput,
   removeTrackRoute,
+  reopenTrackRoute,
   selectTrackRoute,
   trackPointState,
   updateRouteTransmitTime,
 } from '@/modules/acoustic/trackPointState.js'
 import { estimateJomopansEchoSpectrum } from '@/utils/jomopansEcho.js'
+import {
+  PULSE_ENVELOPE_LABELS,
+  buildTransmitPreview,
+  spectrogramColor,
+} from '@/utils/transmitSignalPreview.js'
 
 const emit = defineEmits(['run', 'stop'])
+
+const envelopeOptions = Object.entries(PULSE_ENVELOPE_LABELS).map(([value, label]) => ({ value, label }))
 
 const state = signalTransmissionControls
 const session = signalTransmissionSession
@@ -470,6 +628,108 @@ const waveformChart = computed(() => {
   }
 })
 
+const transmitPreview = computed(() => buildTransmitPreview(state))
+const waveformPreview = computed(() => transmitPreview.value.waveform)
+const envelopePreview = computed(() => transmitPreview.value.envelope)
+const spectrogramPreview = computed(() => transmitPreview.value.spectrogram)
+const spectrogramCanvasEl = ref(null)
+
+function drawSpectrogramPreview() {
+  const canvas = spectrogramCanvasEl.value
+  if (!canvas) return
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  const { timeBins, frequencyBins, values, durationMs, minHz, maxHz } = transmitPreview.value.spectrogram
+  const width = canvas.width
+  const height = canvas.height
+  // 与时域波形共用绘图区：波形在 260×92 viewBox 内从 (30,8) 画到 (252,72)，
+  // 时频画布留出同样比例的边距，保证时间轴上下对齐并留出刻度空间。
+  const padLeft = Math.round((30 / 260) * width)
+  const padRight = Math.round(((260 - 252) / 260) * width)
+  const padTop = Math.round((8 / 92) * height)
+  const padBottom = Math.round(((92 - 72) / 92) * height)
+  const plotWidth = Math.max(1, width - padLeft - padRight)
+  const plotHeight = Math.max(1, height - padTop - padBottom)
+  const cellWidth = plotWidth / timeBins
+  const cellHeight = plotHeight / frequencyBins
+  ctx.clearRect(0, 0, width, height)
+
+  // 热力图
+  for (let ti = 0; ti < timeBins; ti += 1) {
+    for (let fi = 0; fi < frequencyBins; fi += 1) {
+      const [r, g, b] = spectrogramColor(values[ti * frequencyBins + fi])
+      ctx.fillStyle = `rgb(${r}, ${g}, ${b})`
+      // fi=0 为最低频率，绘制在底部，频率轴向上增大。
+      ctx.fillRect(
+        padLeft + ti * cellWidth,
+        padTop + plotHeight - (fi + 1) * cellHeight,
+        Math.ceil(cellWidth),
+        Math.ceil(cellHeight),
+      )
+    }
+  }
+
+  // 刻度与网格（与波形一致的深浅）
+  ctx.save()
+  ctx.strokeStyle = 'rgba(75, 136, 159, 0.35)'
+  ctx.fillStyle = '#65899b'
+  ctx.lineWidth = 1
+  ctx.font = "9px 'Microsoft YaHei', sans-serif"
+  const ratios = [0, 0.5, 1]
+  // 时间轴
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'top'
+  for (const ratio of ratios) {
+    const x = padLeft + ratio * plotWidth
+    ctx.beginPath()
+    ctx.moveTo(x, padTop)
+    ctx.lineTo(x, padTop + plotHeight)
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.moveTo(x, padTop + plotHeight)
+    ctx.lineTo(x, padTop + plotHeight + 4)
+    ctx.stroke()
+    ctx.fillText(String(Math.round(durationMs * ratio)), x, padTop + plotHeight + 6)
+  }
+  ctx.fillText('时间 / ms', padLeft + plotWidth / 2, height - 9)
+  // 频率轴
+  ctx.textAlign = 'right'
+  ctx.textBaseline = 'middle'
+  for (const ratio of ratios) {
+    const y = padTop + plotHeight - ratio * plotHeight
+    const frequency = minHz + ratio * (maxHz - minHz)
+    ctx.beginPath()
+    ctx.moveTo(padLeft, y)
+    ctx.lineTo(padLeft + plotWidth, y)
+    ctx.stroke()
+    ctx.beginPath()
+    ctx.moveTo(padLeft - 4, y)
+    ctx.lineTo(padLeft, y)
+    ctx.stroke()
+    ctx.fillText((frequency / 1000).toFixed(2), padLeft - 6, y)
+  }
+  ctx.textBaseline = 'bottom'
+  ctx.fillText('kHz', padLeft - 6, padTop - 1)
+  ctx.restore()
+}
+
+watch(transmitPreview, () => nextTick(drawSpectrogramPreview))
+watch(() => Boolean(selectedVessel.value), () => nextTick(drawSpectrogramPreview))
+onMounted(() => drawSpectrogramPreview())
+
+/** 折叠菜单展开后再画一次，避免隐藏状态下 canvas 尺寸为 0 导致空白。 */
+function onSignalFoldToggle(event) {
+  if (event?.target?.open) nextTick(drawSpectrogramPreview)
+}
+
+function onShowReceiverChange() {
+  if (state.showReceiver) state.receiverEditMode = false
+}
+
+function onReceiverEditChange() {
+  if (state.receiverEditMode) state.showReceiver = false
+}
+
 function normalize() {
   normalizeSignalTransmissionControls(state)
 }
@@ -524,7 +784,16 @@ function finishTrackSelection() {
 }
 
 function onTrackSelectionChange() {
-  if (state.selectTrackPoints && !selectedVessel.value) ensureDrawingTrackRoute()
+  if (!state.selectTrackPoints) return
+  // 布设新航线与编辑已完成后航线互斥。
+  state.routeEditMode = false
+  if (!selectedVessel.value) ensureDrawingTrackRoute()
+}
+
+function onRouteEditChange() {
+  if (!state.routeEditMode) return
+  // 编辑已完成航线时关闭新增航线布设。
+  state.selectTrackPoints = false
 }
 
 /** 添加一条新的发射航线：先结束仍在录入的当前航线，再新建一条空航线。 */
@@ -533,6 +802,7 @@ function addRoute() {
   const active = activeTrackRoute()
   if (active && !active.finished) {
     if (!active.points.length) {
+      state.routeEditMode = false
       state.selectTrackPoints = true
       return
     }
@@ -540,6 +810,7 @@ function addRoute() {
   }
   createTrackRoute()
   expandedRouteId.value = trackPointState.activeRouteId
+  state.routeEditMode = false
   state.selectTrackPoints = true
 }
 
@@ -550,6 +821,14 @@ function toggleRoute(routeId) {
 
 function formatDisplayTime(value) {
   return formatTransmitTimeForDisplay(value)
+}
+
+function editRoute(routeId) {
+  if (!state.routeEditMode) return
+  if (!reopenTrackRoute(routeId)) return
+  expandedRouteId.value = routeId
+  state.routeEditMode = false
+  state.selectTrackPoints = true
 }
 
 function onRouteTransmitTime(route, event) {
@@ -564,6 +843,7 @@ function onRouteTransmitTime(route, event) {
 }
 
 function removeRoute(routeId) {
+  if (!state.routeEditMode) return
   if (removeTrackRoute(routeId) && expandedRouteId.value === routeId) expandedRouteId.value = ''
 }
 </script>
@@ -575,6 +855,16 @@ function removeRoute(routeId) {
   min-width: 0;
   color: #a9c1cf;
   font-size: 11px;
+}
+
+.st-signal-params {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.st-signal-params .st-select {
+  grid-template-columns: 1fr minmax(0, 150px);
 }
 
 .st-select {
@@ -730,6 +1020,27 @@ function removeRoute(routeId) {
 .st-waveform-grid line { stroke: rgba(75, 136, 159, 0.2); stroke-width: 0.7; }
 .st-waveform-area { fill: rgba(52, 202, 224, 0.1); }
 .st-waveform-line { fill: none; stroke: #45d9f2; stroke-width: 1.15; stroke-linejoin: round; stroke-linecap: round; filter: drop-shadow(0 0 2px rgba(69, 217, 242, 0.45)); }
+
+.st-signal-preview { display: grid; gap: 8px; }
+.st-preview-panel { overflow: hidden; border: 1px solid rgba(72, 158, 188, 0.34); border-radius: 6px; background: linear-gradient(180deg, rgba(8, 34, 50, 0.9), rgba(5, 24, 38, 0.82)); }
+.st-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; color: #8eb7c8; font-size: 9px; border-bottom: 1px solid rgba(72, 158, 188, 0.18); }
+.st-preview-head > span { color: #9fd8ea; font-weight: 600; }
+.st-preview-head > b { color: #5ce1c6; font: 500 8px ui-monospace, monospace; }
+.st-preview-window { display: flex; align-items: center; gap: 5px; color: #8eb7c8; }
+.st-preview-window select { height: 22px; padding: 0 6px; color: #dceff6; border: 1px solid rgba(95, 158, 184, 0.45); border-radius: 4px; background: rgba(24, 58, 79, 0.92); font: inherit; }
+.st-preview-panel svg { width: 100%; height: 92px; display: block; }
+.st-preview-panel svg text { fill: #65899b; font: 7px ui-monospace, monospace; }
+.st-preview-grid line { stroke: rgba(75, 136, 159, 0.2); stroke-width: 0.7; }
+.st-preview-panel svg.st-waveform-svg { height: auto; }
+.st-waveform-band { fill: rgba(52, 202, 224, 0.22); stroke: rgba(69, 217, 242, 0.8); stroke-width: 0.5; stroke-linejoin: round; }
+.st-waveform-center { stroke: rgba(126, 247, 255, 0.28); stroke-width: 0.7; }
+.st-carrier-line { fill: none; stroke: #9df7ff; stroke-width: 0.8; stroke-linejoin: round; stroke-linecap: round; filter: drop-shadow(0 0 1.5px rgba(69, 217, 242, 0.5)); }
+.st-row-label { fill: #668ea1; font: 8px 'Microsoft YaHei', sans-serif; }
+.st-envelope-area { fill: rgba(52, 202, 224, 0.14); }
+.st-envelope-line { fill: none; stroke: #45d9f2; stroke-width: 1.3; stroke-linejoin: round; stroke-linecap: round; filter: drop-shadow(0 0 2px rgba(69, 217, 242, 0.45)); }
+.st-spectrogram-canvas { display: block; width: 100%; height: auto; aspect-ratio: 520 / 180; background: #04101f; }
+.st-preview-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; color: #8eb7c8; font-size: 8px; border-top: 1px solid rgba(72, 158, 188, 0.16); }
+.st-preview-foot b { color: #76cfe6; font: 500 8px ui-monospace, monospace; }
 
 .st-advanced {
   overflow: hidden;
@@ -1185,6 +1496,28 @@ function removeRoute(routeId) {
   background: rgba(30, 82, 104, 0.38);
 }
 
+.st-route-edit {
+  width: 100%;
+  height: 24px;
+  margin-top: 6px;
+  color: #7fe0f5;
+  border: 1px solid rgba(63, 174, 211, 0.5);
+  border-radius: 5px;
+  background: rgba(11, 64, 83, 0.45);
+  cursor: pointer;
+  font: inherit;
+}
+
+.st-route-edit:hover:not(:disabled) {
+  border-color: #65d8f5;
+  background: rgba(16, 83, 105, 0.7);
+}
+
+.st-route-edit:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .st-route-remove {
   width: 100%;
   height: 24px;
@@ -1197,7 +1530,12 @@ function removeRoute(routeId) {
   font: inherit;
 }
 
-.st-route-remove:hover {
+.st-route-remove:hover:not(:disabled) {
   background: rgba(103, 35, 50, 0.6);
+}
+
+.st-route-remove:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 </style>

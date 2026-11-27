@@ -16,7 +16,7 @@ const controlsComponent = fs.readFileSync(
 )
 
 test('signal transmission defaults include source level, frequencies and navigation depth', () => {
-  assert.equal(signalTransmissionControls.sourceLevelDb, 105)
+  assert.equal(signalTransmissionControls.sourceLevelDb, 190)
   assert.deepEqual(signalTransmissionControls.frequenciesHz, [84, 126])
   assert.equal(signalTransmissionControls.frequencyHzText, '84, 126')
   assert.equal(signalTransmissionControls.navigationDepthM, 150)
@@ -27,6 +27,49 @@ test('signal transmission defaults include source level, frequencies and navigat
   assert.equal(signalTransmissionControls.showSourceTimeFrequency, false)
   assert.equal(signalTransmissionControls.showSourceWaveform, false)
   assert.equal(signalTransmissionControls.spectrogramFrequencyScale, 'linear')
+  assert.equal(signalTransmissionControls.receiverEditMode, false)
+})
+
+test('route edit and track selection cannot stay enabled together', () => {
+  const controls = { ...signalTransmissionControls, routeEditMode: true, selectTrackPoints: true }
+  normalizeSignalTransmissionControls(controls)
+  assert.equal(controls.routeEditMode, true)
+  assert.equal(controls.selectTrackPoints, false)
+})
+
+test('measurement edit switch is available below the receiver setting', () => {
+  const receiverSetting = controlsComponent.indexOf('测量航迹设置')
+  const editSwitch = controlsComponent.indexOf('测量编辑')
+  assert.ok(receiverSetting >= 0)
+  assert.ok(editSwitch > receiverSetting)
+  assert.match(controlsComponent, /state\.receiverEditMode/)
+})
+
+test('transmit signal parameters have defaults and normalize invalid values', () => {
+  assert.equal(signalTransmissionControls.signalType, 'lfm')
+  assert.equal(signalTransmissionControls.transmitMode, 'periodic')
+  assert.equal(signalTransmissionControls.centerFrequencyHz, 10000)
+  assert.equal(signalTransmissionControls.bandwidthHz, 2000)
+  assert.equal(signalTransmissionControls.pulseWidthMs, 100)
+  assert.equal(signalTransmissionControls.pulseRepetitionMs, 1000)
+  assert.equal(signalTransmissionControls.pulseEnvelope, 'tukey')
+
+  const controls = {
+    ...signalTransmissionControls,
+    signalType: 'unknown',
+    transmitMode: 'unknown',
+    pulseEnvelope: 'unknown',
+    centerFrequencyHz: -5,
+    pulseWidthMs: 500,
+    pulseRepetitionMs: 100,
+  }
+  normalizeSignalTransmissionControls(controls)
+  assert.equal(controls.signalType, 'lfm')
+  assert.equal(controls.transmitMode, 'periodic')
+  assert.equal(controls.pulseEnvelope, 'tukey')
+  assert.equal(controls.centerFrequencyHz, 1)
+  // 重复周期不能小于脉宽。
+  assert.equal(controls.pulseRepetitionMs, 500)
 })
 
 test('signal transmission accepts multiple frequencies separated by commas or spaces', () => {

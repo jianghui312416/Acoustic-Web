@@ -9,6 +9,17 @@
           <strong>{{ signalMode ? (signalChannel === 'source' ? '航迹声源时域波形' : '固定接收位置时域波形') : '水听器接收时域波形' }} · {{ Math.round(windowDuration) }} s 窗口</strong>
         </div>
         <span class="spectrogram-window-actions" @pointerdown.stop>
+          <select
+            v-if="signalChannel === 'receiver' && receivers.length > 1"
+            class="receiver-switcher"
+            :value="activeReceiverId"
+            aria-label="切换接收器时域波形"
+            @change="$emit('select-receiver', $event.target.value)"
+          >
+            <option v-for="(receiver, index) in receivers" :key="receiver.id || index" :value="receiver.id">
+              接收器 {{ index + 1 }}
+            </option>
+          </select>
           <button type="button" title="最小化时域波形" aria-label="最小化时域波形" @click="$emit('minimize-waveform')">−</button>
           <button type="button" title="关闭时域波形窗口" aria-label="关闭时域波形窗口" @click="$emit('close-waveform')">×</button>
         </span>
@@ -44,6 +55,17 @@
           <strong>{{ signalMode ? (signalChannel === 'source' ? '航迹声源时频图' : '固定接收位置时频图（ADC反标定）') : '水听器接收时频图' }} · {{ Math.round(windowDuration) }} s</strong>
         </div>
         <span class="spectrogram-window-actions" @pointerdown.stop>
+          <select
+            v-if="signalChannel === 'receiver' && receivers.length > 1"
+            class="receiver-switcher"
+            :value="activeReceiverId"
+            aria-label="切换接收器时频图"
+            @change="$emit('select-receiver', $event.target.value)"
+          >
+            <option v-for="(receiver, index) in receivers" :key="receiver.id || index" :value="receiver.id">
+              接收器 {{ index + 1 }}
+            </option>
+          </select>
           <button type="button" title="最小化时频图" aria-label="最小化时频图" @click="$emit('minimize-spectrogram')">−</button>
           <button type="button" title="关闭时频图窗口" aria-label="关闭时频图窗口" @click="$emit('close-spectrogram')">×</button>
         </span>
@@ -165,7 +187,7 @@
       <footer>
         <template v-if="signalMode">
           <span><i class="model-dot"></i>{{ signalChannel === 'source' ? '后端发射声压（含声源位置环境噪声）' : 'ADC数字码反标定声压（含接收点环境噪声）' }}</span>
-          <b>{{ signalChannel === 'source' ? `Waypoint ${Math.min(currentIndex + 1, Math.max(1, totalSamples))}/${Math.max(1, totalSamples)} · 50 m间距` : receiverAdcStatus }}</b>
+          <b>{{ signalChannel === 'source' ? `Waypoint ${Math.min(currentIndex + 1, Math.max(1, totalSamples))}/${Math.max(1, totalSamples)} · 1 海里间距` : receiverAdcStatus }}</b>
         </template>
         <template v-else>
           <span v-if="simulationActive" :class="{ inactive: !vesselActive }"><i class="model-dot"></i>{{ vesselActive ? (sourceClassLabel || '船舶噪声') : '船舶噪声尚未加入' }}</span>
@@ -198,6 +220,8 @@ const props = defineProps({
   windowRole: { type: String, default: 'receiver' },
   audioUrl: { type: String, default: '' },
   backendClipPath: { type: String, default: '' },
+  receivers: { type: Array, default: () => [] },
+  activeReceiverId: { type: String, default: '' },
   waveform: { type: Object, default: null },
   showWaveform: { type: Boolean, default: true },
   waveformMinimized: Boolean,
@@ -227,6 +251,7 @@ const emit = defineEmits([
   'update:time', 'update:playing', 'update:rate',
   'minimize-waveform', 'close-waveform',
   'minimize-spectrogram', 'close-spectrogram', 'close',
+  'select-receiver',
 ])
 
 const spectrogramCanvasEl = ref(null)
@@ -360,18 +385,25 @@ const spectrogramCursorPercent = computed(() => {
 
 const spectrogramReadoutData = computed(() => {
   const matrix = props.spectrogram
-  const times = Array.from(matrix?.times || [], Number).filter(Number.isFinite)
-  const frequencies = Array.from(matrix?.frequencies || [], Number).filter(Number.isFinite)
-  const levels = new Map()
+  const rawTimes = matrix?.times || []
+  const rawFrequencies = matrix?.frequencies || []
+  const times = Array.from(rawTimes, Number).filter(Number.isFinite)
+  const frequencies = Array.from(rawFrequencies, Number).filter(Number.isFinite)
+  const denseLevels = matrix?.levels
+  // 稠密等级按源矩阵的原始列数存储；不能用过滤后的 times.length 计算步长。
+  if (denseLevels && denseLevels.length === rawTimes.length * rawFrequencies.length) {
+    return { times, frequencies, levels: denseLevels, timeCount: rawTimes.length, levelMap: null }
+  }
+  const levelMap = new Map()
   for (const entry of matrix?.data || []) {
     const timeIndex = Number(entry?.[0])
     const frequencyIndex = Number(entry?.[1])
     const level = Number(entry?.[2])
     if (Number.isFinite(timeIndex) && Number.isFinite(frequencyIndex) && Number.isFinite(level)) {
-      levels.set(`${timeIndex}:${frequencyIndex}`, level)
+      levelMap.set(`${timeIndex}:${frequencyIndex}`, level)
     }
   }
-  return { times, frequencies, levels }
+  return { times, frequencies, levels: null, timeCount: times.length, levelMap }
 })
 
 function nearestReadoutIndex(values, target) {
@@ -437,7 +469,7 @@ function formatReadoutFrequency(value) {
 
 const readoutPoints = computed(() => {
   if (!spectrogramReadout.enabled || !spectrogramReadout.markers.length) return []
-  const { times, frequencies, levels } = spectrogramReadoutData.value
+  const { times, frequencies, levels, timeCount, levelMap } = spectrogramReadoutData.value
   if (!times.length || !frequencies.length) return []
   const startTimeS = times[0]
   const endTimeS = times[times.length - 1]
@@ -450,7 +482,9 @@ const readoutPoints = computed(() => {
     if (frequencyHz < minimumFrequencyHz - 1e-6 || frequencyHz > maximumFrequencyHz + 1e-6) return
     const timeIndex = nearestReadoutIndex(times, timeS)
     const frequencyIndex = nearestReadoutIndex(frequencies, frequencyHz)
-    const level = levels.get(`${timeIndex}:${frequencyIndex}`)
+    const level = levels
+      ? levels[frequencyIndex * timeCount + timeIndex]
+      : levelMap?.get(`${timeIndex}:${frequencyIndex}`)
     points.push({
       id: marker.id,
       index: markerIndex + 1,
@@ -720,43 +754,75 @@ function jetColor(ratio) {
   return JET_STOPS[JET_STOPS.length - 1][1]
 }
 
+// 逐像素调用 jetColor 会为每个单元分配一个 RGB 数组；色标只与归一化等级有关，
+// 预先展开为 256 级查找表，绘制循环只做内存读写。
+const JET_LUT = (() => {
+  const lut = new Uint8Array(256 * 3)
+  for (let index = 0; index < 256; index += 1) {
+    const [red, green, blue] = jetColor(index / 255)
+    lut[index * 3] = red
+    lut[index * 3 + 1] = green
+    lut[index * 3 + 2] = blue
+  }
+  return lut
+})()
+// 复用 canvas 后备缓冲与 ImageData：每帧重建 480×128 的 ImageData 会持续触发 GC。
+let spectrogramCanvasCache = null
+
 function renderSpectrogram() {
   const canvas = spectrogramCanvasEl.value
   const matrix = props.spectrogram
-  if (!canvas || !matrix?.data?.length) return
+  if (!canvas || !matrix?.levels?.length) return
   const width = matrix.times.length
   const height = matrix.frequencies.length
   if (!(width > 0 && height > 0)) return
-  canvas.width = width
-  canvas.height = height
-  const context = canvas.getContext('2d')
-  if (!context) return
-  const pixels = context.createImageData(width, height)
-  const range = Math.max(1e-9, Number(matrix.maxDb) - Number(matrix.minDb))
-  const levels = Array.from({ length: width }, () => Array(height).fill(null))
-  for (const [timeIndex, frequencyIndex, level] of matrix.data) {
-    const x = Number(timeIndex)
-    const sourceFrequencyIndex = Number(frequencyIndex)
-    if (x < 0 || x >= width || sourceFrequencyIndex < 0 || sourceFrequencyIndex >= height) continue
-    if (Number.isFinite(Number(level))) levels[x][sourceFrequencyIndex] = Number(level)
+  const levels = matrix.levels
+  if (levels.length !== width * height) return
+  // 频率轴映射（尤其是对数轴）只依赖 frequencies 和显示行，逐像素重复计算
+  // 会把每帧变成 O(宽 × 高 × 频点数)；这里每帧只算 height 次。
+  const { minimum, maximum } = frequencyScaleBounds(matrix.frequencies)
+  const logScale = spectrogramFrequencyScale.value === 'log'
+  const sourceRowForDisplay = new Uint32Array(height)
+  for (let displayFrequencyIndex = 0; displayFrequencyIndex < height; displayFrequencyIndex += 1) {
+    const ratio = displayFrequencyIndex / Math.max(1, height - 1)
+    const targetFrequency = logScale && maximum > minimum
+      ? minimum * ((maximum / minimum) ** ratio)
+      : minimum + (maximum - minimum) * ratio
+    sourceRowForDisplay[displayFrequencyIndex] = Math.max(
+      0,
+      nearestReadoutIndex(matrix.frequencies, targetFrequency),
+    )
   }
-  for (let x = 0; x < width; x += 1) {
+  let cache = spectrogramCanvasCache
+  if (!cache || cache.canvas !== canvas || cache.width !== width || cache.height !== height) {
+    canvas.width = width
+    canvas.height = height
+    const context = canvas.getContext('2d')
+    if (!context) return
+    cache = { canvas, width, height, context, image: context.createImageData(width, height) }
+    spectrogramCanvasCache = cache
+  }
+  const pixels = cache.image.data
+  pixels.fill(0)
+  const minimumDb = Number(matrix.minDb)
+  const range = Math.max(1e-9, Number(matrix.maxDb) - minimumDb)
+  for (let timeIndex = 0; timeIndex < width; timeIndex += 1) {
     for (let displayFrequencyIndex = 0; displayFrequencyIndex < height; displayFrequencyIndex += 1) {
-      const ratio = displayFrequencyIndex / Math.max(1, height - 1)
-      const targetFrequency = frequencyAtDisplayRatio(ratio, matrix.frequencies)
-      const sourceFrequencyIndex = nearestReadoutIndex(matrix.frequencies, targetFrequency)
-      const level = levels[x][sourceFrequencyIndex]
+      const sourceRow = sourceRowForDisplay[displayFrequencyIndex]
+      const level = levels[sourceRow * width + timeIndex]
       if (!Number.isFinite(level)) continue
+      const ratio = (level - minimumDb) / range
+      const lutIndex = ratio <= 0 ? 0 : ratio >= 1 ? 255 : (ratio * 255 + 0.5) | 0
       const y = height - 1 - displayFrequencyIndex
-      const [red, green, blue] = jetColor((level - Number(matrix.minDb)) / range)
-      const offset = (y * width + x) * 4
-      pixels.data[offset] = red
-      pixels.data[offset + 1] = green
-      pixels.data[offset + 2] = blue
-      pixels.data[offset + 3] = 255
+      const offset = (y * width + timeIndex) * 4
+      const lutOffset = lutIndex * 3
+      pixels[offset] = JET_LUT[lutOffset]
+      pixels[offset + 1] = JET_LUT[lutOffset + 1]
+      pixels[offset + 2] = JET_LUT[lutOffset + 2]
+      pixels[offset + 3] = 255
     }
   }
-  context.putImageData(pixels, 0, 0)
+  cache.context.putImageData(cache.image, 0, 0)
 }
 
 function receivedWaveformValue(timeS) {
@@ -821,8 +887,9 @@ function renderWaveform() {
   if (!canvas) return
   const width = 900
   const height = 180
-  canvas.width = width
-  canvas.height = height
+  // 重复赋相同尺寸也会清空并重建后备缓冲；尺寸固定时只在首次或变化时设置。
+  if (canvas.width !== width) canvas.width = width
+  if (canvas.height !== height) canvas.height = height
   const context = canvas.getContext('2d')
   if (!context) return
   context.clearRect(0, 0, width, height)
@@ -844,31 +911,64 @@ function renderWaveform() {
     context.lineTo(width, y)
     context.stroke()
   }
-  const signalTimes = Array.from(props.waveform?.times || [], Number)
-  const rawSignalValues = Array.from(props.waveform?.values || [], Number)
-  const signalSamples = []
-  for (let index = 0; index < Math.min(signalTimes.length, rawSignalValues.length); index += 1) {
-    if (Number.isFinite(signalTimes[index]) && Number.isFinite(rawSignalValues[index])) {
-      signalSamples.push({ time: signalTimes[index], value: rawSignalValues[index] })
-    }
-  }
   if (props.signalMode) {
-    if (signalSamples.length > 1) {
-      const maximum = Math.max(1e-12, ...signalSamples.map(sample => Math.abs(sample.value)))
-      waveformPressureLimitPa.value = nicePressureLimit(maximum)
+    // 连续信号窗口最多可含数万个后端采样点。直接遍历原始数组，避免每帧
+    // 为每个点创建 { time, value } 对象，也避免 Math.max(...array) 的展开开销。
+    const signalTimes = props.waveform?.times
+    const signalValues = props.waveform?.values
+    const count = Math.min(Number(signalTimes?.length) || 0, Number(signalValues?.length) || 0)
+    if (count > 1) {
       const windowStart = Number(props.waveform?.windowStartS)
       const windowEnd = Number(props.waveform?.windowEndS)
-      const start = Number.isFinite(windowStart) ? windowStart : signalSamples[0].time
+      const start = Number.isFinite(windowStart) ? windowStart : Number(signalTimes[0]) || 0
       const end = Number.isFinite(windowEnd) && windowEnd > start
         ? windowEnd
-        : signalSamples[signalSamples.length - 1].time
+        : Number(signalTimes[count - 1]) || start + 1
+      const span = Math.max(1e-9, end - start)
+      const useEnvelope = count > width * 2
+      const columnMinimum = useEnvelope ? new Float64Array(width).fill(Infinity) : null
+      const columnMaximum = useEnvelope ? new Float64Array(width).fill(-Infinity) : null
+      let maximum = 1e-12
+      for (let index = 0; index < count; index += 1) {
+        const value = Number(signalValues[index])
+        if (!Number.isFinite(value)) continue
+        const magnitude = Math.abs(value)
+        if (magnitude > maximum) maximum = magnitude
+        if (!useEnvelope) continue
+        const time = Number(signalTimes[index])
+        if (!Number.isFinite(time)) continue
+        const column = Math.max(0, Math.min(width - 1, ((time - start) / span * width) | 0))
+        if (value < columnMinimum[column]) columnMinimum[column] = value
+        if (value > columnMaximum[column]) columnMaximum[column] = value
+      }
+      const limit = nicePressureLimit(maximum)
+      waveformPressureLimitPa.value = limit
       context.beginPath()
-      signalSamples.forEach((sample, index) => {
-        const x = Math.max(0, Math.min(width, (sample.time - start) / Math.max(1e-9, end - start) * width))
-        const y = height / 2 - sample.value / waveformPressureLimitPa.value * height * 0.43
-        if (index) context.lineTo(x, y)
-        else context.moveTo(x, y)
-      })
+      if (useEnvelope) {
+        // 30 s 连续窗口约有 3.6 万个后端采样点，逐点折线会生成数万条画布指令。
+        // 按像素列取 min/max 包络，既能保留峰值，又把绘制固定为 900 段。
+        for (let column = 0; column < width; column += 1) {
+          if (!Number.isFinite(columnMinimum[column]) || !Number.isFinite(columnMaximum[column])) continue
+          const x = column + 0.5
+          context.moveTo(x, height / 2 - columnMinimum[column] / limit * height * 0.43)
+          context.lineTo(x, height / 2 - columnMaximum[column] / limit * height * 0.43)
+        }
+      } else {
+        let started = false
+        for (let index = 0; index < count; index += 1) {
+          const time = Number(signalTimes[index])
+          const value = Number(signalValues[index])
+          if (!Number.isFinite(time) || !Number.isFinite(value)) continue
+          const x = Math.max(0, Math.min(width, (time - start) / span * width))
+          const y = height / 2 - value / limit * height * 0.43
+          if (started) context.lineTo(x, y)
+          else {
+            context.moveTo(x, y)
+            started = true
+          }
+        }
+        if (!started) return
+      }
       context.strokeStyle = props.signalChannel === 'source' ? '#45d9ff' : '#5cf2d1'
       context.lineWidth = 1.25
       context.shadowBlur = 4
@@ -972,6 +1072,7 @@ header strong { color: #d7edf5; font-size: 12px; white-space: nowrap; }
 header small { flex: 1; overflow: hidden; color: #72a7ba; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 header button { width: 24px; height: 24px; padding: 0; color: #9bb4c1; border: 0; background: transparent; cursor: pointer; font-size: 18px; }
 .spectrogram-window-actions { flex: none; display: flex; align-items: center; gap: 2px; margin-left: auto; }
+.receiver-switcher { max-width: 112px; height: 24px; margin-right: 6px; padding: 0 22px 0 8px; color: #bceff0; background: #0b2938; border: 1px solid #286070; border-radius: 4px; font-size: 11px; }
 .spectrogram-window-actions button:hover { color: #55e7dc; background: #12384a; border-radius: 4px; }
 .playback-error,.playback-status { margin: 0; padding: 6px 10px; border-bottom: 1px solid rgba(55,132,163,.24); font-size: 9px; }
 .playback-error { color: #ff9da9; background: rgba(76,20,32,.72); }

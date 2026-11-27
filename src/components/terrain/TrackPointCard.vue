@@ -1,4 +1,5 @@
 <template>
+  <Teleport to="body">
   <section class="track-point-card" :style="position" aria-label="航迹点参数">
     <header>
       <span>📍 {{ waterLabel }} · 源深 {{ sourceDepthLabel }} m</span>
@@ -24,6 +25,50 @@
           @change="updateTransmitTime"
         />
       </label>
+      <template v-if="isRouteStart && point.routeSignal">
+        <p class="params-section">发射信号（本航线）</p>
+        <label>
+          <span>发射声源级 (dB)</span>
+          <input :value="point.routeSignal.sourceLevelDb" type="number" step="1" @change="updateSignalNumber('sourceLevelDb', $event, -100, 300)" />
+        </label>
+        <label>
+          <span>信号类型</span>
+          <select :value="point.routeSignal.signalType" @change="updateSignalSelect('signalType', $event)">
+            <option value="cw">CW</option>
+            <option value="lfm">LFM</option>
+          </select>
+        </label>
+        <label v-if="point.routeSignal.signalType === 'lfm'">
+          <span>调频方向</span>
+          <select :value="point.routeSignal.chirpDirection" @change="updateSignalSelect('chirpDirection', $event)">
+            <option value="up">上扫频</option>
+            <option value="down">下扫频</option>
+          </select>
+        </label>
+        <label>
+          <span>发射方式</span>
+          <select :value="point.routeSignal.transmitMode" @change="updateSignalSelect('transmitMode', $event)">
+            <option value="single">单次脉冲</option>
+            <option value="periodic">周期脉冲</option>
+          </select>
+        </label>
+        <label>
+          <span>中心频率 (Hz)</span>
+          <input :value="point.routeSignal.centerFrequencyHz" type="number" min="1" step="1" @change="updateSignalNumber('centerFrequencyHz', $event, 1, 1000000)" />
+        </label>
+        <label>
+          <span>信号带宽 (Hz)</span>
+          <input :value="point.routeSignal.bandwidthHz" type="number" min="0" step="1" @change="updateSignalNumber('bandwidthHz', $event, 0, 1000000)" />
+        </label>
+        <label>
+          <span>脉宽 (ms)</span>
+          <input :value="point.routeSignal.pulseWidthMs" type="number" min="0.01" step="1" @change="updateSignalNumber('pulseWidthMs', $event, 0.01, 100000)" />
+        </label>
+        <label>
+          <span>重复周期 (ms)</span>
+          <input :value="point.routeSignal.pulseRepetitionMs" type="number" min="0.01" step="1" @change="updateSignalNumber('pulseRepetitionMs', $event, 0.01, 100000)" />
+        </label>
+      </template>
       <label>
         <span>航速 (kn)</span>
         <input :value="param('speedKn')" type="number" min="0.1" max="60" step="0.1" @change="updateNumber('speedKn', $event, 0.1, 60)" />
@@ -65,10 +110,11 @@
       </label>
     </div>
   </section>
+  </Teleport>
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   formatTransmitTimeForDisplay,
   normalizeTransmitTimeInput,
@@ -77,7 +123,7 @@ import {
 const props = defineProps({
   point: { type: Object, required: true },
 })
-const emit = defineEmits(['close', 'update-params', 'update-transmit-time'])
+const emit = defineEmits(['close', 'update-params', 'update-transmit-time', 'update-route-signal'])
 
 const editing = ref(false)
 const params = computed(() => props.point.params || {})
@@ -103,10 +149,53 @@ const waterLabel = computed(() => (
     : `${Math.round(Number(props.point.elevation) || 0)}米高程`
 ))
 const sourceDepthLabel = computed(() => Math.round(Number(params.value.sourceDepthM) || 0))
-const position = computed(() => ({
-  left: `clamp(8px, ${Number(props.point.x) + 18}px, calc(100% - 326px))`,
-  top: `clamp(8px, ${Number(props.point.y) - 54}px, calc(100% - ${editing.value ? 400 : 120}px))`,
-}))
+
+const CARD_WIDTH = 310
+const MARGIN = 8
+const viewport = ref({
+  width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+  height: typeof window !== 'undefined' ? window.innerHeight : 720,
+})
+
+function syncViewport() {
+  if (typeof window === 'undefined') return
+  viewport.value = { width: window.innerWidth, height: window.innerHeight }
+}
+
+onMounted(() => {
+  syncViewport()
+  window.addEventListener('resize', syncViewport)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', syncViewport)
+})
+
+const position = computed(() => {
+  const { width: viewportWidth, height: viewportHeight } = viewport.value
+  // 卡片已 Teleport 到 body，使用视口坐标（TerrainPreviewMode 提供 clientX/clientY）。
+  const desiredLeft = Number(props.point.clientX ?? props.point.x) + 18
+  const desiredTop = Number(props.point.clientY ?? props.point.y) - 54
+  const left = Math.min(
+    Math.max(MARGIN, desiredLeft),
+    Math.max(MARGIN, viewportWidth - CARD_WIDTH - MARGIN),
+  )
+  const bottomReserve = MARGIN + 8
+  const minVisible = Math.min(
+    viewportHeight - MARGIN * 2,
+    Math.max(200, viewportHeight * 0.4),
+  )
+  const top = Math.min(
+    Math.max(MARGIN, desiredTop),
+    Math.max(MARGIN, viewportHeight - minVisible - bottomReserve),
+  )
+  const maxHeight = Math.max(140, viewportHeight - top - bottomReserve)
+  return {
+    left: `${left}px`,
+    top: `${top}px`,
+    maxHeight: `${maxHeight}px`,
+  }
+})
 
 function coord(value, positive, negative) {
   const number = Number(value)
@@ -127,6 +216,24 @@ function updateNumber(key, event, min, max) {
   emit('update-params', { index: props.point.index, patch: { [key]: clamped } })
 }
 
+function updateSignalSelect(key, event) {
+  emit('update-route-signal', {
+    routeId: props.point.routeId || '',
+    patch: { [key]: event.target.value },
+  })
+}
+
+function updateSignalNumber(key, event, min, max) {
+  const number = Number(event.target.value)
+  if (!Number.isFinite(number)) return
+  const clamped = Math.min(max, Math.max(min, number))
+  event.target.value = String(clamped)
+  emit('update-route-signal', {
+    routeId: props.point.routeId || '',
+    patch: { [key]: clamped },
+  })
+}
+
 function updateTransmitTime(event) {
   const normalized = normalizeTransmitTimeInput(event.target.value)
   if (!normalized) {
@@ -144,8 +251,10 @@ function updateTransmitTime(event) {
 
 <style scoped>
 .track-point-card {
-  position: absolute;
-  z-index: 15;
+  position: fixed;
+  z-index: 9999;
+  pointer-events: auto;
+  box-sizing: border-box;
   width: 310px;
   max-width: calc(100% - 16px);
   max-height: calc(100% - 42px);
@@ -237,6 +346,14 @@ svg {
   margin-top: 8px;
   padding-top: 9px;
   border-top: 1px solid #294355;
+}
+
+.params-section {
+  margin: 4px 0 0;
+  padding-top: 8px;
+  color: #6de5c4;
+  font-weight: 600;
+  border-top: 1px dashed #294355;
 }
 
 .params label {

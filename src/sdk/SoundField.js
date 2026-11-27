@@ -61,6 +61,12 @@ export class SoundField {
   constructor(viewer, opts = {}) {
     this.viewer = viewer
     this.depthExaggeration = opts.depthExaggeration ?? 10
+    /**
+     * 是否允许在 Cesium 场景中创建声场体 primitive。
+     * 区域声场页面使用独立 GPU 地形渲染器时将其永久关闭；即使后续调用
+     * setDisplay/sync，也只能更新声线与方位指针，不能意外恢复 Cesium 体。
+     */
+    this.renderVolume = opts.renderVolume !== false
     // 默认按真实水深放置：最浅层贴海平面，深度夸张时向下延伸，并采用透视显示
     // （GeoVis 1.73 的 globe 不支持地下半透明）。这样加大垂向夸张时体只向下变厚，
     // 不会整体被抬到空中形成“漂浮”错觉。水域范围与海底形状仍由接口高程 +
@@ -327,11 +333,18 @@ export class SoundField {
       colorStops: d.colorStops,
     }
 
-    if (!this.primitive) {
-      this.primitive = new NcPolarShaderVolume3DPrimitive(options)
-      this.viewer.scene.primitives.add(this.primitive)
-    } else {
-      this.primitive.updateOptions(options)
+    if (this.renderVolume) {
+      if (!this.primitive) {
+        this.primitive = new NcPolarShaderVolume3DPrimitive(options)
+        this.viewer.scene.primitives.add(this.primitive)
+      } else {
+        this.primitive.updateOptions(options)
+      }
+    } else if (this.primitive) {
+      // 防御旧实例或异常路径：数据模式下绝不允许 Cesium 体 primitive 残留。
+      this.viewer.scene.primitives.remove(this.primitive)
+      if (!this.primitive.isDestroyed?.()) this.primitive.destroy()
+      this.primitive = null
     }
 
     if (!syncOptions.skipRayLines) this.syncRayLines()

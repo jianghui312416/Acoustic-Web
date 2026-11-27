@@ -33,7 +33,7 @@ npm run package:dist
 pip install h5py numpy
 ```
 
-默认读取 `D:\JD功能开发\HYdata\GEBCO_2026_sub_ice.nc`；如果文件在别处，用
+默认读取 `D:\JD\HYdata\GEBCO_2026_sub_ice.nc`；如果文件在别处，用
 `python serve_dist.py --nc "实际路径"` 指定，或把 `.nc` 放在 `dist/` 目录下。
 启动后浏览器打开 `http://127.0.0.1:8080`。纯静态 `dist` 无法直接读取本地
 NetCDF，必须通过 `serve_dist.py` 同时提供页面和地形接口。

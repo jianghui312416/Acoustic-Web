@@ -1,7 +1,15 @@
-import { reactive } from 'vue'
+import { shallowReactive } from 'vue'
 import { createSignalTransmissionSocket } from '@/api/signalTransmissionSocket.js'
 
-export const signalTransmissionSession = reactive({
+/**
+ * 会话状态只需要在 `result` 整体替换时通知视图。
+ *
+ * 若使用 deep reactive，`result` 里的 30 万个波形采样点、61 万个时频单元会在
+ * 读取时变成逐项 Proxy；实测后端矩阵重建会从 ~3 ms 恶化到 ~100 ms/块，并在
+ * 连续链路播放时周期性卡住主线程。所有 chunk 都是构造新对象后整体赋值，
+ * 不做嵌套原地修改，因此 shallowReactive 足够且能保留响应式。
+ */
+export const signalTransmissionSession = shallowReactive({
   state: 'idle',
   phase: '',
   percent: 0,
@@ -17,17 +25,21 @@ export const signalTransmissionSession = reactive({
 let activeSocket = null
 let generation = 0
 
-function appendChunk(previous, chunk) {
+function appendSignalPayload(previous, chunk) {
   if (!previous) return chunk
-  const result = { ...chunk, waveforms: {}, spectrograms: {} }
+  const result = { ...previous, ...chunk, waveforms: {}, spectrograms: {} }
   for (const [name, wave] of Object.entries(chunk.waveforms)) {
-    const old = previous.waveforms[name]
-    result.waveforms[name] = { continuous: true, time_s: [...old.time_s, ...wave.time_s], values: [...old.values, ...wave.values] }
+    const old = previous.waveforms?.[name]
+    result.waveforms[name] = old
+      ? { continuous: true, time_s: [...old.time_s, ...wave.time_s], values: [...old.values, ...wave.values] }
+      : wave
   }
   for (const [name, spec] of Object.entries(chunk.spectrograms)) {
-    const old = previous.spectrograms[name]
-    result.spectrograms[name] = { ...spec, time_s: [...old.time_s, ...spec.time_s],
-      psd_db: spec.psd_db.map((row, i) => [...old.psd_db[i], ...row]) }
+    const old = previous.spectrograms?.[name]
+    result.spectrograms[name] = old
+      ? { ...spec, time_s: [...old.time_s, ...spec.time_s],
+          psd_db: spec.psd_db.map((row, i) => [...old.psd_db[i], ...row]) }
+      : spec
   }
   const cutoff = Math.max(0, chunk.available_until_s - 300)
   for (const wave of Object.values(result.waveforms)) {
@@ -40,6 +52,17 @@ function appendChunk(previous, chunk) {
     delete spec.dbfs_per_hz
   }
   result.available_from_s = cutoff
+  return result
+}
+
+function appendChunk(previous, chunk) {
+  const result = appendSignalPayload(previous, chunk)
+  if (!Array.isArray(chunk.receiver_results)) return result
+  const oldById = new Map((previous?.receiver_results || []).map(item => [String(item.receiver_id), item]))
+  result.receiver_results = chunk.receiver_results.map(item => appendSignalPayload(
+    oldById.get(String(item.receiver_id)),
+    { ...item, available_until_s: chunk.available_until_s },
+  ))
   return result
 }
 
@@ -116,7 +139,15 @@ export function runSignalTransmissionSession(request) {
     },
     onComplete(event) {
       if (currentGeneration !== generation) return
-      signalTransmissionSession.result = { ...signalTransmissionSession.result, files: event.files }
+      const receiverFiles = new Map((event.receiver_files || []).map(item => [String(item.receiver_id), item]))
+      signalTransmissionSession.result = {
+        ...signalTransmissionSession.result,
+        files: event.files,
+        receiver_results: (signalTransmissionSession.result?.receiver_results || []).map(item => ({
+          ...item,
+          files: { ...item.files, ...receiverFiles.get(String(item.receiver_id)) },
+        })),
+      }
       signalTransmissionSession.state = 'complete'
       signalTransmissionSession.percent = 100
       signalTransmissionSession.message = 'Waypoint连续链路计算完成'

@@ -12,6 +12,21 @@ function newRouteId() {
 
 const pad2 = value => String(value).padStart(2, '0')
 
+/**
+ * 发射航线配色：同一航线的所有航迹点共用一种颜色，不同航线按顺序取不同颜色。
+ * 当前航线只通过线宽/透明度/点大小强调，不改变色相。
+ */
+export const TRACK_ROUTE_COLORS = Object.freeze([
+  '#38d6ff',
+  '#39e6d1',
+  '#ff9d5c',
+  '#65a8ff',
+  '#f06fa9',
+  '#f5d76e',
+  '#b57bff',
+  '#7ef7ff',
+])
+
 /** 发射时间默认取当前本地时间，精确到秒。 */
 export function defaultTransmitTimeString(date = new Date()) {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
@@ -96,6 +111,36 @@ function syncActiveMirror() {
   trackPointState.revision += 1
 }
 
+function baseRouteSignal() {
+  return {
+    sourceLevelDb: Number(signalTransmissionControls.sourceLevelDb) || 105,
+    signalType: signalTransmissionControls.signalType || 'lfm',
+    chirpDirection: signalTransmissionControls.chirpDirection === 'down' ? 'down' : 'up',
+    transmitMode: signalTransmissionControls.transmitMode === 'single' ? 'single' : 'periodic',
+    centerFrequencyHz: Number(signalTransmissionControls.centerFrequencyHz) || 10000,
+    bandwidthHz: Number(signalTransmissionControls.bandwidthHz) || 2000,
+    pulseWidthMs: Number(signalTransmissionControls.pulseWidthMs) || 100,
+    pulseRepetitionMs: Number(signalTransmissionControls.pulseRepetitionMs) || 1000,
+  }
+}
+
+/** 每条航线独立的发射信号参数（缺省继承侧栏当前值）。 */
+export function normalizeRouteSignal(signal) {
+  const base = baseRouteSignal()
+  const merged = { ...base, ...(signal && typeof signal === 'object' ? signal : {}) }
+  const pulseWidth = Math.max(0.01, Number(merged.pulseWidthMs) || base.pulseWidthMs)
+  return {
+    sourceLevelDb: Number.isFinite(Number(merged.sourceLevelDb)) ? Number(merged.sourceLevelDb) : base.sourceLevelDb,
+    signalType: merged.signalType === 'cw' ? 'cw' : 'lfm',
+    chirpDirection: merged.chirpDirection === 'down' ? 'down' : 'up',
+    transmitMode: merged.transmitMode === 'single' ? 'single' : 'periodic',
+    centerFrequencyHz: Math.max(1, Number(merged.centerFrequencyHz) || base.centerFrequencyHz),
+    bandwidthHz: Math.max(0, Number(merged.bandwidthHz) || 0),
+    pulseWidthMs: pulseWidth,
+    pulseRepetitionMs: Math.max(pulseWidth, Number(merged.pulseRepetitionMs) || base.pulseRepetitionMs),
+  }
+}
+
 function createRouteObject({ transmitTime } = {}) {
   const route = reactive({
     id: newRouteId(),
@@ -105,9 +150,21 @@ function createRouteObject({ transmitTime } = {}) {
     finished: false,
     lastAddedAt: 0,
     transmitTime: transmitTime || defaultTransmitTimeString(),
+    signal: normalizeRouteSignal(null),
   })
   trackPointState.routes.push(route)
   return route
+}
+
+export function updateRouteSignal(routeId, patch) {
+  const route = trackPointState.routes.find(item => item.id === String(routeId || ''))
+  if (!route || !patch || typeof patch !== 'object') return false
+  const normalized = normalizeRouteSignal({ ...(route.signal || {}), ...patch })
+  // 原地更新，保证参数卡片持有同一引用时也能实时刷新。
+  if (route.signal && typeof route.signal === 'object') Object.assign(route.signal, normalized)
+  else route.signal = normalized
+  trackPointState.revision += 1
+  return true
 }
 
 function activateRoute(routeId) {
@@ -164,8 +221,57 @@ export function updateRouteTransmitTime(routeId, value) {
 export function updateTrackPointParams(index, patch) {
   const target = trackPointState.params[index]
   if (!target || !patch || typeof patch !== 'object') return
-  trackPointState.params[index] = { ...target, ...patch }
+  // 原地更新，参数卡片直接读取该对象时无需等待计算属性重建即可刷新。
+  Object.assign(target, patch)
   trackPointState.revision += 1
+}
+
+/** 拖动/移动已有航迹点到新位置，保留该点的参数与航速。 */
+export function updateTrackPointPosition(routeId, index, position) {
+  const route = trackPointState.routes.find(item => item.id === String(routeId || ''))
+  const targetIndex = Number(index)
+  if (!route || !Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= route.points.length) {
+    return false
+  }
+  const lon = finiteNumber(position?.lon)
+  const lat = finiteNumber(position?.lat)
+  if (lon === null || lat === null) return false
+  const target = route.points[targetIndex]
+  target.lon = lon
+  target.lat = lat
+  const elevation = finiteNumber(position?.elevation)
+  if (elevation !== null) target.elevation = elevation
+  syncActiveMirror()
+  return true
+}
+
+/** 删除指定航线上的某个航迹点，同时移除其参数。 */
+export function removeTrackPointAt(routeId, index) {
+  const route = trackPointState.routes.find(item => item.id === String(routeId || ''))
+  const targetIndex = Number(index)
+  if (!route || !Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= route.points.length) {
+    return false
+  }
+  route.points.splice(targetIndex, 1)
+  route.params.splice(targetIndex, 1)
+  if (route.addedAt.length > targetIndex) route.addedAt.splice(targetIndex, 1)
+  if (trackPointState.activeRouteId === route.id) {
+    if (trackPointState.selectedIndex === targetIndex) trackPointState.selectedIndex = -1
+    else if (trackPointState.selectedIndex > targetIndex) trackPointState.selectedIndex -= 1
+  }
+  syncActiveMirror()
+  return true
+}
+
+/** 重新打开一条已完成的航线，继续添加 / 拖动 / 删除航迹点。 */
+export function reopenTrackRoute(routeId) {
+  const route = trackPointState.routes.find(item => item.id === String(routeId || ''))
+  if (!route) return false
+  route.finished = false
+  trackPointState.activeRouteId = route.id
+  trackPointState.selectedIndex = -1
+  syncActiveMirror()
+  return true
 }
 
 export function selectTrackPoint(index) {
@@ -316,6 +422,7 @@ export function restoreTrackPoints(snapshot) {
         finished: Boolean(item?.finished ?? true),
         lastAddedAt: 0,
         transmitTime: normalizeTransmitTimeInput(item?.transmitTime) || defaultTransmitTimeString(),
+        signal: normalizeRouteSignal(item?.signal),
       }))
     }
   } else {
@@ -329,6 +436,7 @@ export function restoreTrackPoints(snapshot) {
         finished: Boolean(snapshot?.finished && points.length),
         lastAddedAt: 0,
         transmitTime: normalizeTransmitTimeInput(snapshot?.transmitTime) || defaultTransmitTimeString(),
+        signal: normalizeRouteSignal(snapshot?.signal),
       }))
     }
   }
@@ -349,6 +457,7 @@ export function serializeTrackRoutes() {
     .map(route => ({
       transmitTime: route.transmitTime,
       finished: Boolean(route.finished),
+      signal: normalizeRouteSignal(route.signal),
       points: route.points.map(point => ({
         lon: Number(point.lon),
         lat: Number(point.lat),

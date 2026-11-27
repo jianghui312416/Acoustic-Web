@@ -235,6 +235,8 @@ export function drawTerrainScene(canvas, grid, {
   raySource = null,
   directionLine = null,
   receiver = null,
+  receivers = [],
+  activeReceiverId = '',
   meshMax = TERRAIN_MAX_MESH_SEGMENTS,
   paintTerrain = true,
   fullResolution = false,
@@ -1020,8 +1022,17 @@ export function drawTerrainScene(canvas, grid, {
     ctx.fillStyle = '#00ffc2'
     ctx.beginPath(); ctx.arc(anchor.x, anchor.y, 4, 0, Math.PI * 2); ctx.fill()
   }
-  if (receiver && Number.isFinite(receiver.depthM) && receiver.lon >= b.west && receiver.lon <= b.east && receiver.lat >= b.south && receiver.lat <= b.north) {
-    const p = project(receiver.lon, receiver.lat, -receiver.depthM)
+  const receiverList = Array.isArray(receivers) && receivers.length
+    ? receivers
+    : (receiver ? [receiver] : [])
+  for (const item of receiverList) {
+    const lon = Number(item?.lon)
+    const lat = Number(item?.lat)
+    const depth = Number(item?.depthM)
+    if (!Number.isFinite(lon) || !Number.isFinite(lat) || !Number.isFinite(depth)) continue
+    if (!(lon >= b.west && lon <= b.east && lat >= b.south && lat <= b.north)) continue
+    const p = project(lon, lat, -depth)
+    const isActive = Boolean(activeReceiverId && item.id === activeReceiverId)
     const nowMs = globalThis.performance?.now?.() ?? Date.now()
     // 水波纹使用 4.2 s 周期慢速扩散；定位针尖端固定在接收坐标。
     const pulse = (nowMs % 4200) / 4200
@@ -1036,11 +1047,11 @@ export function drawTerrainScene(canvas, grid, {
       ctx.stroke()
     }
     const pinCenterY = p.y - 12
-    ctx.fillStyle = '#41e6c0'
+    ctx.fillStyle = isActive ? '#7dffdf' : '#41e6c0'
     ctx.strokeStyle = '#e7fffb'
-    ctx.lineWidth = 1
+    ctx.lineWidth = isActive ? 1.5 : 1
     ctx.shadowColor = '#49e68b'
-    ctx.shadowBlur = 9
+    ctx.shadowBlur = isActive ? 12 : 9
     ctx.beginPath()
     ctx.moveTo(p.x, p.y)
     ctx.bezierCurveTo(p.x - 2, p.y - 4, p.x - 7, p.y - 7, p.x - 7, pinCenterY)

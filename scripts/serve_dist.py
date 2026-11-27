@@ -3,7 +3,7 @@
 This script is copied into dist/ by `npm run package:dist`. The target computer
 only needs Python with h5py/numpy; it does not need Node or the source project.
 
-    python serve_dist.py --nc "D:\JD功能开发\HYdata\GEBCO_2026_sub_ice.nc"
+    python serve_dist.py --nc "D:\JD\HYdata\GEBCO_2026_sub_ice.nc"
 
 Then open http://127.0.0.1:8080 in a browser.
 """
@@ -22,7 +22,7 @@ try:
 except ImportError as error:
     raise SystemExit("需要 Python 依赖，请先执行：pip install h5py numpy") from error
 
-DEFAULT_NC_PATH = r"D:\JD功能开发\HYdata\GEBCO_2026_sub_ice.nc"
+DEFAULT_NC_PATH = r"D:\JD\HYdata\GEBCO_2026_sub_ice.nc"
 
 
 def axis_window(axis, minimum, maximum, requested):
@@ -206,7 +206,7 @@ def find_nc_path(explicit):
             return path
     raise SystemExit(
         "找不到 GEBCO 文件，请用 --nc 指定路径，例如：\n"
-        '  python serve_dist.py --nc "D:\\JD功能开发\\HYdata\\GEBCO_2026_sub_ice.nc"\n'
+        '  python serve_dist.py --nc "D:\\JD\\HYdata\\GEBCO_2026_sub_ice.nc"\n'
         "已尝试：\n  " + "\n  ".join(tried)
     )
 

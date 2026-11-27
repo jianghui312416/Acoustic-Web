@@ -25,6 +25,7 @@
         :sidebar-open="false"
         :submodule-selection-version="submoduleSelectionVersion"
         :view-mode="viewMode"
+        :sidebar-collapsed="sidebarCollapsed"
         :run-token="runToken"
         :signal-run-token="signalRunToken"
         :signal-stop-token="signalStopToken"

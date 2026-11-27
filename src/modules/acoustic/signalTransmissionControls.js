@@ -1,14 +1,27 @@
 import { reactive } from 'vue'
 
+export const SIGNAL_TYPES = Object.freeze(['cw', 'lfm', 'fsk', 'bpsk', 'ofdm'])
+export const TRANSMIT_MODES = Object.freeze(['single', 'periodic'])
+export const PULSE_ENVELOPES = Object.freeze(['tukey', 'rect', 'hann', 'hamming', 'gaussian'])
+
 export const signalTransmissionControls = reactive({
-  sourceLevelDb: 105,
+  sourceLevelDb: 190,
   frequenciesHz: [84, 126],
   frequencyHzText: '84, 126',
+  // 发射信号参数（参照“发射信号参数配置示例”）。
+  signalType: 'lfm',
+  chirpDirection: 'up',
+  transmitMode: 'periodic',
+  centerFrequencyHz: 10000,
+  bandwidthHz: 2000,
+  pulseWidthMs: 100,
+  pulseRepetitionMs: 1000,
+  pulseEnvelope: 'tukey',
   navigationDepthM: 150,
   receiverDepthM: 30,
   vesselSpeedKn: 4,
   propagationModel: 'bellhop',
-  arrivalBeamCount: 2001,
+  arrivalBeamCount: 1001,
   surfaceEcho: true,
   bottomEcho: true,
   noiseLevelDb: 20,
@@ -18,8 +31,12 @@ export const signalTransmissionControls = reactive({
   adcBits: 24,
   adcFullScaleV: 2,
   showReceiver: false,
+  /** 测量编辑开关：开启后可拖动测量点或打开其参数卡片。 */
+  receiverEditMode: false,
   receiverReady: false,
   selectTrackPoints: false,
+  /** 航线编辑开关：关闭时已完成的航线不可拖动/删除/继续加点。 */
+  routeEditMode: false,
   showSourceTimeFrequency: false,
   showSourceWaveform: false,
   showTimeFrequency: false,
@@ -94,12 +111,27 @@ export function normalizeSignalTransmissionControls(controls = signalTransmissio
   const noiseLevel = Number(controls.noiseLevelDb)
   const preampGain = Number(controls.preampGainDb)
   const adcFullScale = Number(controls.adcFullScaleV)
+  const centerFrequency = Number(controls.centerFrequencyHz)
+  const bandwidth = Number(controls.bandwidthHz)
+  const pulseWidth = Number(controls.pulseWidthMs)
+  const pulseRepetition = Number(controls.pulseRepetitionMs)
   const frequencies = parseFrequencyHz(controls.frequencyHzText)
   controls.sourceLevelDb = Number.isFinite(sourceLevel) ? sourceLevel : 105
   controls.navigationDepthM = Number.isFinite(navigationDepth) ? Math.max(0, navigationDepth) : 150
   controls.receiverDepthM = Number.isFinite(receiverDepth) ? Math.max(0.01, receiverDepth) : 30
   controls.frequenciesHz = frequencies.length ? frequencies : [84, 126]
   controls.frequencyHzText = controls.frequenciesHz.join(', ')
+  controls.signalType = SIGNAL_TYPES.includes(controls.signalType) ? controls.signalType : 'lfm'
+  controls.chirpDirection = controls.chirpDirection === 'down' ? 'down' : 'up'
+  controls.transmitMode = TRANSMIT_MODES.includes(controls.transmitMode) ? controls.transmitMode : 'periodic'
+  controls.centerFrequencyHz = Number.isFinite(centerFrequency) ? Math.max(1, centerFrequency) : 10000
+  controls.bandwidthHz = Number.isFinite(bandwidth) ? Math.max(0, bandwidth) : 2000
+  controls.pulseWidthMs = Number.isFinite(pulseWidth) ? Math.max(0.01, pulseWidth) : 100
+  const safePulseWidth = controls.pulseWidthMs
+  controls.pulseRepetitionMs = Number.isFinite(pulseRepetition)
+    ? Math.max(safePulseWidth, pulseRepetition)
+    : Math.max(safePulseWidth, 1000)
+  controls.pulseEnvelope = PULSE_ENVELOPES.includes(controls.pulseEnvelope) ? controls.pulseEnvelope : 'tukey'
   controls.vesselSpeedKn = Number.isFinite(vesselSpeed) ? Math.min(60, Math.max(0.1, vesselSpeed)) : 4
   controls.sampleRate = [8000, 16000, 24000, 48000, 96000].includes(sampleRate) ? sampleRate : 48000
   // 这里只控制滚动展示窗，不再用后端一次性波形采样预算截断整条实时航迹。
@@ -115,8 +147,12 @@ export function normalizeSignalTransmissionControls(controls = signalTransmissio
   controls.adcBits = [16, 24, 32].includes(Number(controls.adcBits)) ? Number(controls.adcBits) : 24
   controls.adcFullScaleV = Number.isFinite(adcFullScale) ? Math.max(1e-6, adcFullScale) : 2
   controls.showReceiver = Boolean(controls.showReceiver)
+  controls.receiverEditMode = Boolean(controls.receiverEditMode)
   controls.receiverReady = Boolean(controls.receiverReady)
   controls.selectTrackPoints = Boolean(controls.selectTrackPoints)
+  controls.routeEditMode = Boolean(controls.routeEditMode)
+  // 布设新航线与编辑已完成航线互斥；两者同时为真时（如旧快照）以航线编辑优先。
+  if (controls.routeEditMode && controls.selectTrackPoints) controls.selectTrackPoints = false
   controls.showSourceTimeFrequency = Boolean(controls.showSourceTimeFrequency)
   controls.showSourceWaveform = Boolean(controls.showSourceWaveform)
   controls.showTimeFrequency = Boolean(controls.showTimeFrequency)

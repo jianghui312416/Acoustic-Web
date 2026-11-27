@@ -3,6 +3,7 @@
     v-show="active"
     ref="rootEl"
     class="globe-selector"
+    :class="{ 'has-brand': sidebarCollapsed }"
     aria-label="地形区域选框"
   >
     <div v-if="!zoomedIn && !returnActive" class="globe-selector-hint">
@@ -94,6 +95,8 @@ const props = defineProps({
   viewer: { type: Object, default: null },
   active: { type: Boolean, default: true },
   loading: { type: Boolean, default: false },
+  /** 侧边栏收起时，用半透明公司图标替代“放大地图”提示。 */
+  sidebarCollapsed: { type: Boolean, default: false },
   zoomHeight: { type: Number, default: GLOBE_SELECTION_ZOOM_HEIGHT },
   /** 当前选区经纬度；全球视图中的红框会跟随该区域的位置与大小。 */
   selectionBounds: { type: Object, default: null },
@@ -630,6 +633,7 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 12px;
   left: 16px;
+  transition: left 0.18s ease;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -648,6 +652,11 @@ onBeforeUnmount(() => {
   color: #ffd9d4;
   border-color: rgba(255, 112, 102, 0.5);
   background: rgba(38, 14, 16, 0.78);
+}
+
+/* 侧边栏收起时保留提示，避开全局公司图标（图标由 AcousticFieldView 统一绘制）。 */
+.globe-selector.has-brand .globe-selector-hint {
+  left: 200px;
 }
 
 .globe-hint-mark {

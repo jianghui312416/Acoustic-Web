@@ -86,7 +86,7 @@ function localGebcoPlugin(ncPath, pythonExecutable = 'python') {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, __dirname, '')
-  const ncPath = env.GEBCO_NC_PATH || 'D:\\JD功能开发\\HYdata\\GEBCO_2026_sub_ice.nc'
+  const ncPath = env.GEBCO_NC_PATH || 'D:\\JD\\HYdata\\GEBCO_2026_sub_ice.nc'
   return {
   plugins: [vue(), localGebcoPlugin(ncPath, env.GEBCO_PYTHON || 'python')],
   resolve: {

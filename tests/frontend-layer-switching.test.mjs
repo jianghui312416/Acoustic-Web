@@ -168,7 +168,7 @@ test('one exaggeration control drives terrain and sound-field depth without auto
 
 test('terrain preview supports close-up zoom without rebuilding the scene', async () => {
   const source = await readSource('../src/components/terrain/TerrainPreviewMode.vue')
-  assert.match(source, /const MAX_CAMERA_ZOOM = 14/)
+  assert.match(source, /const MAX_CAMERA_ZOOM = 30/)
   const wheel = source.match(/function onWheel\(event\) \{[\s\S]*?\n\}/)?.[0] ?? ''
   assert.match(wheel, /zoom: clamp\(nextZoom, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM\)/)
   assert.doesNotMatch(wheel, /loadTerrain|drawTerrainScene/)
@@ -196,8 +196,13 @@ test('recomputation keeps the original field active and history fields GPU-rende
   // 当前面板的二维切面按钮在查看其它声场时切到当前声场并打开。
   assert.match(source, /const alreadyCurrent = !selectedProfileLayerId\.value/)
   // 地形 GPU 渲染接收当前 + 历史多体，并跳过已由 GPU 绘制的 Canvas 面片。
-  assert.match(terrain, /const gpuVolumes = \[\]/)
-  assert.match(terrain, /skipLayerIds: gpuLayerIds\.filter/)
+  assert.match(terrain, /planTerrainVolumeEntries\(\{/)
+  assert.match(terrain, /resolveTerrainVolumeSkips\(\{/)
+  assert.match(terrain, /skipPrimaryVolume: primaryRendered/)
+  assert.match(terrain, /skipLayerIds,/)
+  // 当前声场与历史层共用同一次解码纹理时（完整链路复用航迹点声场），
+  // 只能由 GPU 绘制一次，且 Canvas 必须跳过对应历史层，避免重复叠加面片。
+  assert.match(terrain, /dedupedLayerIds/)
 })
 
 test('signal excess renders through the terrain GPU volume pass', async () => {

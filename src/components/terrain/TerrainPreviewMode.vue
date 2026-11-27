@@ -72,6 +72,14 @@
       @close="trackPointState.selectedIndex = -1"
       @update-params="updateTrackPointParams($event.index, $event.patch)"
       @update-transmit-time="updateRouteTransmitTime($event.routeId, $event.value)"
+      @update-route-signal="updateRouteSignal($event.routeId, $event.patch)"
+    />
+    <ReceiverPositionCard
+      v-if="receiverEditing && receiver"
+      :receiver="receiver"
+      :position="receiverCardStyle"
+      @close="receiverEditing = false"
+      @update="onReceiverUpdate"
     />
     <div v-if="terrainLegend" class="terrain-legend" aria-label="高程色带图例">
       <span class="terrain-legend-title">{{ terrainLegend.title }}</span>
@@ -106,12 +114,14 @@ import { loadBathymetry, acousticTerrainBounds } from '@/utils/bathymetry.js'
 import { BATHYMETRY_SOURCE_OPTIONS, bathymetrySourceState, setBathymetrySource } from '@/modules/terrain/bathymetrySource.js'
 import { drawTerrainScene, terrainMetersPerPixel } from '@/utils/terrainScene.js'
 import { createTerrainWebGLRenderer } from '@/utils/terrainWebGL.js'
+import { planTerrainVolumeEntries, resolveTerrainVolumeSkips } from '@/utils/terrainVolumeEntries.js'
 import { moonLightDirection } from '@/utils/moonLight.js'
 import { TERRAIN_MAX_MESH_SEGMENTS, terrainColorAt } from '@/utils/terrainRendering.js'
 import UserMenu from '@/components/layout/UserMenu.vue'
 import TerrainPreviewDock from './TerrainPreviewDock.vue'
 import TerrainStationCard from './TerrainStationCard.vue'
 import TrackPointCard from './TrackPointCard.vue'
+import ReceiverPositionCard from './ReceiverPositionCard.vue'
 import SeafloorFeatureLabels from './SeafloorFeatureLabels.vue'
 import { pickTerrainPoint } from '@/utils/terrainPicking.js'
 import {
@@ -135,14 +145,19 @@ import {
 import { SIGNAL_EXCESS_COLOR_STOPS, resolveSignalExcessDepthRange, resolveSignalExcessOffset } from '@/utils/signalExcess.js'
 import { signalExcessState } from '@/modules/acoustic/signalExcessState.js'
 import {
+  TRACK_ROUTE_COLORS,
   activeTrackRoute,
   addTrackPoint,
   finishTrackPointsFromDoubleClick,
+  removeTrackPointAt,
+  selectTrackRoute,
   trackPointDrawing,
   trackPointState,
   undoLastTrackPoint,
+  updateRouteSignal,
   updateRouteTransmitTime,
   updateTrackPointParams,
+  updateTrackPointPosition,
 } from '@/modules/acoustic/trackPointState.js'
 import { signalTransmissionControls } from '@/modules/acoustic/signalTransmissionControls.js'
 import { simulationControls } from '@/modules/acoustic/simulationControls.js'
@@ -171,6 +186,9 @@ const props = defineProps({
   texture: { type: Object, default: null },
   source: Object,
   receiver: Object,
+  /** 全部测量点：[{ id, lon, lat, depthM }]；为空时退回单个 receiver。 */
+  receivers: { type: Array, default: () => [] },
+  activeReceiverId: { type: String, default: '' },
   receiverPlaced: { type: Boolean, default: false },
   radiusKm: { type: Number, default: 100 / 6 },
   rayData: { type: Object, default: null },
@@ -196,7 +214,7 @@ const props = defineProps({
   /** 参数卡片打开期间暂时隐藏站点卡片，关闭后恢复。 */
   stationParametersOpen: { type: Boolean, default: false },
 })
-const emit = defineEmits(['anchor', 'layer-anchors', 'bounds-change', 'load-terrain', 'request-globe', 'station-run', 'station-parameters', 'station-pick', 'noise', 'receiver-pick', 'update:thumbnailCollapsed', 'arrow-azimuth'])
+const emit = defineEmits(['anchor', 'layer-anchors', 'bounds-change', 'load-terrain', 'request-globe', 'station-run', 'station-parameters', 'station-pick', 'noise', 'receiver-pick', 'receiver-select', 'receiver-move', 'receiver-update', 'receiver-delete', 'update:thumbnailCollapsed', 'arrow-azimuth'])
 const station = ref(null)
 const trackPointAnchor = ref(null)
 const trackPointCardPoint = computed(() => {
@@ -205,6 +223,10 @@ const trackPointCardPoint = computed(() => {
   const anchor = trackPointAnchor.value
   if (!point || !anchor) return null
   const route = activeTrackRoute()
+  // 卡片 Teleport 到 body 后使用视口坐标定位。
+  const canvasRect = canvasEl.value?.getBoundingClientRect()
+  const offsetX = canvasRect ? canvasRect.left : 0
+  const offsetY = canvasRect ? canvasRect.top : 0
   return {
     ...point,
     index,
@@ -213,9 +235,25 @@ const trackPointCardPoint = computed(() => {
     routeId: route?.id || '',
     isRouteStart: index === 0,
     transmitTime: route?.transmitTime || '',
+    // 直接传响应式对象（不复制），卡片内的修改可原地生效。
+    routeSignal: index === 0 ? (route?.signal || null) : null,
     params: trackPointState.params[index] || {},
+    // 显式依赖 revision：任何点位/参数/信号更新都会让卡片重新渲染。
+    revision: trackPointState.revision,
     x: anchor.x,
     y: anchor.y,
+    clientX: offsetX + Number(anchor.x),
+    clientY: offsetY + Number(anchor.y),
+  }
+})
+const receiverEditing = ref(false)
+const receiverAnchor = ref(null)
+const receiverCardStyle = computed(() => {
+  const anchor = receiverAnchor.value
+  if (!anchor) return { display: 'none' }
+  return {
+    left: `clamp(8px, ${Number(anchor.x) + 16}px, calc(100% - 240px))`,
+    top: `clamp(8px, ${Number(anchor.y) - 48}px, calc(100% - 190px))`,
   }
 })
 let suspendedStation = null
@@ -357,6 +395,16 @@ let interactionTimer = 0
 let rayAnimationRaf = 0
 let aisMotionRaf = 0
 let rayAnimationLastAt = 0
+/** 声线动画只重绘声线图层，可保持 ~60 fps。 */
+const RAY_ANIMATION_FRAME_MS = 16
+/**
+ * 接收点水波纹/天气/海流动画会触发整幅地形场景（含全部 GPU 体）重绘。
+ * 慢速水波纹 10 fps 已足够平滑；动态覆盖层限制在 20 fps，避免每帧重复光线步进。
+ */
+const RECEIVER_ANIMATION_FRAME_MS = 100
+const DYNAMIC_OVERLAY_FRAME_MS = 50
+let receiverAnimationLastAt = 0
+let dynamicOverlayLastAt = 0
 let hoverRaf = 0
 let token = 0
 let disposed = false
@@ -545,26 +593,20 @@ function draw() {
   // Canvas 面片后出现块状/硬边，并与当前声场保持一致的透明度与海底贴合。
   const activeLayerId = props.directionLineLayerId || 'current'
   const clipBody = props.clipBody === true
-  const gpuVolumes = []
-  const seenVolumes = new Set()
-  if (volume) {
-    seenVolumes.add(volume)
-    gpuVolumes.push({
-      id: 'current',
-      volume,
-      clip: clipBody && activeLayerId === 'current',
-    })
-  }
-  for (const layer of (props.fields || [])) {
-    if (!layer || layer.visible === false) continue
-    if (!layer.texture?.data || seenVolumes.has(layer.texture)) continue
-    seenVolumes.add(layer.texture)
-    gpuVolumes.push({
-      id: layer.id,
-      volume: layer.texture,
-      clip: clipBody && layer.id === activeLayerId,
-    })
-  }
+  // 当前声场与历史层可能共用同一次解码出的纹理（完整传输链路复用航迹点声场）。
+  // 规划函数保证同一体纹理只进入 GPU 队列一次，并给出 Canvas 必须跳过的历史层；
+  // 否则重复纹理会被 Canvas 面片再画一遍，表现为航迹点声场退回 Canvas 渲染。
+  const {
+    entries: gpuVolumes,
+    dedupedLayerIds,
+    primaryOwnerId,
+    sharedLayerId,
+  } = planTerrainVolumeEntries({
+    currentVolume: volume,
+    layers: props.fields,
+    activeLayerId,
+    clipBody,
+  })
   if (terrainGl) {
     try {
       paintTerrain = !terrainGl.render(grid.value, camera.value, controls, gpuVolumes)
@@ -574,19 +616,26 @@ function draw() {
       terrainGl = null
     }
   }
-  const gpuLayerIds = Array.isArray(terrainGl?.renderedVolumeIds)
-    ? terrainGl.renderedVolumeIds
-    : []
+  // 主声场可能由 current 条目绘制，也可能由共用同一纹理的历史层条目绘制；
+  // 共用纹理的历史层与主声场都不能再交给 Canvas 面片重复绘制。
+  const { primaryRendered, skipLayerIds } = resolveTerrainVolumeSkips({
+    gpuLayerIds: terrainGl?.renderedVolumeIds,
+    dedupedLayerIds,
+    primaryOwnerId,
+    sharedLayerId,
+  })
   lastScene = drawTerrainScene(canvasEl.value, grid.value, {
     field: props.field,
     fields: props.fields,
     source: sceneSource,
     receiver: terrainReceiver.value,
+    receivers: props.receivers,
+    activeReceiverId: props.activeReceiverId,
     camera: camera.value,
     controls,
     paintTerrain,
-    skipPrimaryVolume: gpuLayerIds.includes('current'),
-    skipLayerIds: gpuLayerIds.filter(id => id !== 'current'),
+    skipPrimaryVolume: primaryRendered,
+    skipLayerIds,
     fullResolution: true,
     meshMax: interactionActive ? INTERACTIVE_MESH_SEGMENTS : TERRAIN_MAX_MESH_SEGMENTS,
     rayScene: null,
@@ -645,8 +694,6 @@ function draw() {
   drawTrack()
 }
 
-const TRACK_ROUTE_COLORS = ['#38d6ff', '#39e6d1', '#ff9d5c', '#65a8ff', '#f06fa9']
-
 function drawTrack() {
   if (!trackCanvasEl.value || !props.active) return
   const canvas = trackCanvasEl.value
@@ -670,9 +717,8 @@ function drawTrack() {
   ctx.lineJoin = 'round'
   routes.forEach((route, routeIndex) => {
     const isActive = route.id === trackPointState.activeRouteId
-    const color = isActive
-      ? TRACK_ROUTE_COLORS[0]
-      : TRACK_ROUTE_COLORS[(routeIndex + 1) % TRACK_ROUTE_COLORS.length]
+    // 同一航线所有航迹点共用该颜色；不同航线按顺序取不同颜色。
+    const color = TRACK_ROUTE_COLORS[routeIndex % TRACK_ROUTE_COLORS.length]
     const baseAlpha = isActive ? 1 : 0.62
     const points = route.points
     const projected = points
@@ -770,7 +816,7 @@ function drawTrack() {
     projected.forEach(({ source, index }) => {
       ctx.beginPath()
       ctx.arc(source.x, source.y, 5.5, 0, Math.PI * 2)
-      ctx.fillStyle = index === 0 ? '#7ef7ff' : color
+      ctx.fillStyle = color
       ctx.fill()
       ctx.lineWidth = 1.6
       ctx.strokeStyle = '#ffffff'
@@ -792,7 +838,7 @@ function drawTrack() {
         : preferredY
       ctx.fillStyle = 'rgba(5, 24, 38, 0.88)'
       ctx.fillRect(labelX - labelWidth / 2, labelY - labelHeight / 2, labelWidth, labelHeight)
-      ctx.strokeStyle = index === 0 ? 'rgba(126, 247, 255, 0.92)' : 'rgba(56, 214, 255, 0.82)'
+      ctx.strokeStyle = color
       ctx.lineWidth = 1
       ctx.strokeRect(labelX - labelWidth / 2, labelY - labelHeight / 2, labelWidth, labelHeight)
       ctx.fillStyle = '#f2fdff'
@@ -1161,6 +1207,8 @@ function stopRayAnimation() {
   if (rayAnimationRaf) cancelAnimationFrame(rayAnimationRaf)
   rayAnimationRaf = 0
   rayAnimationLastAt = 0
+  receiverAnimationLastAt = 0
+  dynamicOverlayLastAt = 0
 }
 
 function raysAnimating() {
@@ -1198,10 +1246,24 @@ function syncRayAnimation() {
       stopRayAnimation()
       return
     }
-    if (!rayAnimationLastAt || now - rayAnimationLastAt >= 16) {
+    if (rayOn && (!rayAnimationLastAt || now - rayAnimationLastAt >= RAY_ANIMATION_FRAME_MS)) {
       rayAnimationLastAt = now
-      if (rayOn) drawRays()
-      if (weatherOn || currentOn || receiverOn) scheduleDraw()
+      drawRays()
+    }
+    // 天气/海流覆盖层与接收点水波纹都需要整幅场景重绘（含全部 GPU 体），
+    // 不能用 60 fps 驱动；按各自可见节奏降频，避免持续占满 GPU/主线程。
+    if (
+      (weatherOn || currentOn)
+      && (!dynamicOverlayLastAt || now - dynamicOverlayLastAt >= DYNAMIC_OVERLAY_FRAME_MS)
+    ) {
+      dynamicOverlayLastAt = now
+      scheduleDraw()
+    } else if (
+      receiverOn
+      && (!receiverAnimationLastAt || now - receiverAnimationLastAt >= RECEIVER_ANIMATION_FRAME_MS)
+    ) {
+      receiverAnimationLastAt = now
+      scheduleDraw()
     }
     rayAnimationRaf = requestAnimationFrame(tick)
   }
@@ -1510,6 +1572,64 @@ function pickAisMarker(event) {
   return nearest
 }
 
+/** 命中已绘制航迹点：返回航线与点索引，用于完成后拖动/编辑。 */
+function pickTrackPointMarker(event) {
+  const project = lastScene?.project
+  const point = canvasPoint(event)
+  if (typeof project !== 'function' || !point) return null
+  let best = null
+  let bestDistance = 14 ** 2
+  trackPointState.routes.forEach((route, routeIndex) => {
+    route.points.forEach((trackPoint, index) => {
+      const depth = Math.max(0, Number(route.params[index]?.sourceDepthM) || 0)
+      const projected = project(trackPoint.lon, trackPoint.lat, -depth)
+      if (!projected || !Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return
+      const distance = (projected.x - point.x) ** 2 + (projected.y - point.y) ** 2
+      if (distance > bestDistance) return
+      bestDistance = distance
+      best = { routeId: route.id, routeIndex, index, x: projected.x, y: projected.y }
+    })
+  })
+  return best
+}
+
+/** 命中测量点标记（定位针），用于测量编辑模式下的拖动/参数卡片。 */
+function pickReceiverMarker(event) {
+  const project = lastScene?.project
+  const point = canvasPoint(event)
+  if (typeof project !== 'function' || !point) return null
+  const list = props.receivers?.length ? props.receivers : (props.receiver ? [props.receiver] : [])
+  let best = null
+  let bestDistance = Infinity
+  // 定位针尖端在 projected，针体在其上方约 20px、宽约 14px。
+  // 只命中针体本身，避免在附近空白处拖动屏幕时误抓测量点。
+  const halfWidth = 8
+  for (const receiver of list) {
+    const lon = Number(receiver?.lon)
+    const lat = Number(receiver?.lat)
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue
+    const depth = Math.max(0, Number(receiver.depthM) || 0)
+    const projected = project(lon, lat, -depth)
+    if (!projected || !Number.isFinite(projected.x) || !Number.isFinite(projected.y)) continue
+    if (Math.abs(point.x - projected.x) > halfWidth) continue
+    if (point.y < projected.y - 20 || point.y > projected.y + 2) continue
+    const distance = Math.hypot(point.x - projected.x, point.y - (projected.y - 10))
+    if (distance > bestDistance) continue
+    bestDistance = distance
+    best = {
+      id: receiver.id || '',
+      x: projected.x,
+      y: projected.y,
+    }
+  }
+  return best
+}
+
+function onReceiverUpdate(patch) {
+  if (!patch || typeof patch !== 'object') return
+  emit('receiver-update', patch)
+}
+
 function onPointerDown(event) {
   if (!grid.value || (event.button !== 0 && event.button !== 2)) return
   const aisVessel = event.button === 0 ? pickAisMarker(event) : null
@@ -1526,6 +1646,56 @@ function onPointerDown(event) {
     arrowDrag = { pointerId: event.pointerId }
     if (canvasEl.value) canvasEl.value.style.cursor = 'grabbing'
     return
+  }
+  // 打开“测量编辑”时，优先抓住测量点标记进行拖动/参数编辑。
+  if (event.button === 0 && signalTransmissionControls.receiverEditMode
+    && (props.receivers?.length || props.receiver)) {
+    const hit = pickReceiverMarker(event)
+    if (hit) {
+      event.preventDefault()
+      canvasEl.value?.setPointerCapture?.(event.pointerId)
+      if (hit.id) emit('receiver-select', hit.id)
+      receiverEditing.value = true
+      receiverAnchor.value = { x: hit.x, y: hit.y - 12 }
+      station.value = null
+      beginInteraction()
+      dragState = {
+        pointerId: event.pointerId,
+        mode: 'receiver',
+        id: hit.id,
+        x: event.clientX,
+        y: event.clientY,
+        startedAt: performance.now(),
+        moved: false,
+      }
+      if (canvasEl.value) canvasEl.value.style.cursor = 'grabbing'
+      return
+    }
+  }
+  // 打开“航线编辑”时，点击已有航迹点始终优先进入选择/拖动，即使旧状态里还残留加点模式。
+  if (event.button === 0 && signalTransmissionControls.routeEditMode) {
+    const hit = pickTrackPointMarker(event)
+    if (hit) {
+      event.preventDefault()
+      canvasEl.value?.setPointerCapture?.(event.pointerId)
+      selectTrackRoute(hit.routeId)
+      trackPointState.selectedIndex = hit.index
+      trackPointAnchor.value = { x: hit.x, y: hit.y }
+      station.value = null
+      beginInteraction()
+      dragState = {
+        pointerId: event.pointerId,
+        mode: 'trackPoint',
+        routeId: hit.routeId,
+        index: hit.index,
+        x: event.clientX,
+        y: event.clientY,
+        startedAt: performance.now(),
+        moved: false,
+      }
+      if (canvasEl.value) canvasEl.value.style.cursor = 'grabbing'
+      return
+    }
   }
   const mode = event.button === 2 ? 'rotate' : 'pan'
   beginInteraction()
@@ -1575,6 +1745,26 @@ function onPointerMove(event) {
         yaw: dragState.yaw + dx * 0.009,
         pitch: clamp(dragState.pitch + dy * 0.006, MIN_CAMERA_PITCH, MAX_CAMERA_PITCH),
       }
+    } else if (dragState.mode === 'trackPoint') {
+      // 把指针位置重新投影到地形，实时移动选中的航迹点。
+      const rect = canvasEl.value.getBoundingClientRect()
+      const picked = pickTerrainPoint(lastScene, event.clientX - rect.left, event.clientY - rect.top)
+      if (picked && picked.elevation < 0) {
+        updateTrackPointPosition(dragState.routeId, dragState.index, picked)
+        trackPointAnchor.value = { x: picked.x, y: picked.y }
+      }
+    } else if (dragState.mode === 'receiver') {
+      // 拖动测量点：保持测量深度不变，只更新经纬度。
+      const rect = canvasEl.value.getBoundingClientRect()
+      const picked = pickTerrainPoint(lastScene, event.clientX - rect.left, event.clientY - rect.top)
+      if (picked && picked.elevation < 0) {
+        emit('receiver-move', { lon: picked.lon, lat: picked.lat })
+        const depth = Math.max(0, Number(props.receiver?.depthM) || 0)
+        const projected = lastScene?.project?.(picked.lon, picked.lat, -depth)
+        if (projected && Number.isFinite(projected.x) && Number.isFinite(projected.y)) {
+          receiverAnchor.value = { x: projected.x, y: projected.y - 12 }
+        }
+      }
     } else {
       camera.value = {
         ...camera.value,
@@ -1605,23 +1795,54 @@ function onPointerUp(event) {
   dragState = null
   settleInteraction()
   try { canvasEl.value?.releasePointerCapture?.(event.pointerId) } catch {}
+  if (mode === 'trackPoint') {
+    // 单击（未移动）即选中该点并打开“调整参数”；拖动结束保持新位置。
+    if (canvasEl.value) canvasEl.value.style.cursor = ''
+    scheduleDraw()
+    return
+  }
+  if (mode === 'receiver') {
+    // 单击即打开测量点参数卡片；拖动结束保留新位置。
+    if (canvasEl.value) canvasEl.value.style.cursor = ''
+    receiverEditing.value = true
+    scheduleDraw()
+    return
+  }
   if (!moved && mode === 'ais' && event.type !== 'pointercancel') {
     selectAisVessel(aisVessel, '')
     startSelectedAisTracking(aisVessel)
     syncAisMotionAnimation()
     return
   }
-  if (
-    !moved
-    && mode === 'rotate'
-    && event.type !== 'pointercancel'
-    && trackPointDrawing.value
-    && heldMs <= TRACK_RIGHT_CLICK_MAX_MS
-  ) {
-    if (undoLastTrackPoint()) {
-      trackPointAnchor.value = null
-      station.value = null
-      scheduleDraw()
+  if (!moved && mode === 'rotate' && event.type !== 'pointercancel' && heldMs <= TRACK_RIGHT_CLICK_MAX_MS) {
+    if (trackPointDrawing.value) {
+      if (undoLastTrackPoint()) {
+        trackPointAnchor.value = null
+        station.value = null
+        scheduleDraw()
+      }
+      return
+    }
+    // 仅在“测量编辑”打开时，右键单击某个测量点将其删除。
+    if (signalTransmissionControls.receiverEditMode) {
+      const receiverHit = pickReceiverMarker(event)
+      if (receiverHit?.id) {
+        emit('receiver-delete', receiverHit.id)
+        receiverEditing.value = false
+        receiverAnchor.value = null
+        scheduleDraw()
+        return
+      }
+    }
+    // 仅在“航线编辑”打开时，右键单击某个航迹点将其删除。
+    if (signalTransmissionControls.routeEditMode) {
+      const hit = pickTrackPointMarker(event)
+      if (hit) {
+        removeTrackPointAt(hit.routeId, hit.index)
+        trackPointAnchor.value = null
+        station.value = null
+        scheduleDraw()
+      }
     }
     return
   }
@@ -1821,6 +2042,27 @@ watch(() => trackPointState.selectedIndex, (index) => {
   if (index >= 0) station.value = null
   scheduleDraw()
 })
+// 关闭“航线编辑”时，收起已完成航线上的参数卡片，避免继续修改。
+watch(() => signalTransmissionControls.routeEditMode, (enabled) => {
+  if (enabled) return
+  if (activeTrackRoute()?.finished) {
+    trackPointState.selectedIndex = -1
+    trackPointAnchor.value = null
+  }
+})
+// 关闭“测量编辑”或测量点被移除时，收起测量点参数卡片。
+watch(() => signalTransmissionControls.receiverEditMode, (enabled) => {
+  if (!enabled) {
+    receiverEditing.value = false
+    receiverAnchor.value = null
+  }
+})
+watch(() => props.receiver, (value) => {
+  if (!value) {
+    receiverEditing.value = false
+    receiverAnchor.value = null
+  }
+})
 watch(() => signalTransmissionControls.showReceiver, () => scheduleDraw())
 watch(() => props.initialBoundsToken, () => {
   if (!props.active) return
@@ -1848,6 +2090,8 @@ watch(terrainReceiver, () => {
   scheduleDraw()
   syncRayAnimation()
 }, { deep: true })
+watch(() => props.receivers, () => scheduleDraw(), { deep: true })
+watch(() => props.activeReceiverId, () => scheduleDraw())
 watch(() => props.fields, () => scheduleDraw(), { deep: true })
 watch(() => props.rayData, rebuildRayFlow)
 watch(

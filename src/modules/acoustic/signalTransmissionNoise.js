@@ -3,6 +3,12 @@ function finiteNumber(value) {
   return Number.isFinite(number) ? number : null
 }
 
+/** 已经是数组或 TypedArray 时保持引用，避免大缓冲被反复复制。 */
+function numericSequence(value) {
+  if (Array.isArray(value) || ArrayBuffer.isView(value)) return value
+  return Array.from(value || [], Number)
+}
+
 export function forecastNoiseSpectrum(result, frameIndex, point = {}) {
   const frequencies = Array.from(result?.frequency_hz || [], Number)
   const frames = Array.isArray(result?.frames) ? result.frames : []
@@ -69,46 +75,88 @@ export async function loadPositionNoiseSpectra(points, options = {}) {
   return normalized.map(point => cache.get(`${point.lon.toFixed(6)},${point.lat.toFixed(6)}`))
 }
 
+/**
+ * 后端时频矩阵的紧凑表示。
+ *
+ * `levels` 按「频率先行」存储：`levels[frequencyIndex * timeCount + timeIndex]`，
+ * 与后端 psd_db 的 [频率][时间] 行结构一致，方便整行拷贝。缺失值写 NaN。
+ * 不再预先生成逐点 `[t, f, level]` 三元组：300 s 连续缓冲区约 4800 列 × 128
+ * 频率 = 61 万单元，逐点数组既占内存又会在每个播放帧制造大量 GC。
+ */
+function denseSpectrogramLevels(times, frequencies, rows) {
+  const timeCount = times.length
+  const frequencyCount = frequencies.length
+  const levels = new Float32Array(timeCount * frequencyCount)
+  levels.fill(Number.NaN)
+  let minimum = Infinity
+  let maximum = -Infinity
+  for (let frequencyIndex = 0; frequencyIndex < frequencyCount; frequencyIndex += 1) {
+    const row = rows?.[frequencyIndex]
+    if (!Array.isArray(row)) continue
+    const base = frequencyIndex * timeCount
+    const limit = Math.min(row.length, timeCount)
+    for (let timeIndex = 0; timeIndex < limit; timeIndex += 1) {
+      const level = Number(row[timeIndex])
+      if (!Number.isFinite(level)) continue
+      levels[base + timeIndex] = level
+      if (level < minimum) minimum = level
+      if (level > maximum) maximum = level
+    }
+  }
+  if (!Number.isFinite(minimum)) return { levels: new Float32Array(0), minDb: 0, maxDb: 1 }
+  return {
+    levels,
+    minDb: Math.floor(minimum / 5) * 5,
+    maxDb: Math.ceil(maximum / 5) * 5,
+  }
+}
+
 export function backendSpectrogramMatrix(payload) {
-  const times = Array.from(payload?.time_s || [], Number)
-  const frequencies = Array.from(payload?.frequency_hz || [], Number)
+  const times = numericSequence(payload?.time_s)
+  const frequencies = numericSequence(payload?.frequency_hz)
   const rows = Array.isArray(payload?.psd_db)
     ? payload.psd_db
     : Array.isArray(payload?.dbfs_per_hz) ? payload.dbfs_per_hz : []
   if (!times.length || !frequencies.length || rows.length !== frequencies.length) {
-    return { times: [], frequencies: [], data: [], minDb: 0, maxDb: 1 }
+    return { times: [], frequencies: [], levels: new Float32Array(0), minDb: 0, maxDb: 1 }
   }
-  const data = []
-  const levels = []
-  rows.forEach((row, frequencyIndex) => {
-    if (!Array.isArray(row)) return
-    row.forEach((value, timeIndex) => {
-      const level = Number(value)
-      if (!Number.isFinite(level) || timeIndex >= times.length) return
-      data.push([timeIndex, frequencyIndex, level])
-      levels.push(level)
-    })
-  })
-  if (!levels.length) return { times: [], frequencies: [], data: [], minDb: 0, maxDb: 1 }
+  const { levels, minDb, maxDb } = denseSpectrogramLevels(times, frequencies, rows)
+  if (!levels.length) {
+    return { times: [], frequencies: [], levels: new Float32Array(0), minDb: 0, maxDb: 1 }
+  }
   return {
     times,
     frequencies,
     continuous: Boolean(payload?.continuous),
-    data,
-    minDb: Math.floor(levels.reduce((a, b) => Math.min(a, b), Infinity) / 5) * 5,
-    maxDb: Math.ceil(levels.reduce((a, b) => Math.max(a, b), -Infinity) / 5) * 5,
+    levels,
+    minDb,
+    maxDb,
   }
 }
 
 export function backendWaveformSeries(payload) {
-  const rawTimes = Array.from(payload?.time_s || [], Number)
-  const rawValues = Array.from(payload?.values || [], Number)
+  // 后端数组通常已经是等长、有限的普通数组。保持原引用可避免每个 chunk 都复制
+  // 30 万个采样点；只有确实存在缺测/长度不一致时才逐点过滤。
+  const rawTimes = numericSequence(payload?.time_s)
+  const rawValues = numericSequence(payload?.values)
   const count = Math.min(rawTimes.length, rawValues.length)
+  let clean = rawTimes.length === count && rawValues.length === count
+  if (clean) {
+    for (let index = 0; index < count; index += 1) {
+      if (!Number.isFinite(rawTimes[index]) || !Number.isFinite(rawValues[index])) {
+        clean = false
+        break
+      }
+    }
+  }
+  if (clean) {
+    return { times: rawTimes, values: rawValues, ...(payload?.continuous ? { continuous: true } : {}) }
+  }
   const times = []
   const values = []
   for (let index = 0; index < count; index += 1) {
-    const time = rawTimes[index]
-    const value = rawValues[index]
+    const time = Number(rawTimes[index])
+    const value = Number(rawValues[index])
     if (!Number.isFinite(time) || !Number.isFinite(value)) continue
     times.push(time)
     values.push(value)
@@ -127,13 +175,38 @@ function repeatedWindowCycles(dataStart, dataEnd, currentTime, windowDuration, s
   return { period, current, duration, windowStart, windowEnd, firstCycle, lastCycle }
 }
 
+/** 升序数组中第一个 >= target 的下标（限定前 count 个元素）。 */
+function lowerBoundIndex(values, target, count) {
+  let lower = 0
+  let upper = count
+  while (lower < upper) {
+    const middle = (lower + upper) >> 1
+    if (values[middle] < target) lower = middle + 1
+    else upper = middle
+  }
+  return lower
+}
+
+/** 升序数组中最后一个 <= target 的下标 + 1（限定前 count 个元素）。 */
+function upperBoundIndex(values, target, count) {
+  let lower = 0
+  let upper = count
+  while (lower < upper) {
+    const middle = (lower + upper) >> 1
+    if (values[middle] <= target) lower = middle + 1
+    else upper = middle
+  }
+  return lower
+}
+
 /**
  * 将后端一次性分析块按播放时间组成滚动显示窗。超过分析块时循环使用后端块，
  * 前端只做截取与坐标重排，不生成新的声学数据。
  */
 export function rollingBackendWaveformSeries(series, currentTime, windowDuration) {
-  const times = Array.from(series?.times || [], Number)
-  const values = Array.from(series?.values || [], Number)
+  // 兼容普通数组与 TypedArray；两者都支持二分查找和 slice，不应每帧复制。
+  const times = series?.times && typeof series.times.length === 'number' ? series.times : []
+  const values = series?.values && typeof series.values.length === 'number' ? series.values : []
   const count = Math.min(times.length, values.length)
   if (count < 2) return { times: [], values: [], windowStartS: 0, windowEndS: Math.max(1e-6, Number(windowDuration) || 1) }
   const dataStart = times[0]
@@ -141,9 +214,16 @@ export function rollingBackendWaveformSeries(series, currentTime, windowDuration
   const sampleStep = (dataEnd - dataStart) / Math.max(1, count - 1)
   const window = repeatedWindowCycles(dataStart, dataEnd, currentTime, windowDuration, sampleStep)
   if (series?.continuous) {
-    const indices = times.map((t, i) => i).filter(i => times[i] >= window.windowStart && times[i] <= window.current)
-    return { times: indices.map(i => times[i]), values: indices.map(i => values[i]),
-      windowStartS: window.windowStart, windowEndS: window.windowEnd }
+    // 连续信号的时间轴单调递增。300 s 缓冲最多约 36 万个采样点，逐点 map/filter
+    // 会在每个播放帧产生数十万次分配；二分定位窗口后直接 slice 即可。
+    const first = lowerBoundIndex(times, window.windowStart, count)
+    const last = upperBoundIndex(times, window.current, count)
+    return {
+      times: times.slice(first, last),
+      values: values.slice(first, last),
+      windowStartS: window.windowStart,
+      windowEndS: window.windowEnd,
+    }
   }
   const output = []
   for (let cycle = window.firstCycle; cycle <= window.lastCycle; cycle += 1) {
@@ -163,15 +243,69 @@ export function rollingBackendWaveformSeries(series, currentTime, windowDuration
   }
 }
 
-export function rollingBackendSpectrogramMatrix(matrix, currentTime, windowDuration) {
-  const sourceTimes = Array.from(matrix?.times || [], Number)
-  const frequencies = Array.from(matrix?.frequencies || [], Number)
-  if (sourceTimes.length < 2 || !frequencies.length || !matrix?.data?.length) {
-    return { times: [], frequencies, data: [], minDb: Number(matrix?.minDb) || 0, maxDb: Number(matrix?.maxDb) || 1 }
+/**
+ * 时频矩阵的源数据缓存。`matrix` 在一整个连续 chunk 生命周期内保持不变，
+ * 因此只需在首个播放帧把后端 psd_db / 旧三元组整理成按频率先行的 Float32Array。
+ */
+const spectrogramSourceCache = new WeakMap()
+
+function spectrogramSource(matrix) {
+  if (!matrix || typeof matrix !== 'object') return null
+  const cached = spectrogramSourceCache.get(matrix)
+  if (cached) return cached
+  const times = numericSequence(matrix.times)
+  const frequencies = numericSequence(matrix.frequencies)
+  const timeCount = times.length
+  const frequencyCount = frequencies.length
+  let levels = matrix.levels instanceof Float32Array ? matrix.levels : null
+  if (!levels || levels.length !== timeCount * frequencyCount) {
+    levels = new Float32Array(timeCount * frequencyCount)
+    levels.fill(Number.NaN)
+    for (const entry of matrix.data || []) {
+      const timeIndex = Number(entry?.[0])
+      const frequencyIndex = Number(entry?.[1])
+      const level = Number(entry?.[2])
+      if (!Number.isInteger(timeIndex) || timeIndex < 0 || timeIndex >= timeCount) continue
+      if (!Number.isInteger(frequencyIndex) || frequencyIndex < 0 || frequencyIndex >= frequencyCount) continue
+      if (!Number.isFinite(level)) continue
+      levels[frequencyIndex * timeCount + timeIndex] = level
+    }
   }
-  const dataStart = sourceTimes[0]
-  const dataEnd = sourceTimes[sourceTimes.length - 1]
-  const sampleStep = (dataEnd - dataStart) / Math.max(1, sourceTimes.length - 1)
+  const source = {
+    times,
+    frequencies,
+    levels,
+    timeCount,
+    frequencyCount,
+    dataStart: timeCount ? times[0] : 0,
+    dataEnd: timeCount ? times[timeCount - 1] : 0,
+    sampleStep: timeCount > 1 ? (times[timeCount - 1] - times[0]) / (timeCount - 1) : 1,
+    continuous: Boolean(matrix.continuous),
+  }
+  spectrogramSourceCache.set(matrix, source)
+  return source
+}
+
+/**
+ * 按播放时间裁剪时频矩阵。
+ *
+ * 返回的 `levels` 同样是频率先行：`levels[f * width + t]`，缺失值 NaN。
+ * 这样绘制时每行是连续内存，不再逐帧生成数万个 `[t, f, level]` 小数组。
+ */
+export function rollingBackendSpectrogramMatrix(matrix, currentTime, windowDuration) {
+  const source = spectrogramSource(matrix)
+  const sourceTimes = source?.times || []
+  const frequencies = source?.frequencies || []
+  const sourceLevels = source?.levels
+  const empty = () => ({
+    times: [],
+    frequencies,
+    levels: new Float32Array(0),
+    minDb: Number(matrix?.minDb) || 0,
+    maxDb: Number(matrix?.maxDb) || 1,
+  })
+  if (!source || sourceTimes.length < 2 || !frequencies.length || !sourceLevels?.length) return empty()
+  const { dataStart, dataEnd, sampleStep, timeCount, frequencyCount, continuous } = source
   const window = repeatedWindowCycles(dataStart, dataEnd, currentTime, windowDuration, sampleStep)
   // 输出列数按“显示窗长 / 后端帧间隔”确定，避免把较短窗口稀疏映射到
   // 整个后端分析块宽度而产生规则透明竖列。
@@ -183,32 +317,18 @@ export function rollingBackendSpectrogramMatrix(matrix, currentTime, windowDurat
   // 两种相邻步长交替组成，若再把原列四舍五入映射到等距画布，会发生两列
   // 撞到同一像素、另一像素无人填充的情况，表现为规则黑色竖线。这里改为
   // 逐个输出列反查最近的后端列，确保每个可见时间列都被完整填充。
-  const sourceRows = Array.from(
-    { length: sourceTimes.length },
-    () => Array(frequencies.length).fill(null),
-  )
-  for (const entry of matrix.data) {
-    const sourceTimeIndex = Number(entry?.[0])
-    const frequencyIndex = Number(entry?.[1])
-    const level = Number(entry?.[2])
-    if (!Number.isInteger(sourceTimeIndex) || sourceTimeIndex < 0 || sourceTimeIndex >= sourceTimes.length) continue
-    if (!Number.isInteger(frequencyIndex) || frequencyIndex < 0 || frequencyIndex >= frequencies.length) continue
-    if (!Number.isFinite(level)) continue
-    sourceRows[sourceTimeIndex][frequencyIndex] = level
-  }
-
   function nearestSourceIndex(absoluteTime) {
     const phase = ((absoluteTime - dataStart) % window.period + window.period) % window.period
-    const localTime = matrix.continuous ? absoluteTime : dataStart + phase
+    const localTime = continuous ? absoluteTime : dataStart + phase
     if (localTime >= dataEnd) {
       return localTime - dataEnd <= dataStart + window.period - localTime
-        ? sourceTimes.length - 1
+        ? timeCount - 1
         : 0
     }
     let lower = 0
-    let upper = sourceTimes.length - 1
+    let upper = timeCount - 1
     while (upper - lower > 1) {
-      const middle = Math.floor((lower + upper) / 2)
+      const middle = (lower + upper) >> 1
       if (sourceTimes[middle] <= localTime) lower = middle
       else upper = middle
     }
@@ -216,22 +336,28 @@ export function rollingBackendSpectrogramMatrix(matrix, currentTime, windowDurat
       ? lower
       : upper
   }
-
-  const data = []
-  for (let timeIndex = 0; timeIndex < times.length; timeIndex += 1) {
+  const rowIndices = new Int32Array(width).fill(-1)
+  for (let timeIndex = 0; timeIndex < width; timeIndex += 1) {
     const time = times[timeIndex]
     if (time > window.current + 1e-9) continue
-    if (matrix.continuous && (time < dataStart || time > dataEnd)) continue
-    const row = sourceRows[nearestSourceIndex(time)]
-    for (let frequencyIndex = 0; frequencyIndex < row.length; frequencyIndex += 1) {
-      const level = row[frequencyIndex]
-      if (Number.isFinite(level)) data.push([timeIndex, frequencyIndex, level])
+    if (continuous && (time < dataStart || time > dataEnd)) continue
+    rowIndices[timeIndex] = nearestSourceIndex(time)
+  }
+  const levels = new Float32Array(width * frequencyCount)
+  levels.fill(Number.NaN)
+  for (let frequencyIndex = 0; frequencyIndex < frequencyCount; frequencyIndex += 1) {
+    const sourceBase = frequencyIndex * timeCount
+    const targetBase = frequencyIndex * width
+    for (let timeIndex = 0; timeIndex < width; timeIndex += 1) {
+      const sourceTimeIndex = rowIndices[timeIndex]
+      if (sourceTimeIndex < 0) continue
+      levels[targetBase + timeIndex] = sourceLevels[sourceBase + sourceTimeIndex]
     }
   }
   return {
     times,
     frequencies,
-    data,
+    levels,
     minDb: Number(matrix.minDb),
     maxDb: Number(matrix.maxDb),
   }

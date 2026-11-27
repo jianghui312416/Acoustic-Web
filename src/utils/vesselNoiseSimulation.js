@@ -485,6 +485,9 @@ export function buildVesselReceiveSpectrogram({
   const times = Array.from({ length: count }, (_, index) => windowStart + windowSpan * index / (count - 1))
   const data = []
   const levels = []
+  // 频率先行的稠密等级矩阵，供时频图直接按行绘制；data 保留给读数/兼容路径。
+  const denseLevels = new Float32Array(count * frequencies.length)
+  denseLevels.fill(Number.NaN)
   const backgroundFrequencies = Array.from(backgroundFrequencyHz || [], Number)
   const backgroundLevels = Array.from(backgroundSpectrumDb || [], Number)
   const signature = buildHydrophoneSignature(sourceSpectrum, Number(textureSeed) || 20261106)
@@ -551,6 +554,7 @@ export function buildVesselReceiveSpectrogram({
       if (!Number.isFinite(totalDb)) return
       const rounded = Math.round(totalDb * 10) / 10
       levels.push(rounded)
+      denseLevels[frequencyIndex * count + timeIndex] = rounded
       data.push([timeIndex, frequencyIndex, rounded])
     })
   })
@@ -559,6 +563,7 @@ export function buildVesselReceiveSpectrogram({
   return {
     times,
     frequencies,
+    levels: denseLevels,
     data,
     minDb: Number.isFinite(low) ? Math.floor((low - 3) / 5) * 5 : 0,
     maxDb: Number.isFinite(high) ? Math.ceil((high + 5) / 5) * 5 : 1,
@@ -583,13 +588,26 @@ export function spectrogramPressureSeries(spectrogram = {}) {
   edges[frequencies.length] = frequencies[frequencies.length - 1]
   const bandwidthHz = frequencies.map((_, index) => Math.max(1e-9, edges[index + 1] - edges[index]))
   const pressureSquaredMicroPa = Array(times.length).fill(0)
-  for (const [timeIndexRaw, frequencyIndexRaw, levelRaw] of spectrogram?.data || []) {
-    const timeIndex = Number(timeIndexRaw)
-    const frequencyIndex = Number(frequencyIndexRaw)
-    const levelDb = Number(levelRaw)
-    if (!Number.isInteger(timeIndex) || !Number.isInteger(frequencyIndex) || !Number.isFinite(levelDb)) continue
-    if (timeIndex < 0 || timeIndex >= times.length || frequencyIndex < 0 || frequencyIndex >= frequencies.length) continue
-    pressureSquaredMicroPa[timeIndex] += (10 ** (levelDb / 10)) * bandwidthHz[frequencyIndex]
+  const denseLevels = spectrogram?.levels
+  if (denseLevels && denseLevels.length === times.length * frequencies.length) {
+    for (let frequencyIndex = 0; frequencyIndex < frequencies.length; frequencyIndex += 1) {
+      const base = frequencyIndex * times.length
+      const weight = bandwidthHz[frequencyIndex]
+      for (let timeIndex = 0; timeIndex < times.length; timeIndex += 1) {
+        const levelDb = denseLevels[base + timeIndex]
+        if (!Number.isFinite(levelDb)) continue
+        pressureSquaredMicroPa[timeIndex] += (10 ** (levelDb / 10)) * weight
+      }
+    }
+  } else {
+    for (const [timeIndexRaw, frequencyIndexRaw, levelRaw] of spectrogram?.data || []) {
+      const timeIndex = Number(timeIndexRaw)
+      const frequencyIndex = Number(frequencyIndexRaw)
+      const levelDb = Number(levelRaw)
+      if (!Number.isInteger(timeIndex) || !Number.isInteger(frequencyIndex) || !Number.isFinite(levelDb)) continue
+      if (timeIndex < 0 || timeIndex >= times.length || frequencyIndex < 0 || frequencyIndex >= frequencies.length) continue
+      pressureSquaredMicroPa[timeIndex] += (10 ** (levelDb / 10)) * bandwidthHz[frequencyIndex]
+    }
   }
   return {
     times,

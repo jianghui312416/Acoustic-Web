@@ -10,13 +10,17 @@ import {
   finishTrackPoints,
   formatTransmitTimeForDisplay,
   normalizeTransmitTimeInput,
+  removeTrackPointAt,
   removeTrackRoute,
+  reopenTrackRoute,
   resetTrackPoints,
   restoreTrackPoints,
   selectTrackRoute,
   serializeTrackRoutes,
   trackPointDrawing,
   trackPointState,
+  updateRouteSignal,
+  updateTrackPointPosition,
 } from '../src/modules/acoustic/trackPointState.js'
 
 function seedRoute(points) {
@@ -108,6 +112,58 @@ test('restore still accepts the legacy single-track snapshot', () => {
   assert.equal(trackPointState.routes.length, 1)
   assert.equal(trackPointState.finished, true)
   assert.equal(trackPointState.points.length, 1)
+})
+
+test('completed routes can be edited: move, delete and reopen track points', () => {
+  restoreTrackPoints({
+    routes: [{
+      finished: true,
+      points: [{ lon: 1, lat: 1 }, { lon: 2, lat: 2 }],
+      params: [{ speedKn: 4 }, { speedKn: 5 }],
+    }],
+  })
+  const routeId = trackPointState.routes[0].id
+
+  assert.equal(updateTrackPointPosition(routeId, 1, { lon: 3, lat: 4, elevation: -50 }), true)
+  assert.equal(trackPointState.routes[0].points[1].lon, 3)
+  assert.equal(trackPointState.routes[0].points[1].elevation, -50)
+  // 移动点不改变航线的完成状态与参数。
+  assert.equal(trackPointState.finished, true)
+  assert.equal(trackPointState.routes[0].params[1].speedKn, 5)
+
+  assert.equal(removeTrackPointAt(routeId, 0), true)
+  assert.equal(trackPointState.routes[0].points.length, 1)
+  assert.equal(trackPointState.routes[0].params.length, 1)
+
+  assert.equal(reopenTrackRoute(routeId), true)
+  assert.equal(trackPointState.finished, false)
+  assert.equal(trackPointState.activeRouteId, routeId)
+  assert.equal(addTrackPoint({ lon: 5, lat: 6 }), true)
+  assert.equal(trackPointState.points.length, 2)
+})
+
+test('each route keeps its own transmit signal parameters', () => {
+  resetTrackPoints()
+  ensureDrawingTrackRoute()
+  const routeId = trackPointState.activeRouteId
+  assert.equal(updateRouteSignal(routeId, {
+    signalType: 'cw',
+    centerFrequencyHz: 5000,
+    pulseWidthMs: 50,
+    pulseRepetitionMs: 500,
+  }), true)
+  assert.equal(trackPointState.routes[0].signal.signalType, 'cw')
+  assert.equal(trackPointState.routes[0].signal.centerFrequencyHz, 5000)
+  // 重复周期不能小于脉宽。
+  assert.equal(trackPointState.routes[0].signal.pulseRepetitionMs, 500)
+
+  addTrackPoint({ lon: 1, lat: 1 })
+  finishTrackPoints()
+  const serialized = serializeTrackRoutes()
+  assert.equal(serialized[0].signal.signalType, 'cw')
+
+  restoreTrackPoints({ routes: serialized })
+  assert.equal(trackPointState.routes[0].signal.pulseWidthMs, 50)
 })
 
 test('default transmit time matches the second-precision format', () => {
