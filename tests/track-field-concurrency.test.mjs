@@ -33,7 +33,7 @@ test('one failed route point is recorded without aborting later batches', () => 
   )
   assert.match(routeRunner, /if \(result\.status === 'rejected'\)[\s\S]*?failures\.push\([\s\S]*?continue/)
   assert.doesNotMatch(routeRunner, /if \(result\.status === 'rejected'\)[\s\S]{0,300}?throw new Error/)
-  assert.match(routeRunner, /已完成 \$\{completedCount\}\/\$\{points\.length\} 个航迹点声场/)
+  assert.match(routeRunner, /已完成 \$\{completedCount\}\/\$\{total\} 个航迹点声场/)
 })
 
 test('archived route fields clear the transient current GPU volume', () => {

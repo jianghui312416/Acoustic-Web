@@ -11,16 +11,27 @@
     </label>
 
     <label class="st-select">
-      <span>AIS航速</span>
+      <span>{{ selectedVessel ? 'AIS航速' : '航速' }}</span>
       <span class="st-number">
         <input
-          :value="selectedVessel ? selectedVesselSpeed : state.vesselSpeedKn"
+          v-if="selectedVessel"
+          :value="selectedVesselSpeed"
           type="number"
-          aria-label="船舶航速"
+          aria-label="AIS 船舶航速"
           readonly
-          :placeholder="selectedVessel && selectedVesselSpeed === '' ? 'AIS 缺失' : ''"
+          :placeholder="selectedVesselSpeed === '' ? 'AIS 缺失' : ''"
         />
-        <em>{{ selectedVessel ? 'kn · AIS' : 'kn · 默认值' }}</em>
+        <input
+          v-else
+          v-model.number="state.vesselSpeedKn"
+          type="number"
+          min="0.1"
+          max="60"
+          step="0.1"
+          aria-label="船舶航速"
+          @change="normalize"
+        />
+        <em>{{ selectedVessel ? 'kn · AIS' : 'kn · 可修改' }}</em>
       </span>
     </label>
 
@@ -94,7 +105,7 @@
         </span>
       </label>
 
-      <label class="st-select">
+      <label v-if="state.signalType === 'lfm'" class="st-select">
         <span>信号带宽</span>
         <span class="st-number">
           <input v-model.number="state.bandwidthHz" type="number" min="0" step="1" aria-label="信号带宽" @change="normalize" />
@@ -218,7 +229,14 @@
           <span>到达结构</span>
           <b>Bellhop arrivals</b>
         </div>
-        <p class="st-track-help">沿每条航线每 1 海里重算一次，到达结构在相邻站位间连续插值；三维声场使用“仿真配置”选择的模型。</p>
+        <label class="st-select">
+          <span>计算间隔</span>
+          <span class="st-number">
+            <input v-model.number="state.arrivalSpacingNm" type="number" min="0.1" max="10" step="0.1" aria-label="到达结构计算间隔" @change="normalize" />
+            <em>nmi</em>
+          </span>
+        </label>
+        <p class="st-track-help">沿每条航线每 {{ spacingLabel }} 海里重算一次到达结构，相邻站位之间由后端连续插值；三维声场使用“仿真配置”选择的模型。</p>
         <label class="st-select">
           <span>到达波束数</span>
           <span class="st-number">
@@ -524,6 +542,10 @@ const emit = defineEmits(['run', 'stop'])
 const envelopeOptions = Object.entries(PULSE_ENVELOPE_LABELS).map(([value, label]) => ({ value, label }))
 
 const state = signalTransmissionControls
+const spacingLabel = computed(() => {
+  const value = Math.max(0.1, Number(state.arrivalSpacingNm) || 1)
+  return Number.isInteger(value) ? String(value) : value.toFixed(1)
+})
 const session = signalTransmissionSession
 let previousHydrophone = state.hydrophone
 let savedExternalPreampGainDb = Number(state.preampGainDb) || 6
@@ -570,9 +592,9 @@ const sourceWaveformComponents = computed(() => {
       level: Number(spectrum.bandLevelsDb[index]),
     }))
   }
-  const frequencies = Array.from(state.frequenciesHz || [], Number)
-    .filter(frequency => Number.isFinite(frequency) && frequency > 0)
-    .sort((a, b) => a - b)
+  // 手工航线的实际发射频率使用中心频率，不再使用兼容字段 frequenciesHz。
+  const centerFrequency = Math.max(1, Number(state.centerFrequencyHz) || 10000)
+  const frequencies = [centerFrequency]
   const sourceLevel = Number(state.sourceLevelDb) || 0
   const bandLevel = sourceLevel - 10 * Math.log10(Math.max(1, frequencies.length))
   return frequencies.map(frequency => ({ frequency, level: bandLevel }))

@@ -64,13 +64,21 @@ test('vessel run opens a synchronized hydrophone waveform with environmental pre
   assert.match(source, /if \(id === 'waveform'\) return '水听器时域波形'/)
 })
 
-test('signal arrivals stay at one nautical mile while the displayed sound field moves by selected waypoints', async () => {
+test('signal arrival spacing is configurable while the displayed sound field moves by selected waypoints', async () => {
   assert.match(source, /const SIGNAL_ARRIVAL_WAYPOINT_SPACING_M = 1852/)
-  assert.match(source, /waypoint_spacing_m: SIGNAL_ARRIVAL_WAYPOINT_SPACING_M/)
-  assert.match(source, /const samples = routeWaypointSamples\(configuredSignalRoutePoints\.value\)/)
-  assert.match(source, /primeSignalWaypointFieldCache\(samples, receiverArrayMarker\.value\)/)
-  assert.match(source, /reusableTrackFieldLayer\(sample, index\)/)
-  assert.match(source, /尚无可复用声场，请先完成“航线声场计算”/)
+  assert.match(source, /const signalArrivalSpacingM = computed/)
+  assert.match(source, /waypoint_spacing_m: signalArrivalSpacingM\.value/)
+  // 多航线播放：所有完成航线各自展开站位，按发射时间排序后逐条进入时间轴。
+  assert.match(source, /function buildSignalPlaybackRoutes\(speedKn\)/)
+  assert.match(source, /states\.sort\(\(left, right\) => left\.offsetS - right\.offsetS/)
+  assert.match(source, /const primary = states\[0\]/)
+  assert.match(source, /primeSignalWaypointFieldCache\(\s*primarySamples,/)
+  assert.match(source, /primeSignalPlaybackRouteCache\(state, receiverArrayMarker\.value\)/)
+  assert.match(source, /reusableTrackFieldLayer\(sample, index, state\.id\)/)
+  // 未预先计算航线声场时不再拦截，播放到该站位会现场计算并暂停时钟等待结果。
+  assert.doesNotMatch(source, /尚无可复用声场，请先完成“航线声场计算”/)
+  assert.match(source, /if \(!cached\) pauseVesselPlaybackForFieldLoad\(\)/)
+  assert.match(source, /vesselPlaybackSignalFrequencyHz/)
   assert.doesNotMatch(source, /SIGNAL_FIELD_WAYPOINT_SPACING_M/)
   assert.match(source, /function setVesselPlaybackTime\([\s\S]*?routeSampleIndexAtTime[\s\S]*?activateVesselRouteSample\(index\)/)
   assert.match(source, /function applyVesselFieldRecord\([\s\S]*?sourcePoint\.value = \{[\s\S]*?record\.sample\.lon[\s\S]*?terrainSource\.value = \{[\s\S]*?record\.sample\.lon[\s\S]*?syncSoundField\(\)/)

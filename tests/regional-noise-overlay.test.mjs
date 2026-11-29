@@ -100,7 +100,10 @@ test('HYCOM current switch, depth menu and forecast-frame refresh are wired abov
   assert.match(sidebar, /海流伪彩图绘制在所选水下深度层/)
   assert.match(sidebar, /v-model="state\.oceanCurrentDynamic"/)
   assert.ok(
-    sidebar.indexOf('<span>海流</span>') < sidebar.indexOf('<span>风\/雨\/海况覆盖层</span>')
+    sidebar.indexOf('<span>海流</span>') < sidebar.indexOf('<span>缩略图天气层</span>')
+  )
+  assert.ok(
+    sidebar.indexOf('<span>缩略图天气层</span>') < sidebar.indexOf('<span>航迹点选择</span>')
   )
   assert.match(store, /forecastTime,\s*\}\)/)
   assert.match(terrain, /weatherNoiseState\.oceanCurrentOverlay,\s*weatherNoiseState\.frameIndex/s)

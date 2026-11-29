@@ -8,19 +8,22 @@ export const signalTransmissionControls = reactive({
   sourceLevelDb: 190,
   frequenciesHz: [84, 126],
   frequencyHzText: '84, 126',
-  // 发射信号参数（参照“发射信号参数配置示例”）。
-  signalType: 'lfm',
+  // 发射信号参数：连续链路后端当前只支持 CW；脉宽默认与重复周期相同。
+  signalType: 'cw',
   chirpDirection: 'up',
   transmitMode: 'periodic',
   centerFrequencyHz: 10000,
   bandwidthHz: 2000,
-  pulseWidthMs: 100,
+  pulseWidthMs: 1000,
   pulseRepetitionMs: 1000,
   pulseEnvelope: 'tukey',
   navigationDepthM: 150,
   receiverDepthM: 30,
-  vesselSpeedKn: 4,
+  /** 默认航速 20 kn，可手动修改；选择 AIS 船舶时以 AIS 航速为准。 */
+  vesselSpeedKn: 20,
   propagationModel: 'bellhop',
+  /** 到达结构计算间隔（海里）；后端在相邻间隔间插值。 */
+  arrivalSpacingNm: 1,
   arrivalBeamCount: 1001,
   surfaceEcho: true,
   bottomEcho: true,
@@ -108,6 +111,7 @@ export function normalizeSignalTransmissionControls(controls = signalTransmissio
   const duration = Number(controls.simulationDurationS)
   const sampleRate = Number(controls.sampleRate)
   const arrivalBeamCount = Number(controls.arrivalBeamCount)
+  const arrivalSpacingNm = Number(controls.arrivalSpacingNm)
   const noiseLevel = Number(controls.noiseLevelDb)
   const preampGain = Number(controls.preampGainDb)
   const adcFullScale = Number(controls.adcFullScaleV)
@@ -121,24 +125,28 @@ export function normalizeSignalTransmissionControls(controls = signalTransmissio
   controls.receiverDepthM = Number.isFinite(receiverDepth) ? Math.max(0.01, receiverDepth) : 30
   controls.frequenciesHz = frequencies.length ? frequencies : [84, 126]
   controls.frequencyHzText = controls.frequenciesHz.join(', ')
-  controls.signalType = SIGNAL_TYPES.includes(controls.signalType) ? controls.signalType : 'lfm'
+  controls.signalType = SIGNAL_TYPES.includes(controls.signalType) ? controls.signalType : 'cw'
   controls.chirpDirection = controls.chirpDirection === 'down' ? 'down' : 'up'
   controls.transmitMode = TRANSMIT_MODES.includes(controls.transmitMode) ? controls.transmitMode : 'periodic'
   controls.centerFrequencyHz = Number.isFinite(centerFrequency) ? Math.max(1, centerFrequency) : 10000
   controls.bandwidthHz = Number.isFinite(bandwidth) ? Math.max(0, bandwidth) : 2000
-  controls.pulseWidthMs = Number.isFinite(pulseWidth) ? Math.max(0.01, pulseWidth) : 100
+  controls.pulseWidthMs = Number.isFinite(pulseWidth) ? Math.max(0.01, pulseWidth) : 1000
   const safePulseWidth = controls.pulseWidthMs
   controls.pulseRepetitionMs = Number.isFinite(pulseRepetition)
     ? Math.max(safePulseWidth, pulseRepetition)
     : Math.max(safePulseWidth, 1000)
   controls.pulseEnvelope = PULSE_ENVELOPES.includes(controls.pulseEnvelope) ? controls.pulseEnvelope : 'tukey'
-  controls.vesselSpeedKn = Number.isFinite(vesselSpeed) ? Math.min(60, Math.max(0.1, vesselSpeed)) : 4
+  controls.vesselSpeedKn = Number.isFinite(vesselSpeed) ? Math.min(60, Math.max(0.1, vesselSpeed)) : 20
   controls.sampleRate = [8000, 16000, 24000, 48000, 96000].includes(sampleRate) ? sampleRate : 48000
   // 这里只控制滚动展示窗，不再用后端一次性波形采样预算截断整条实时航迹。
   controls.simulationDurationS = Number.isFinite(duration) ? Math.min(300, Math.max(0.1, duration)) : 30
   // 信号到达结构固定采用 Bellhop arrivals；声场模型由“仿真配置”独立决定。
   controls.propagationModel = 'bellhop'
   controls.arrivalBeamCount = Number.isFinite(arrivalBeamCount) ? Math.round(Math.min(100001, Math.max(1, arrivalBeamCount))) : 2001
+  // 后端 continuous_transmission 限制 1–18520 m；0.1–10 海里对应这个范围。
+  controls.arrivalSpacingNm = Number.isFinite(arrivalSpacingNm)
+    ? Math.min(10, Math.max(0.1, arrivalSpacingNm))
+    : 1
   controls.surfaceEcho = Boolean(controls.surfaceEcho)
   controls.bottomEcho = Boolean(controls.bottomEcho)
   controls.noiseLevelDb = Number.isFinite(noiseLevel) ? noiseLevel : 20

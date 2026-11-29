@@ -1,18 +1,34 @@
 import { reactive } from 'vue'
 import { normalizeCoordFormat } from '@/utils/coordinateFormat.js'
 
-/** 仿真模型下拉选项（与声场计算参数使用同一组模型标识）。 */
+/** 声场计算模型下拉选项（与声场计算参数使用同一组模型标识）。 */
 export const SIMULATION_MODELS = Object.freeze([
   Object.freeze({ id: 'bellhop', label: '射线模型' }),
   Object.freeze({ id: 'ram', label: 'PE 模型' }),
 ])
+
+/** 噪声模型：当前只有 Wenz 噪声谱模型。 */
+export const NOISE_MODELS = Object.freeze([
+  Object.freeze({ id: 'wenz', label: 'Wenz 噪声谱模型' }),
+])
+
+/** 目标模型：当前只有 JOMOPANS_ECHO。 */
+export const TARGET_MODELS = Object.freeze([
+  Object.freeze({ id: 'jomopans_echo', label: 'JOMOPANS_ECHO' }),
+])
+
+/** 3D 模型：暂时留空，后续再补可选项。 */
+export const MODEL_3D_OPTIONS = Object.freeze([])
 
 /**
  * 「仿真配置」控制状态（左侧侧边栏独立一级菜单）。
  * AcousticFieldView 会把这些字段与 calcParams 双向同步。
  *
  * 字段语义：
- *  - model            仿真模型（bellhop / ram）
+ *  - model            声场计算模型（bellhop / ram）
+ *  - noiseModel       噪声模型（当前仅 wenz）
+ *  - targetModel      目标模型（当前仅 jomopans_echo）
+ *  - model3d          3D 模型（暂时为空）
  *  - time             仿真时间（UTC，ISO 字符串）
  *  - coordX / coordY  声源经度 / 纬度
  *  - srcDepth         声源深度（米）
@@ -30,6 +46,9 @@ export const simulationControls = reactive({
   /** 经纬度显示格式：DD / DM / DMS。 */
   coordFormat: 'DD',
   model: 'bellhop',
+  noiseModel: 'wenz',
+  targetModel: 'jomopans_echo',
+  model3d: '',
   time: '2025-01-02T12:00:00',
   coordX: 116,
   coordY: 16,
@@ -51,6 +70,12 @@ export function clampSimulationControls(controls = simulationControls) {
   }
   const model = SIMULATION_MODELS.some((item) => item.id === controls.model) ? controls.model : 'bellhop'
   controls.model = model
+  controls.noiseModel = NOISE_MODELS.some(item => item.id === controls.noiseModel)
+    ? controls.noiseModel : NOISE_MODELS[0].id
+  controls.targetModel = TARGET_MODELS.some(item => item.id === controls.targetModel)
+    ? controls.targetModel : TARGET_MODELS[0].id
+  controls.model3d = MODEL_3D_OPTIONS.some(item => item.id === controls.model3d)
+    ? controls.model3d : ''
   controls.coordFormat = normalizeCoordFormat(controls.coordFormat)
   controls.coordX = clamp(controls.coordX, -180, 180, 0)
   controls.coordY = clamp(controls.coordY, -90, 90, 0)

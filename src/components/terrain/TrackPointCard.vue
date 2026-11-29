@@ -56,7 +56,7 @@
           <span>中心频率 (Hz)</span>
           <input :value="point.routeSignal.centerFrequencyHz" type="number" min="1" step="1" @change="updateSignalNumber('centerFrequencyHz', $event, 1, 1000000)" />
         </label>
-        <label>
+        <label v-if="point.routeSignal.signalType === 'lfm'">
           <span>信号带宽 (Hz)</span>
           <input :value="point.routeSignal.bandwidthHz" type="number" min="0" step="1" @change="updateSignalNumber('bandwidthHz', $event, 0, 1000000)" />
         </label>
@@ -68,6 +68,7 @@
           <span>重复周期 (ms)</span>
           <input :value="point.routeSignal.pulseRepetitionMs" type="number" min="0.01" step="1" @change="updateSignalNumber('pulseRepetitionMs', $event, 0.01, 100000)" />
         </label>
+        <TrackSignalPreview :signal="point.routeSignal" />
       </template>
       <label>
         <span>航速 (kn)</span>
@@ -76,10 +77,6 @@
       <label>
         <span>Src Depth (m)</span>
         <input :value="param('sourceDepthM')" type="number" min="0" max="20000" step="1" @change="updateNumber('sourceDepthM', $event, 0, 20000)" />
-      </label>
-      <label>
-        <span>运行频率 (Hz)</span>
-        <input :value="param('frequencyHz')" type="number" min="1" max="1000000" step="1" @change="updateNumber('frequencyHz', $event, 1, 1000000)" />
       </label>
       <label>
         <span>距离 (nmi)</span>
@@ -119,6 +116,7 @@ import {
   formatTransmitTimeForDisplay,
   normalizeTransmitTimeInput,
 } from '@/modules/acoustic/trackPointState.js'
+import TrackSignalPreview from './TrackSignalPreview.vue'
 
 const props = defineProps({
   point: { type: Object, required: true },

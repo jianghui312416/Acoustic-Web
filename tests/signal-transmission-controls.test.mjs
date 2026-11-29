@@ -46,13 +46,14 @@ test('measurement edit switch is available below the receiver setting', () => {
 })
 
 test('transmit signal parameters have defaults and normalize invalid values', () => {
-  assert.equal(signalTransmissionControls.signalType, 'lfm')
+  assert.equal(signalTransmissionControls.signalType, 'cw')
   assert.equal(signalTransmissionControls.transmitMode, 'periodic')
   assert.equal(signalTransmissionControls.centerFrequencyHz, 10000)
   assert.equal(signalTransmissionControls.bandwidthHz, 2000)
-  assert.equal(signalTransmissionControls.pulseWidthMs, 100)
+  assert.equal(signalTransmissionControls.pulseWidthMs, 1000)
   assert.equal(signalTransmissionControls.pulseRepetitionMs, 1000)
   assert.equal(signalTransmissionControls.pulseEnvelope, 'tukey')
+  assert.equal(signalTransmissionControls.arrivalSpacingNm, 1)
 
   const controls = {
     ...signalTransmissionControls,
@@ -62,14 +63,17 @@ test('transmit signal parameters have defaults and normalize invalid values', ()
     centerFrequencyHz: -5,
     pulseWidthMs: 500,
     pulseRepetitionMs: 100,
+    arrivalSpacingNm: 99,
   }
   normalizeSignalTransmissionControls(controls)
-  assert.equal(controls.signalType, 'lfm')
+  assert.equal(controls.signalType, 'cw')
   assert.equal(controls.transmitMode, 'periodic')
   assert.equal(controls.pulseEnvelope, 'tukey')
   assert.equal(controls.centerFrequencyHz, 1)
   // 重复周期不能小于脉宽。
   assert.equal(controls.pulseRepetitionMs, 500)
+  // 后端 Waypoint 间距上限 18520 m，即 10 海里。
+  assert.equal(controls.arrivalSpacingNm, 10)
 })
 
 test('signal transmission accepts multiple frequencies separated by commas or spaces', () => {
@@ -141,7 +145,9 @@ test('frequency settings are followed by a source waveform preview for manual an
   assert.ok(frequencyInput >= 0)
   assert.ok(preview > frequencyInput)
   assert.match(controlsComponent, /estimateJomopansEchoSpectrum\(selectedVessel\.value\)/)
-  assert.match(controlsComponent, /state\.frequenciesHz/)
+  // 手工航线发射频率使用中心频率，不再读取兼容字段 frequenciesHz。
+  assert.match(controlsComponent, /state\.centerFrequencyHz/)
+  assert.doesNotMatch(controlsComponent, /Array\.from\(state\.frequenciesHz/)
   assert.match(controlsComponent, /state\.sourceLevelDb/)
   assert.match(controlsComponent, /const waveformChart = computed/)
   assert.match(controlsComponent, /Math\.sin\(/)
@@ -154,6 +160,14 @@ test('frequency settings are followed by a source waveform preview for manual an
 
 test('propagation and multipath settings are collapsed by default', () => {
   assert.match(controlsComponent, /<details class="st-advanced">\s*<summary>传播与多途<\/summary>/)
+})
+
+test('arrival structure spacing is configurable in nautical miles', () => {
+  assert.match(controlsComponent, /<span>计算间隔<\/span>/)
+  assert.match(controlsComponent, /v-model\.number="state\.arrivalSpacingNm"/)
+  assert.match(controlsComponent, /min="0\.1" max="10" step="0\.1"/)
+  assert.match(controlsComponent, /spacingLabel/)
+  assert.match(controlsComponent, /到达结构在相邻站位间连续插值|相邻站位之间由后端连续插值/)
 })
 
 test('slice receiver placement is limited to a completed single-point static channel', () => {

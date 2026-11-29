@@ -82,21 +82,6 @@
         <p v-if="state.regionalNoiseLoading" class="overlay-loading">正在加载区域环境噪声网格…</p>
         <p v-else-if="state.regionalNoiseError" class="overlay-error">{{ state.regionalNoiseError }}</p>
       </div>
-      <label class="toggle-row bottom"><span>海流</span><input v-model="state.oceanCurrentOverlay" type="checkbox"><i></i></label>
-      <div v-if="state.oceanCurrentOverlay" class="overlay-control current-overlay-control">
-        <label class="current-depth-row"><span>深度</span><select v-model="state.oceanCurrentDepth" aria-label="HYCOM海流深度">
-          <option v-for="depth in oceanCurrentDepths" :key="depth" :value="String(depth)">{{ num(depth, depth < 10 ? 1 : 0) }} m</option>
-        </select></label>
-        <div v-if="oceanCurrentLayer" class="overlay-legend">
-          <div class="overlay-legend-title"><span>{{ oceanCurrentField.legendLabel }}</span><b>{{ num(oceanCurrentCenterValue, 2) }} {{ oceanCurrentField.unit }}</b></div>
-          <div class="overlay-gradient" :style="{ background: overlayGradient(oceanCurrentField) }"></div>
-          <div class="overlay-ticks"><span v-for="t in oceanCurrentTicks" :key="t">{{ tickLabel(t) }}</span></div>
-        </div>
-        <label class="toggle-row overlay-dynamic"><span>动态显示</span><input v-model="state.oceanCurrentDynamic" type="checkbox"><i></i></label>
-        <small class="current-note">海流伪彩图绘制在所选水下深度层</small>
-        <p v-if="state.regionalOceanCurrentLoading" class="overlay-loading">正在加载HYCOM区域海流…</p>
-        <p v-else-if="state.regionalOceanCurrentError" class="overlay-error">{{ state.regionalOceanCurrentError }}</p>
-      </div>
       <label class="toggle-row bottom"><span>风/雨/海况覆盖层</span><input v-model="state.terrainOverlay" type="checkbox"><i></i></label>
       <div v-if="state.terrainOverlay" class="overlay-control">
         <div class="overlay-field-switch">
@@ -114,6 +99,23 @@
       </div>
     </template>
     <div v-else-if="!state.loading && !state.error" class="status-message">请选择地图点以加载天气和噪声。</div>
+    <!-- 海流与缩略图天气层不依赖天气/噪声结果；即使上方加载失败也可独立打开。 -->
+    <label class="toggle-row bottom"><span>海流</span><input v-model="state.oceanCurrentOverlay" type="checkbox"><i></i></label>
+    <div v-if="state.oceanCurrentOverlay" class="overlay-control current-overlay-control">
+      <label class="current-depth-row"><span>深度</span><select v-model="state.oceanCurrentDepth" aria-label="HYCOM海流深度">
+        <option v-for="depth in oceanCurrentDepths" :key="depth" :value="String(depth)">{{ num(depth, depth < 10 ? 1 : 0) }} m</option>
+      </select></label>
+      <div v-if="oceanCurrentLayer" class="overlay-legend">
+        <div class="overlay-legend-title"><span>{{ oceanCurrentField.legendLabel }}</span><b>{{ num(oceanCurrentCenterValue, 2) }} {{ oceanCurrentField.unit }}</b></div>
+        <div class="overlay-gradient" :style="{ background: overlayGradient(oceanCurrentField) }"></div>
+        <div class="overlay-ticks"><span v-for="t in oceanCurrentTicks" :key="t">{{ tickLabel(t) }}</span></div>
+      </div>
+      <label class="toggle-row overlay-dynamic"><span>动态显示</span><input v-model="state.oceanCurrentDynamic" type="checkbox"><i></i></label>
+      <small class="current-note">海流伪彩图绘制在所选水下深度层</small>
+      <p v-if="state.regionalOceanCurrentLoading" class="overlay-loading">正在加载HYCOM区域海流…</p>
+      <p v-else-if="state.regionalOceanCurrentError" class="overlay-error">{{ state.regionalOceanCurrentError }}</p>
+    </div>
+    <label class="toggle-row"><span>缩略图天气层</span><input v-model="state.thumbnailWeatherLayer" type="checkbox"><i></i></label>
     <label
       class="toggle-row bottom"
       :class="{ disabled: Boolean(selectedAisVessel) }"
@@ -138,10 +140,10 @@
     >
       完成航迹点选择（{{ trackPointState.points.length }} 点）
     </button>
-    <div v-if="trackPointState.finished && trackPointState.points.length" class="track-point-table">
+    <div v-if="trackFieldPointCount" class="track-point-table">
       <div class="track-point-table-head">
         <span>已选航迹点</span>
-        <b>{{ trackPointState.points.length }} 个</b>
+        <b>{{ trackFieldRouteCount }} 条航线 · {{ trackFieldPointCount }} 个</b>
       </div>
       <table>
         <thead>
@@ -149,14 +151,14 @@
         </thead>
         <tbody>
           <tr
-            v-for="(point, index) in trackPointState.points"
-            :key="index"
-            :class="{ selected: trackPointState.selectedIndex === index }"
-            @click="selectTrackPoint(index)"
+            v-for="row in trackFieldPointRows"
+            :key="`${row.routeId}-${row.index}`"
+            :class="{ selected: row.routeId === trackPointState.activeRouteId && trackPointState.selectedIndex === row.index }"
+            @click="selectFieldPoint(row)"
           >
-            <td>{{ index + 1 }}</td>
-            <td>{{ formatTrackLon(point.lon) }}</td>
-            <td>{{ formatTrackLat(point.lat) }}</td>
+            <td>{{ row.routeIndex + 1 }}-{{ row.index + 1 }}</td>
+            <td>{{ formatTrackLon(row.point.lon) }}</td>
+            <td>{{ formatTrackLat(row.point.lat) }}</td>
           </tr>
         </tbody>
       </table>
@@ -164,7 +166,7 @@
     <button
       type="button"
       class="track-field-run"
-      :disabled="trackFieldRunState.running || !trackPointState.points.length"
+      :disabled="trackFieldRunState.running || !trackFieldPointCount"
       @click="runTrackField"
     >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor" /></svg>
@@ -192,9 +194,10 @@ import {
 import { signalTransmissionControls } from '@/modules/acoustic/signalTransmissionControls.js'
 import { selectedAisVessel } from '@/modules/ais/aisMonitorStore.js'
 import {
-  finishTrackPoints,
+  finishAllTrackRoutes,
   requestTrackFieldRun,
   selectTrackPoint,
+  selectTrackRoute,
   trackFieldRunState,
   trackPointState,
 } from '@/modules/acoustic/trackPointState.js'
@@ -219,10 +222,34 @@ function formatTrackLat(value) {
   return `${Math.abs(number).toFixed(4)}°${number >= 0 ? 'N' : 'S'}`
 }
 
+const trackFieldRoutes = computed(() => (
+  trackPointState.routes.filter(route => route.points.length)
+))
+const trackFieldRouteCount = computed(() => trackFieldRoutes.value.length)
+const trackFieldPointCount = computed(() => (
+  trackFieldRoutes.value.reduce((total, route) => total + route.points.length, 0)
+))
+/** 多航线时把各航线的航迹点平铺展示；`航线-点` 编号与声场归档一致。 */
+const trackFieldPointRows = computed(() => {
+  const rows = []
+  trackPointState.routes.forEach((route, routeIndex) => {
+    if (!route.points.length) return
+    route.points.forEach((point, index) => {
+      rows.push({ routeId: route.id, routeIndex, index, point })
+    })
+  })
+  return rows
+})
+
 function finishTrackPointSelection() {
-  if (!trackPointState.points.length) return
-  if (!trackPointState.finished) finishTrackPoints()
+  finishAllTrackRoutes()
   if (signalTransmissionControls.selectTrackPoints) signalTransmissionControls.selectTrackPoints = false
+}
+
+function selectFieldPoint(row) {
+  if (!row) return
+  selectTrackRoute(row.routeId)
+  selectTrackPoint(row.index)
 }
 
 function runTrackField() {

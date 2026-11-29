@@ -10,6 +10,7 @@
     <canvas ref="aisCanvasEl" class="ais-canvas" aria-label="地形模式 AIS 船舶位置图层"></canvas>
     <canvas ref="aisDynamicCanvasEl" class="ais-dynamic-canvas" aria-hidden="true"></canvas>
     <canvas ref="trackCanvasEl" class="track-canvas" aria-hidden="true"></canvas>
+    <canvas ref="auvCanvasEl" class="auv-canvas" aria-hidden="true"></canvas>
     <SeafloorFeatureLabels
       v-if="active"
       :active="active"
@@ -81,15 +82,8 @@
       @close="receiverEditing = false"
       @update="onReceiverUpdate"
     />
-    <div v-if="terrainLegend" class="terrain-legend" aria-label="高程色带图例">
-      <span class="terrain-legend-title">{{ terrainLegend.title }}</span>
-      <div class="terrain-legend-bar" :style="{ background: terrainLegend.gradient }"></div>
-      <div class="terrain-legend-ticks">
-        <span>{{ terrainLegend.min }}</span><span>{{ terrainLegend.mid }}</span><span>{{ terrainLegend.max }}</span>
-      </div>
-    </div>
     <slot :anchor="anchor" />
-    <TerrainPreviewDock v-model:bounds="bounds" :collapsed="thumbnailCollapsed" :loading="status === 'loading'"
+    <TerrainPreviewDock v-model:bounds="bounds" :collapsed="thumbnailCollapsed" :loading="status === 'loading'" :active="active"
       @update:collapsed="$emit('update:thumbnailCollapsed', $event)" @load="loadTerrainFromDock" />
     <footer class="terrain-status">
       <i></i>
@@ -115,8 +109,9 @@ import { BATHYMETRY_SOURCE_OPTIONS, bathymetrySourceState, setBathymetrySource }
 import { drawTerrainScene, terrainMetersPerPixel } from '@/utils/terrainScene.js'
 import { createTerrainWebGLRenderer } from '@/utils/terrainWebGL.js'
 import { planTerrainVolumeEntries, resolveTerrainVolumeSkips } from '@/utils/terrainVolumeEntries.js'
+import { loadModelSprite } from '@/utils/glbModelSprite.js'
 import { moonLightDirection } from '@/utils/moonLight.js'
-import { TERRAIN_MAX_MESH_SEGMENTS, terrainColorAt } from '@/utils/terrainRendering.js'
+import { TERRAIN_MAX_MESH_SEGMENTS } from '@/utils/terrainRendering.js'
 import UserMenu from '@/components/layout/UserMenu.vue'
 import TerrainPreviewDock from './TerrainPreviewDock.vue'
 import TerrainStationCard from './TerrainStationCard.vue'
@@ -184,12 +179,16 @@ const props = defineProps({
   field: Object,
   fields: { type: Array, default: () => [] },
   texture: { type: Object, default: null },
+  /** 当前体纹理的实时声源位置；用于航段之间平移声场而不重传纹理。 */
+  textureSource: Object,
   source: Object,
   receiver: Object,
   /** 全部测量点：[{ id, lon, lat, depthM }]；为空时退回单个 receiver。 */
   receivers: { type: Array, default: () => [] },
   activeReceiverId: { type: String, default: '' },
   receiverPlaced: { type: Boolean, default: false },
+  /** 信号传输的声场中心 AUV 模型标记：[{ id, lon, lat, depth, headingDeg }]。 */
+  auvMarkers: { type: Array, default: () => [] },
   radiusKm: { type: Number, default: 100 / 6 },
   rayData: { type: Object, default: null },
   /** 动态声线对应的声源；为空时沿用主声场的声源。 */
@@ -285,6 +284,9 @@ watch(() => props.stationParametersOpen, (open, previous) => {
 
 const terrainGlCanvasEl = ref(null)
 const canvasEl = ref(null)
+const auvCanvasEl = ref(null)
+const auvSprite = shallowRef(null)
+let auvSpriteLoading = false
 const rayCanvasEl = ref(null)
 const aisCanvasEl = ref(null)
 const aisDynamicCanvasEl = ref(null)
@@ -308,34 +310,6 @@ const terrainReceiver = computed(() => (
 
 const headingDeg = computed(() => ((camera.value.yaw * 180 / Math.PI) % 360 + 360) % 360)
 const headingLabel = computed(() => `${Math.round(headingDeg.value).toString().padStart(3, '0')}°`)
-/** 与地形着色共用同一套色带，生成左下角之外的高程/水深图例。 */
-const terrainLegend = computed(() => {
-  const current = grid.value
-  if (!current) return null
-  const low = Math.min(0, Number(current.min) || 0)
-  const high = Math.max(0, Number(current.max) || 0)
-  // 纯水深区域按浅→深排列，混合区域按深水→低地→山峰排列。
-  const allSea = high <= 0
-  const start = allSea ? high : low
-  const end = allSea ? low : high
-  const span = Math.max(1, end - start)
-  const steps = 24
-  const stops = []
-  for (let index = 0; index <= steps; index += 1) {
-    const t = index / steps
-    const [r, g, b] = terrainColorAt(start + t * span, current.min, current.max)
-    stops.push(`rgb(${r}, ${g}, ${b}) ${(t * 100).toFixed(1)}%`)
-  }
-  const format = (value) => value < 0 ? `${Math.round(-value)}` : `${Math.round(value)}`
-  return {
-    title: low < 0 && high > 0 ? '水深 / 高程 (m)' : low < 0 ? '水深 (m)' : '高程 (m)',
-    gradient: `linear-gradient(90deg, ${stops.join(', ')})`,
-    min: format(start),
-    mid: format(start + span / 2),
-    max: format(end),
-  }
-})
-
 const canvasSize = ref({ width: 0, height: 0 })
 
 const SCALE_STEPS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000]
@@ -579,13 +553,14 @@ function draw() {
   // 当前声场（含信号余量派生模式）都使用与 Cesium 相同的 terrainTexture 做 GPU 体渲染；
   // 信号余量在着色器里由 TL 体按 SE/Pd 变换得到，不再回退到 Canvas/Cesium。
   const volume = props.field && props.texture?.data ? props.texture : null
-  // 声源标记跟随“已经渲染出来的这份体纹理”的声源，避免旧结果与当前点选错位。
-  const volumeSource = volume?.wedgeMeta
-  const sceneSource = Number.isFinite(Number(volumeSource?.sourceLon)) && Number.isFinite(Number(volumeSource?.sourceLat))
+  // 声源标记跟随实时声源位置；完整链路播放时 textureSource 会在相邻航迹点之间平移。
+  const volumeSource = props.textureSource || volume?.wedgeMeta
+  const sceneSource = Number.isFinite(Number(volumeSource?.sourceLon ?? volumeSource?.lon))
+    && Number.isFinite(Number(volumeSource?.sourceLat ?? volumeSource?.lat))
     ? {
-        lon: Number(volumeSource.sourceLon),
-        lat: Number(volumeSource.sourceLat),
-        depth: Number(props.source?.depth) || 0,
+        lon: Number(volumeSource.sourceLon ?? volumeSource.lon),
+        lat: Number(volumeSource.sourceLat ?? volumeSource.lat),
+        depth: Number(props.source?.depth ?? props.textureSource?.depth) || 0,
       }
     : props.source
   let paintTerrain = true
@@ -603,6 +578,7 @@ function draw() {
     sharedLayerId,
   } = planTerrainVolumeEntries({
     currentVolume: volume,
+    currentSource: props.textureSource || null,
     layers: props.fields,
     activeLayerId,
     clipBody,
@@ -636,6 +612,8 @@ function draw() {
     paintTerrain,
     skipPrimaryVolume: primaryRendered,
     skipLayerIds,
+    // AUV 模型精灵加载成功后，信号声场中心由模型代替原来的绿点。
+    showSourceMarkers: !(props.auvMarkers?.length && auvSprite.value),
     fullResolution: true,
     meshMax: interactionActive ? INTERACTIVE_MESH_SEGMENTS : TERRAIN_MAX_MESH_SEGMENTS,
     rayScene: null,
@@ -692,6 +670,7 @@ function draw() {
   drawAisVessels()
   drawRays()
   drawTrack()
+  drawAuvMarkers()
 }
 
 function drawTrack() {
@@ -815,10 +794,11 @@ function drawTrack() {
     }
     projected.forEach(({ source, index }) => {
       ctx.beginPath()
-      ctx.arc(source.x, source.y, 5.5, 0, Math.PI * 2)
+      // 航迹点只作为位置锚点，缩小到 3.6px，避免遮挡声场和航线。
+      ctx.arc(source.x, source.y, 3.6, 0, Math.PI * 2)
       ctx.fillStyle = color
       ctx.fill()
-      ctx.lineWidth = 1.6
+      ctx.lineWidth = 1.2
       ctx.strokeStyle = '#ffffff'
       ctx.stroke()
 
@@ -1178,6 +1158,91 @@ function drawRays() {
     }
   }
   ctx.restore()
+}
+
+function pointAtBearing(lon, lat, bearingDeg, distanceM) {
+  const radius = 6371008.8
+  const angular = Number(distanceM) / radius
+  const bearing = Number(bearingDeg) * Math.PI / 180
+  const lat1 = Number(lat) * Math.PI / 180
+  const lon1 = Number(lon) * Math.PI / 180
+  const sinLat2 = Math.sin(lat1) * Math.cos(angular)
+    + Math.cos(lat1) * Math.sin(angular) * Math.cos(bearing)
+  const lat2 = Math.asin(Math.max(-1, Math.min(1, sinLat2)))
+  const lon2 = lon1 + Math.atan2(
+    Math.sin(bearing) * Math.sin(angular) * Math.cos(lat1),
+    Math.cos(angular) - Math.sin(lat1) * Math.sin(lat2),
+  )
+  return {
+    lon: ((lon2 * 180 / Math.PI + 540) % 360) - 180,
+    lat: lat2 * 180 / Math.PI,
+  }
+}
+
+/** 把 AUV 模型精灵按航向贴到各信号声场中心。 */
+function drawAuvMarkers() {
+  const canvas = auvCanvasEl.value
+  if (!canvas) return
+  const rect = canvasEl.value?.getBoundingClientRect()
+  if (!rect?.width || !rect.height) return
+  const dpr = Math.min(2, globalThis.devicePixelRatio || 1)
+  if (canvas.width !== Math.round(rect.width * dpr)) canvas.width = Math.round(rect.width * dpr)
+  if (canvas.height !== Math.round(rect.height * dpr)) canvas.height = Math.round(rect.height * dpr)
+  const context = canvas.getContext('2d')
+  if (!context) return
+  context.setTransform(dpr, 0, 0, dpr, 0, 0)
+  context.clearRect(0, 0, rect.width, rect.height)
+  const sprite = auvSprite.value
+  const markers = props.auvMarkers || []
+  const project = lastScene?.project
+  if (!sprite || !markers.length || typeof project !== 'function') return
+  const items = []
+  for (const marker of markers) {
+    const lon = Number(marker?.lon)
+    const lat = Number(marker?.lat)
+    const depth = Math.max(0, Number(marker?.depth) || 0)
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue
+    const center = project(lon, lat, -depth)
+    if (!center || !Number.isFinite(center.x) || !Number.isFinite(center.y)) continue
+    const headingDeg = Number(marker.headingDeg)
+    const forward = pointAtBearing(lon, lat, Number.isFinite(headingDeg) ? headingDeg : 0, 500)
+    const tip = project(forward.lon, forward.lat, -depth)
+    const angle = tip && Number.isFinite(tip.x) && Number.isFinite(tip.y)
+      ? Math.atan2(tip.y - center.y, tip.x - center.x)
+      : 0
+    // 屏幕像素/米：模型实际约 4.5 m 长，缩放到 22–90 px 的标记尺寸。
+    const east = pointAtBearing(lon, lat, 90, 500)
+    const eastProjected = project(east.lon, east.lat, -depth)
+    const ppm = eastProjected && Number.isFinite(eastProjected.x)
+      ? Math.hypot(eastProjected.x - center.x, eastProjected.y - center.y) / 500
+      : 0
+    const lengthPx = clamp(4.5 * ppm * 8, 22, 90)
+    items.push({ center, angle, size: lengthPx / 0.9, order: center.order })
+  }
+  items.sort((left, right) => left.order - right.order)
+  for (const item of items) {
+    context.save()
+    context.translate(item.center.x, item.center.y)
+    context.rotate(item.angle)
+    context.drawImage(sprite, -item.size / 2, -item.size / 2, item.size, item.size)
+    context.restore()
+  }
+}
+
+function loadAuvModelSprite() {
+  if (auvSpriteLoading || auvSprite.value) return
+  auvSpriteLoading = true
+  loadModelSprite('/AUV_Survey.glb', { size: 320, yawDeg: 68, pitchDeg: 16 })
+    .then((sprite) => {
+      auvSprite.value = sprite
+      scheduleDraw()
+    })
+    .catch((error) => {
+      console.warn('[AUV 模型] 加载失败，保留声源点标记：', error?.message ?? error)
+    })
+    .finally(() => {
+      auvSpriteLoading = false
+    })
 }
 
 function scheduleDraw() {
@@ -1823,16 +1888,20 @@ function onPointerUp(event) {
       }
       return
     }
-    // 仅在“测量编辑”打开时，右键单击某个测量点将其删除。
+    // “测量编辑”打开时，右键单击（无论是否点在标记上）撤销最后一个测量位置，
+    // 与航迹点右键撤销保持一致，避免必须精准点中测量点才能删除。
     if (signalTransmissionControls.receiverEditMode) {
-      const receiverHit = pickReceiverMarker(event)
-      if (receiverHit?.id) {
-        emit('receiver-delete', receiverHit.id)
+      const receiverList = Array.isArray(props.receivers) && props.receivers.length
+        ? props.receivers
+        : (props.receiver ? [props.receiver] : [])
+      const lastReceiver = receiverList[receiverList.length - 1] || null
+      if (lastReceiver?.id) {
+        emit('receiver-delete', lastReceiver.id)
         receiverEditing.value = false
         receiverAnchor.value = null
         scheduleDraw()
-        return
       }
+      return
     }
     // 仅在“航线编辑”打开时，右键单击某个航迹点将其删除。
     if (signalTransmissionControls.routeEditMode) {
@@ -1941,16 +2010,30 @@ function startGlobeTransition() {
 function onWheel(event) {
   if (leavingForGlobe.value) return
   const deltaY = Number(event.deltaY) || 0
-  const nextZoom = camera.value.zoom * Math.exp(-deltaY * 0.0012)
+  const currentZoom = Math.max(MIN_CAMERA_ZOOM, Number(camera.value.zoom) || 1)
+  const rawZoom = currentZoom * Math.exp(-deltaY * 0.0012)
   // 缩放到最小时继续向外滚：进入“区域地形 → 全球视图”的连续缩放过渡。
-  if (deltaY > 0 && nextZoom < MIN_CAMERA_ZOOM) {
+  if (deltaY > 0 && rawZoom < MIN_CAMERA_ZOOM) {
     startGlobeTransition()
     return
   }
+  const nextZoom = clamp(rawZoom, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM)
   beginInteraction()
+  // 以鼠标位置为缩放锚点：放大后光标下的地形仍在原处，不会因为
+  // 只在画面中心缩放而“轻轻一拖就找不到刚才的位置”。
+  const rect = canvasEl.value?.getBoundingClientRect()
+  const ratio = nextZoom / currentZoom
+  const anchorX = rect
+    ? (Number(event.clientX) || 0) - rect.left - rect.width / 2
+    : 0
+  const anchorY = rect
+    ? (Number(event.clientY) || 0) - rect.top - rect.height * 0.40
+    : 0
   camera.value = {
     ...camera.value,
-    zoom: clamp(nextZoom, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM),
+    zoom: nextZoom,
+    panX: anchorX - (anchorX - (Number(camera.value.panX) || 0)) * ratio,
+    panY: anchorY - (anchorY - (Number(camera.value.panY) || 0)) * ratio,
   }
   scheduleDraw()
   settleInteraction()
@@ -2092,7 +2175,16 @@ watch(terrainReceiver, () => {
 }, { deep: true })
 watch(() => props.receivers, () => scheduleDraw(), { deep: true })
 watch(() => props.activeReceiverId, () => scheduleDraw())
-watch(() => props.fields, () => scheduleDraw(), { deep: true })
+// 只需要响应图层数组的变化；完整链路每 0.1 s 会生成新的活动声场数组。
+// 不能用 deep，否则会递归遍历每个声场的 TL 体数据，播放时反而造成卡顿。
+watch(() => props.fields, () => scheduleDraw())
+// 只有信号传输出现模型标记时才加载 GLB，避免普通声场页面承担解析开销。
+watch(() => props.auvMarkers?.length || 0, (count) => {
+  if (count) loadAuvModelSprite()
+  scheduleDraw()
+})
+// 当前声场在航段之间平移时不重新加载地形/纹理，只重绘一帧。
+watch(() => [props.textureSource?.lon, props.textureSource?.lat], () => scheduleDraw())
 watch(() => props.rayData, rebuildRayFlow)
 watch(
   () => [props.time, props.initialCenter?.lon, props.initialCenter?.lat, props.source?.lon, props.source?.lat],
@@ -2185,6 +2277,7 @@ onBeforeUnmount(() => {
 .ais-canvas { position: absolute; inset: 0 0 25px; z-index: 3; width: 100%; height: calc(100% - 25px); display: block; pointer-events: none; }
 .ais-dynamic-canvas { position: absolute; inset: 0 0 25px; z-index: 3; width: 100%; height: calc(100% - 25px); display: block; pointer-events: none; }
 .track-canvas { position: absolute; inset: 0 0 25px; z-index: 4; width: 100%; height: calc(100% - 25px); display: block; pointer-events: none; }
+.auv-canvas { position: absolute; inset: 0 0 25px; z-index: 5; width: 100%; height: calc(100% - 25px); display: block; pointer-events: none; }
 .exaggeration-handle { position: absolute; z-index: 5; width: 18px; height: 96px; display: grid; place-items: center; padding: 0; color: #8fb8cc; border: 1px solid #345b72; border-radius: 9px; background: linear-gradient(#17364a, #0d2434); box-shadow: 0 2px 8px #00101d88; transform: translate(-50%, -50%); cursor: ns-resize; touch-action: none; }
 .exaggeration-handle span { font-size: 15px; line-height: 1; text-shadow: 0 1px 2px #00101d; }
 .exaggeration-handle:hover, .exaggeration-handle.active { color: #eaffff; border-color: #38c8f0; background: linear-gradient(#1d4c63, #123244); box-shadow: 0 0 10px #38c8f088, 0 2px 8px #00101d88; }
@@ -2198,10 +2291,6 @@ onBeforeUnmount(() => {
 .terrain-loading i { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: #00d5bd; animation: pulse .8s infinite alternate; }
 .terrain-error { color: #f1c38c; max-width: 400px; line-height: 1.8; }.terrain-error button { margin-left: 10px; background: #22435b; border: 1px solid #5c90b3; color: #dff6ff; cursor: pointer; }
 .depth-tooltip { position: absolute; z-index: 7; pointer-events: none; background: #071b2ee8; border: 1px solid #42748e; border-radius: 4px; padding: 7px 10px; font: 11px/1.7 monospace; }.depth-tooltip b { color: #66ebda; }
-.terrain-legend { position: absolute; right: 16px; bottom: 34px; z-index: 6; width: 196px; padding: 7px 9px 6px; box-sizing: border-box; border: 1px solid #274255; border-radius: 5px; background: #061522d9; pointer-events: none; }
-.terrain-legend-title { display: block; margin-bottom: 4px; color: #cfe9f6; font-size: 10px; }
-.terrain-legend-bar { height: 7px; border: 1px solid #2c4c62; border-radius: 2px; }
-.terrain-legend-ticks { display: flex; justify-content: space-between; margin-top: 3px; color: #8fb8cc; font: 9px ui-monospace, monospace; }
 .terrain-status { position: absolute; bottom: 0; left: 0; right: 0; z-index: 6; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 14px; box-sizing: border-box; background: #101e30; border-top: 1px solid #304256; font-size: 10px; }
 .terrain-status i { width: 6px; height: 6px; border-radius: 50%; background: #00c8b0; }.terrain-status a { margin-left: 8px; color: #83a9c0; text-decoration: none; }.terrain-warn { color: #f1c38c; }
 .terrain-source { display: flex; gap: 2px; margin-left: auto; }

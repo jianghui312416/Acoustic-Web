@@ -11,6 +11,9 @@ export function distancePerMinuteM(speedKn) {
 }
 
 export function routeDurationSeconds(samples, speedKn) {
+  // 航迹点若携带逐段累计时间（每段使用各自的航速），优先使用它。
+  const explicitTimeS = Number(Array.isArray(samples) ? samples.at(-1)?.timeS : 0)
+  if (Number.isFinite(explicitTimeS) && explicitTimeS > 0) return explicitTimeS
   const totalDistanceM = Number(Array.isArray(samples) ? samples.at(-1)?.distanceM : 0)
   const speedMps = Number(speedKn) * 1852 / 3600
   return totalDistanceM > 0 && speedMps > 0 ? totalDistanceM / speedMps : 0
@@ -96,7 +99,7 @@ export function initialBearingDeg(first, second) {
   return (degrees(Math.atan2(y, x)) + 360) % 360
 }
 
-function interpolateGreatCircle(first, second, ratio) {
+export function interpolateGreatCircle(first, second, ratio) {
   const t = clamp(Number(ratio) || 0, 0, 1)
   const lat1 = radians(first.lat)
   const lon1 = radians(first.lon)
@@ -154,10 +157,53 @@ export function resampleTrackByDistance(points, spacingM = 1000) {
   })
 }
 
+/**
+ * 航段内插值：返回上一航迹点索引、段内比例和实际船位。
+ * 两个航迹点之间显示上一航迹点的声场，但声源位置随累计时间连续移动。
+ */
+export function routePositionAtTime(samples, localTimeS) {
+  if (!Array.isArray(samples) || !samples.length) return null
+  const lastIndex = samples.length - 1
+  const lastTimeS = Number(samples[lastIndex]?.timeS) || 0
+  const target = clamp(Number(localTimeS) || 0, 0, lastTimeS)
+  let low = 0
+  let high = lastIndex
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2)
+    if (Number(samples[middle].timeS) <= target + 1e-6) low = middle
+    else high = middle - 1
+  }
+  const start = samples[low]
+  const end = samples[low + 1] || null
+  const span = end ? Math.max(1e-9, Number(end.timeS) - Number(start.timeS)) : 1
+  const ratio = end ? clamp((target - Number(start.timeS)) / span, 0, 1) : 0
+  const position = end ? interpolateGreatCircle(start, end, ratio) : start
+  return {
+    index: low,
+    ratio,
+    lon: Number(position.lon),
+    lat: Number(position.lat),
+  }
+}
+
 export function routeSampleIndexAtTime(samples, timeS, durationS) {
   if (!Array.isArray(samples) || !samples.length) return -1
+  const last = samples[samples.length - 1]
+  const lastTimeS = Number(last?.timeS)
+  // 逐段航速已知时按真实累计时间定位，避免用整体平均航速把站位时间拉偏。
+  if (Number.isFinite(lastTimeS) && lastTimeS > 0) {
+    const targetTimeS = clamp(Number(timeS), 0, lastTimeS)
+    let low = 0
+    let high = samples.length - 1
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2)
+      if (Number(samples[middle].timeS) <= targetTimeS + 1e-6) low = middle
+      else high = middle - 1
+    }
+    return low
+  }
   const duration = Math.max(1e-6, Number(durationS) || 1)
-  const targetDistance = samples[samples.length - 1].distanceM * clamp(Number(timeS) / duration, 0, 1)
+  const targetDistance = Number(last?.distanceM) * clamp(Number(timeS) / duration, 0, 1)
   let low = 0
   let high = samples.length - 1
   while (low < high) {

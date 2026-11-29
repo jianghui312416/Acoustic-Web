@@ -25,6 +25,25 @@
       :viewer="activeViewer"
     />
 
+    <!-- 全球视图的 Windy 开放气象图层：独立图层面板，避免遮挡 Cesium 地球交互。 -->
+    <button
+      v-if="viewMode === 'globe' && !terrainLeaving"
+      type="button"
+      class="windy-globe-toggle"
+      :class="{ active: windyGlobeVisible }"
+      title="打开 Windy 气象图层"
+      @click="toggleWindyGlobePanel"
+    >Windy 气象</button>
+    <WindyWeatherPanel
+      v-if="viewMode === 'globe' && !terrainLeaving && windyGlobeVisible"
+      :visible="true"
+      :lat="windyGlobeView.lat"
+      :lon="windyGlobeView.lon"
+      :zoom="windyGlobeView.zoom"
+      :forecast-time="windyGlobeForecastTime"
+      @close="windyGlobeVisible = false"
+    />
+
     <TerrainPreviewMode
       ref="terrainPreviewRef"
       v-show="viewMode === 'terrain'"
@@ -43,6 +62,8 @@
       :field="terrainRunVisible ? terrainRenderField : null"
       :fields="terrainRenderFields"
       :texture="terrainTexture"
+      :texture-source="signalPlaybackMode && signalPlaybackRoutes.length ? terrainTextureSource : null"
+      :auv-markers="signalPlaybackMode && signalPlaybackRoutes.length ? signalAuvMarkers : []"
       :source="terrainRunVisible ? terrainSource : null"
       :receiver="receiverArrayMarker"
       :receivers="measurementPoints"
@@ -85,6 +106,21 @@
       @run="runTerrainField" @slice="toggleTerrainSlice" @settings="openCurrentRunSettings"
       @run-at="runCurrentRunAt"
       @minimize="minimizeTerrainRun" @restore="restoreTerrainRun" @close="closeTerrainRun" />
+
+    <!-- 完整链路多航线播放：每条附加航线一个与主声场同结构的声场胶囊。 -->
+    <AcousticRunPanel v-for="panel in activeSignalFieldPanels" :key="panel.id"
+      :minimized="panel.minimized" readonly ready historical
+      :actions-enabled="Boolean(panel.layerId)"
+      :source="panel.source" :anchor="panel.anchor" :time="panel.time" :accent="panel.accent"
+      :layer-visible="true"
+      :dock-index="runPanelDockIndex(panel.id)" :dock-count="minimizedRunPanelCount"
+      :style="{ opacity: terrainLeaving ? 0 : 1, transition: 'opacity 0.32s ease', pointerEvents: terrainLeaving ? 'none' : 'auto' }"
+      @run="runActiveSignalField(panel)"
+      @slice="showActiveSignalFieldProfile(panel)"
+      @settings="openActiveSignalFieldSettings(panel)"
+      @minimize="minimizeActiveSignalField(panel.id)"
+      @restore="restoreActiveSignalField(panel.id)"
+      @close="hideActiveSignalField(panel.routeId)" />
 
     <StationPositionCard
       v-if="viewMode === 'terrain' && stationPositionOpen && stationPositionPoint"
@@ -1334,6 +1370,7 @@ import EnvironmentNoiseResult from '@/components/EnvironmentNoiseResult.vue'
 import TerrainPreviewMode from '@/components/terrain/TerrainPreviewMode.vue'
 import TerrainGlobeSelector from '@/components/terrain/TerrainGlobeSelector.vue'
 import AisGlobalOverlay from '@/components/ais/AisGlobalOverlay.vue'
+import WindyWeatherPanel from '@/components/weather/WindyWeatherPanel.vue'
 import AcousticRunPanel from '@/components/terrain/AcousticRunPanel.vue'
 import StationPositionCard from '@/components/terrain/StationPositionCard.vue'
 import UserMenu from '@/components/layout/UserMenu.vue'
@@ -1357,6 +1394,7 @@ import {
   TRACK_ROUTE_COLORS,
   clearTrackPoints,
   ensureDrawingTrackRoute,
+  finishAllTrackRoutes,
   restoreTrackPoints,
   selectTrackRoute,
   serializeTrackRoutes,
@@ -1367,6 +1405,7 @@ import {
 import {
   closeNoiseProbe,
   currentWeatherNoiseCurves,
+  currentWeatherNoiseFrame,
   forecastNoiseSummary,
   noiseProbeState,
   openNoiseProbe,
@@ -1384,6 +1423,7 @@ import {
   resampleTrackByDistance,
   resolveVesselSimulationProfile,
   routeDurationSeconds,
+  routePositionAtTime,
   routeSampleIndexAtTime,
   sampleReceiverTlDb,
   SELECTED_VESSEL_MAX_RANGE_NM,
@@ -1524,8 +1564,14 @@ const terrainNoiseMinimized = ref(false)
 const terrainSource = ref({ lon: 116, lat: 16, depth: 150 })
 /** 默认地形框边长 100 km×100 km；acousticTerrainBounds 按 6× 半径展开。 */
 const DEFAULT_TERRAIN_SPAN_KM = 100
-/** Bellhop 到达结构每海里重算一次；相邻站位之间由后端按传播路径连续插值。 */
+/** Bellhop 到达结构默认每海里重算一次；相邻站位之间由后端按传播路径连续插值。 */
 const SIGNAL_ARRIVAL_WAYPOINT_SPACING_M = 1852
+/** 用户可配置的到达结构计算间隔（米），范围与后端 1–18520 m 保持一致。 */
+const signalArrivalSpacingM = computed(() => {
+  const nauticalMiles = Number(signalTransmissionControls.arrivalSpacingNm)
+  const meters = Math.round((Number.isFinite(nauticalMiles) ? nauticalMiles : 1) * 1852)
+  return Math.max(1, Math.min(18520, meters || SIGNAL_ARRIVAL_WAYPOINT_SPACING_M))
+})
 /** 后端有四个独立声场进程；航迹点按四个一组提交，避免结果无限堆积在浏览器内存。 */
 const TRACK_FIELD_CONCURRENCY = 4
 const terrainRadiusKm = ref(DEFAULT_TERRAIN_SPAN_KM / 6)
@@ -1549,6 +1595,8 @@ const selectedProfileLayer = computed(() => (
 const CURRENT_RUN_PANEL_ID = 'current-run'
 /** 当前声场与历史声场共用一个按最小化先后排序的顶部任务条。 */
 const runPanelDockOrder = ref([])
+/** 多航线播放中最小化的附加声场胶囊（与当前/历史声场共用新顶部任务条）。 */
+const signalFieldPanelMinimizedIds = ref([])
 const openingJobIds = ref([])
 const terrainJobAnchors = ref({})
 const JOB_LAYER_ACCENTS = Object.freeze(['#bb62ff', '#39e6d1', '#ff9d5c', '#65a8ff', '#f06fa9'])
@@ -1567,7 +1615,9 @@ const visibleRunHistoryPanels = computed(() => runHistoryLayers.value.filter(
 const minimizedRunPanelIds = computed(() => runPanelDockOrder.value.filter((id) => {
   if (id === CURRENT_RUN_PANEL_ID) return terrainRunVisible.value && terrainRunMinimized.value
   const layer = runHistoryLayers.value.find(item => item.id === id)
-  return !!layer && layer.panelVisible !== false && layer.panelMinimized
+  if (layer) return layer.panelVisible !== false && layer.panelMinimized
+  // 多航线播放中的附加声场胶囊也进入同一个最小化任务条。
+  return signalFieldPanelMinimizedIds.value.includes(id)
 }))
 const minimizedRunPanelCount = computed(() => Math.max(1, minimizedRunPanelIds.value.length))
 function runPanelDockIndex(id) {
@@ -1758,6 +1808,8 @@ function leaveTerrainForGlobe(payload) {
 }
 // 地形预览的 GPU 体纹理；必须早于 immediate 监听声明，避免 setup 时的暂时性死区。
 const terrainTexture = shallowRef(null)
+/** 当前体纹理的实时声源位置：航段之间平移声场，但不重传 3D 纹理。 */
+const terrainTextureSource = ref(null)
 const terrainField = computed(() => {
   // 地形预览使用自己解码并上传到 WebGL 的 terrainTexture；全球视图才依赖
   // Cesium 的 volumeData。因此只要有一份可渲染的体数据即可，不能强制要求
@@ -1766,9 +1818,9 @@ const terrainField = computed(() => {
   if (!volumeData.value && !terrainTexture.value) return null
   try { return parseAnalyse3DTlrd(raySourceData.value) } catch { return null }
 })
-const hasTerrainVolume = computed(() => Boolean(terrainField.value) || terrainJobFields.value.some(
-  layer => layer.visible !== false && Boolean(layer.field)
-))
+const hasTerrainVolume = computed(() => Boolean(terrainField.value)
+  || terrainJobFields.value.some(layer => layer.visible !== false && Boolean(layer.field))
+  || signalPlaybackActiveFields.value.some(layer => layer.visible !== false && Boolean(layer.field)))
 
 /** 信号余量 NL：天气与环境噪声当前选定频带的环境噪声（WENZ）总噪声级。 */
 const signalExcessNoiseLevel = computed(() => {
@@ -1800,9 +1852,17 @@ function wrapSignalExcess(field) {
 }
 /** 打开信号余量时用 SE 体替换主声场体；历史/工作图层同样替换，确保当前可见的声场都变成 SE。 */
 const terrainRenderField = computed(() => wrapSignalExcess(terrainField.value))
-const terrainRenderFields = computed(() => terrainJobFields.value.map(layer => (
-  layer.field ? { ...layer, field: wrapSignalExcess(layer.field) } : layer
-)))
+const terrainRenderFields = computed(() => {
+  // 完整链路播放时，各航线只显示“当前航段”的移动声场；未到达的航迹点
+  // 归档层先隐藏，避免整条航线所有站位同时堆叠。播放结束/关闭后恢复归档层。
+  const routeIds = new Set(signalPlaybackRoutes.value.map(route => route.id))
+  const staticLayers = routeIds.size
+    ? terrainJobFields.value.filter(layer => !(layer.routeId && routeIds.has(layer.routeId)))
+    : terrainJobFields.value
+  return [...staticLayers, ...signalPlaybackActiveFields.value].map(layer => (
+    layer.field ? { ...layer, field: wrapSignalExcess(layer.field) } : layer
+  ))
+})
 
 /** 工作记录只归档了结果与少量元数据，按结果网格和记录元数据补全计算参数。 */
 function jobCalculationParams(job = {}, field = null) {
@@ -2595,10 +2655,8 @@ function runAtTerrainStation(point) {
   runTerrainField()
 }
 
-function applyTrackPointParams(target, point, index) {
-  const params = trackPointState.params[index] || {}
+function applyTrackPointParams(target, point, params = {}) {
   const sourceDepth = Number(params.sourceDepthM)
-  const frequency = Number(params.frequencyHz)
   const range = Number(params.rangeNm)
   const grazingMin = Number(params.grazingAngleMin)
   const grazingMax = Number(params.grazingAngleMax)
@@ -2607,10 +2665,6 @@ function applyTrackPointParams(target, point, index) {
   target.coordX = Number(normalizeLongitude(Number(point.lon)).toFixed(6))
   target.coordY = Number(Number(point.lat).toFixed(6))
   if (Number.isFinite(sourceDepth)) target.srcDepth = Math.max(0, sourceDepth)
-  if (Number.isFinite(frequency) && frequency > 0) {
-    target.minFreq = frequency
-    target.maxFreq = frequency
-  }
   if (Number.isFinite(range) && range > 0) target.range = range
   if (Number.isFinite(grazingMin)) target.grazingAngleMin = Math.max(-90, Math.min(90, grazingMin))
   if (Number.isFinite(grazingMax)) target.grazingAngleMax = Math.max(-90, Math.min(90, grazingMax))
@@ -2620,8 +2674,27 @@ function applyTrackPointParams(target, point, index) {
   return target
 }
 
-function trackPointCalculationParams(base, point, index) {
-  return applyTrackPointParams(JSON.parse(JSON.stringify(base)), point, index)
+/**
+ * 航迹点声场的计算频率统一取该航线的发射中心频率，不再使用单独的“运行频率”。
+ */
+function trackPointCalculationParams(base, point, params, centerFrequencyHz) {
+  const target = applyTrackPointParams(JSON.parse(JSON.stringify(base)), point, params)
+  const frequency = Math.max(1, Number(centerFrequencyHz) || 1)
+  target.minFreq = frequency
+  target.maxFreq = frequency
+  return target
+}
+
+/** 一条航线的声场计算频率：优先本航线中心频率，缺省回退侧栏中心频率。 */
+function routeCenterFrequencyHz(route) {
+  const value = Number(route?.signal?.centerFrequencyHz)
+  if (Number.isFinite(value) && value > 0) return value
+  const fallback = Number(signalTransmissionControls.centerFrequencyHz)
+  return Number.isFinite(fallback) && fallback > 0 ? fallback : 10000
+}
+
+function trackPointJobLabel(job) {
+  return `航线 ${Number(job.routeIndex) + 1} · 航迹点 ${Number(job.index) + 1}`
 }
 
 async function requestTrackPointField(params, index) {
@@ -2643,13 +2716,11 @@ async function requestTrackPointField(params, index) {
 
 async function runTrackPointFields() {
   if (loading.value || trackFieldRunState.running) return
-  const points = trackPointState.points.map((point, index) => ({
-    ...point,
-    index,
-    params: trackPointState.params[index] || {},
-  }))
-  if (!points.length) {
-    trackFieldRunState.error = '请先选择航迹点'
+  // 侧边栏按钮只完成当前航线；这里统一收尾所有已落点航线，保证多航线一次算全。
+  finishAllTrackRoutes()
+  const routes = trackPointState.routes.filter(route => route.points.length && route.finished)
+  if (!routes.length) {
+    trackFieldRunState.error = '请先完成至少一条航线'
     return
   }
   if (analysisMode.value !== '3d') switchMode('3d')
@@ -2658,32 +2729,47 @@ async function runTrackPointFields() {
   loading.value = true
   trackFieldRunState.error = ''
   trackFieldRunState.completedCount = 0
-  trackFieldRunState.message = `准备计算 ${points.length} 个航迹点声场…`
   const failures = []
   let completedCount = 0
   try {
     archiveCurrent3dRun()
-    const jobs = points.map((point, index) => ({
-      point,
-      index,
-      params: trackPointCalculationParams(original, point, index),
-    }))
-    for (let batchStart = 0; batchStart < jobs.length; batchStart += TRACK_FIELD_CONCURRENCY) {
+    // 多航线：按航线顺序展开全部航迹点，每个点使用本航线的中心频率。
+    const jobs = []
+    routes.forEach((route, routeIndex) => {
+      const centerFrequencyHz = routeCenterFrequencyHz(route)
+      route.points.forEach((point, index) => {
+        const params = route.params[index] || {}
+        jobs.push({
+          routeId: route.id,
+          routeIndex,
+          index,
+          point: { ...point, index },
+          centerFrequencyHz,
+          params: trackPointCalculationParams(original, point, params, centerFrequencyHz),
+        })
+      })
+    })
+    const total = jobs.length
+    trackFieldRunState.message = routes.length > 1
+      ? `准备计算 ${routes.length} 条航线 / ${total} 个航迹点声场…`
+      : `准备计算 ${total} 个航迹点声场…`
+    for (let batchStart = 0; batchStart < total; batchStart += TRACK_FIELD_CONCURRENCY) {
       const batch = jobs.slice(batchStart, batchStart + TRACK_FIELD_CONCURRENCY)
       const batchEnd = batchStart + batch.length
-      trackFieldRunState.message = `并行计算航迹点 ${batchStart + 1}–${batchEnd}/${points.length}…`
+      trackFieldRunState.message = `并行计算航迹点 ${batchStart + 1}–${batchEnd}/${total}…`
       const results = await Promise.allSettled(
         batch.map(job => requestTrackPointField(job.params, job.index))
       )
       for (let offset = 0; offset < results.length; offset += 1) {
+        const job = batch[offset]
+        const label = trackPointJobLabel(job)
         const result = results[offset]
-        const index = batch[offset].index
         if (result.status === 'rejected') {
           failures.push({
-            index,
+            label,
             message: result.reason?.message || String(result.reason),
           })
-          trackFieldRunState.error = `航迹点 ${index + 1} 声场计算失败：${failures.at(-1).message}`
+          trackFieldRunState.error = `${label} 声场计算失败：${failures.at(-1).message}`
           continue
         }
         const record = result.value
@@ -2692,7 +2778,7 @@ async function runTrackPointFields() {
           detectedSeaIce.value = record.params.regionType === 'ice'
           terrainRunVisible.value = true
           terrainRunMinimized.value = false
-          terrainRunTime.value = `${new Date().toLocaleTimeString('zh-CN', { hour12: false })} · 航迹点 ${index + 1}`
+          terrainRunTime.value = `${new Date().toLocaleTimeString('zh-CN', { hour12: false })} · ${label}`
           terrainSource.value = {
             lon: Number(record.params.coordX),
             lat: Number(record.params.coordY),
@@ -2700,18 +2786,24 @@ async function runTrackPointFields() {
           }
           terrainRadiusKm.value = Math.max(0.1, Number(record.params.range) * 1.852)
           errorText.value = ''
-          trackFieldRunState.message = `装载航迹点 ${index + 1}/${points.length} 声场…`
+          trackFieldRunState.message = `装载 ${label} 声场…`
           await loadData({ response: record.response, regionType: record.params.regionType })
           if (errorText.value || !soundField?.loaded || !raySourceData.value) {
-            throw new Error(errorText.value || `航迹点 ${index + 1} 声场装载失败`)
+            throw new Error(errorText.value || `${label} 声场装载失败`)
           }
           const layerCount = runHistoryLayers.value.length
           archiveCurrent3dRun()
           if (runHistoryLayers.value.length <= layerCount) {
-            throw new Error(`航迹点 ${index + 1} 声场归档失败`)
+            throw new Error(`${label} 声场归档失败`)
           }
           const archivedLayer = runHistoryLayers.value.at(-1)
-          if (archivedLayer) archivedLayer.trackPointIndex = index
+          if (archivedLayer) {
+            // 归档层带航线编号，完整链路播放时只复用当前航线自己的声场。
+            archivedLayer.trackPointIndex = job.index
+            archivedLayer.routeId = job.routeId
+            archivedLayer.routeIndex = job.routeIndex
+            archivedLayer.centerFrequencyHz = job.centerFrequencyHz
+          }
           completedCount += 1
           trackFieldRunState.completedCount = completedCount
 
@@ -2724,8 +2816,8 @@ async function runTrackPointFields() {
           currentVolumeTexture = null
           terrainTexture.value = null
         } catch (error) {
-          failures.push({ index, message: error?.message || String(error) })
-          trackFieldRunState.error = `航迹点 ${index + 1} 处理失败：${failures.at(-1).message}`
+          failures.push({ label, message: error?.message || String(error) })
+          trackFieldRunState.error = `${label} 处理失败：${failures.at(-1).message}`
         } finally {
           record.response = null
         }
@@ -2737,12 +2829,13 @@ async function runTrackPointFields() {
     }
     terrainRunVisible.value = false
     if (failures.length) {
-      const failedPoints = failures.map(item => item.index + 1).join('、')
-      trackFieldRunState.error = `航迹点 ${failedPoints} 计算失败，其余声场已继续完成`
-      trackFieldRunState.message = `已完成 ${completedCount}/${points.length} 个航迹点声场`
+      trackFieldRunState.error = `${failures.map(item => item.label).join('、')} 计算失败，其余声场已继续完成`
+      trackFieldRunState.message = `已完成 ${completedCount}/${total} 个航迹点声场`
     } else {
       trackFieldRunState.error = ''
-      trackFieldRunState.message = `已完成 ${points.length} 个航迹点声场`
+      trackFieldRunState.message = routes.length > 1
+        ? `已完成 ${routes.length} 条航线 / ${total} 个航迹点声场`
+        : `已完成 ${completedCount} 个航迹点声场`
     }
   } catch (error) {
     trackFieldRunState.error = error?.message || String(error)
@@ -2871,6 +2964,8 @@ const vesselPlaybackStatus = ref('')
 const vesselPlaybackError = ref('')
 const vesselPlaybackVessel = shallowRef(null)
 const vesselPlaybackSpectrum = shallowRef(null)
+/** 完整链路声场计算频率：取本航线发射中心频率；0 表示沿用参考频率。 */
+const vesselPlaybackSignalFrequencyHz = ref(0)
 const vesselPlaybackModel = ref('bellhop')
 const routePlaybackKind = ref('preview')
 const vesselRouteSamples = ref([])
@@ -2878,6 +2973,71 @@ const vesselReceiverTlDb = ref([])
 const vesselReceiverDistancesM = ref([])
 const vesselFieldCache = new Map()
 const vesselFieldRequests = new Map()
+/** 完整链路的多航线播放轨迹：每条航线独立的站位、起始偏移与声场缓存。 */
+const signalPlaybackRoutes = shallowRef([])
+const signalPlaybackPrimaryRouteId = ref('')
+/** 非主航线当前正在显示的移动声场（主航线仍走 terrainTexture / terrainField）。 */
+const signalPlaybackActiveFields = shallowRef([])
+const signalPlaybackFieldCache = new Map()
+const signalPlaybackFieldRequests = new Map()
+/** 用户在多航线播放中关闭的附加声场胶囊（按航线 id）。 */
+const hiddenSignalPlaybackRouteIds = ref([])
+/** 主航线当前航段的船首向（罗盘度），用于旋转 AUV 模型。 */
+const signalPlaybackPrimaryHeadingDeg = ref(0)
+/** 信号传输中各声场中心的 AUV 模型标记；其他场景仍使用原来的声源点。 */
+const signalAuvMarkers = computed(() => {
+  if (!signalPlaybackMode.value || !signalPlaybackRoutes.value.length) return []
+  const markers = []
+  const primary = terrainTextureSource.value
+  const primaryLon = Number(primary?.lon)
+  const primaryLat = Number(primary?.lat)
+  if (Number.isFinite(primaryLon) && Number.isFinite(primaryLat)) {
+    markers.push({
+      id: 'auv-current',
+      lon: primaryLon,
+      lat: primaryLat,
+      depth: Math.max(0, Number(primary?.depth) || 0),
+      headingDeg: signalPlaybackPrimaryHeadingDeg.value,
+    })
+  }
+  for (const field of signalPlaybackActiveFields.value) {
+    const lon = Number(field?.source?.lon)
+    const lat = Number(field?.source?.lat)
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue
+    markers.push({
+      id: `auv-${field.id}`,
+      lon,
+      lat,
+      depth: Math.max(0, Number(field.source.depth) || 0),
+      headingDeg: Number(field.headingDeg) || 0,
+    })
+  }
+  return markers
+})
+/** 每条已出现航线的附加声场胶囊；主航线沿用 current 的声场胶囊。 */
+const activeSignalFieldPanels = computed(() => signalPlaybackActiveFields.value
+  .filter(field => field.showPanel !== false)
+  .map((field, index) => {
+  const baseAnchor = terrainJobAnchors.value[field.id] || {
+    x: 170 + index * 205,
+    y: 270,
+  }
+  // 多个声场中心接近时略微错开胶囊，避免完全重叠。
+  const anchor = {
+    x: Number(baseAnchor.x) + index * 10,
+    y: Number(baseAnchor.y) + index * 12,
+  }
+  return {
+    id: field.id,
+    routeId: field.routeId,
+    layerId: field.layerId || '',
+    source: field.source,
+    accent: field.accent,
+    anchor,
+    time: field.timeLabel || '',
+    minimized: signalFieldPanelMinimizedIds.value.includes(field.id),
+  }
+}))
 const REALTIME_PREVIEW_DURATION_S = 24 * 60 * 60
 /**
  * 播放时钟每帧推进，但响应式时间/图表只按 10 Hz 提交。
@@ -2889,6 +3049,8 @@ let vesselPlaybackRaf = 0
 let vesselPlaybackLastFrameAt = 0
 /** 非响应式的精确播放时钟；`vesselPlaybackTimeS` 是它按 UI 频率提交的快照。 */
 let vesselPlaybackClockS = 0
+/** 因现场计算航迹声场而暂停播放时，记录计算完成后是否需要恢复。 */
+let vesselPlaybackResumePending = false
 /** 从信号/航迹播放切回普通地形声场时，下一次计算不要再次进入船舶航迹仿真。 */
 let skipVesselSimulationOnce = false
 const signalPlaybackMode = computed(() => Boolean(
@@ -2930,21 +3092,25 @@ const configuredSignalSpeedKn = computed(() => {
 })
 const liveSignalSourceProfile = computed(() => {
   if (selectedAisVessel.value) return estimateJomopansEchoSpectrum(selectedAisVessel.value)
-  const frequencies = [...signalTransmissionControls.frequenciesHz]
-    .map(Number)
-    .filter(value => Number.isFinite(value) && value > 0)
-    .sort((a, b) => a - b)
-  const safeFrequencies = frequencies.length ? frequencies : [84, 126]
-  const sourceLevelDb = Number(signalTransmissionControls.sourceLevelDb) || 105
-  const perFrequencyLevelDb = sourceLevelDb - 10 * Math.log10(Math.max(1, safeFrequencies.length))
+  // 手工航线的发射频率就是该航线的中心频率；旧的 frequenciesHz/84,126 仅作兼容保留，
+  // 不再参与实际信号与声场计算，否则会出现“中心频率改了但信号频率没变”。
+  const activeRoute = trackPointState.routes.find(route => route.id === trackPointState.activeRouteId)
+  const routeSignal = activeRoute?.signal || {}
+  const centerFrequencyHz = Math.max(1,
+    Number(routeSignal.centerFrequencyHz)
+      || Number(signalTransmissionControls.centerFrequencyHz)
+      || 10000)
+  const sourceLevelDb = Number(routeSignal.sourceLevelDb)
+    || Number(signalTransmissionControls.sourceLevelDb)
+    || 105
   return {
     vesselClassLabel: '航迹信号源',
     sourceDepthM: Math.max(0.01, Number(signalTransmissionControls.navigationDepthM) || 1),
     broadbandSourceLevelDb: sourceLevelDb,
     narrowband: true,
-    frequenciesHz: safeFrequencies,
-    bandLevelsDb: safeFrequencies.map(() => perFrequencyLevelDb),
-    spectralDensityDb: safeFrequencies.map(() => perFrequencyLevelDb),
+    frequenciesHz: [centerFrequencyHz],
+    bandLevelsDb: [sourceLevelDb],
+    spectralDensityDb: [sourceLevelDb],
   }
 })
 const previewSignalRouteSamples = computed(() => {
@@ -3593,6 +3759,26 @@ const noiseResultMeta = computed(() => {
 })
 
 const viewerReady = ref(false)
+/** 全球视图 Windy 气象图层：独立嵌入地图，中心/层级跟随数字地球相机。 */
+const windyGlobeVisible = ref(false)
+const windyGlobeView = ref({ lat: 20, lon: 120, zoom: 4 })
+const windyGlobeForecastTime = computed(() => String(currentWeatherNoiseFrame.value?.time || ''))
+function syncWindyGlobeView() {
+  const camera = viewer?.camera
+  if (!camera?.positionWC || !Cesium?.Cartographic) return
+  const cartographic = Cesium.Cartographic.fromCartesian(camera.positionWC)
+  if (!cartographic) return
+  const height = Math.max(1000, Number(cartographic.height) || 0)
+  windyGlobeView.value = {
+    lat: Cesium.Math.toDegrees(cartographic.latitude),
+    lon: Cesium.Math.toDegrees(cartographic.longitude),
+    zoom: Math.max(2, Math.min(8, Math.log2((2 * Math.PI * 6378137) / height))),
+  }
+}
+function toggleWindyGlobePanel() {
+  windyGlobeVisible.value = !windyGlobeVisible.value
+  if (windyGlobeVisible.value) syncWindyGlobeView()
+}
 const webgl2Supported = ref(null)
 const loading = ref(false)
 const loadingMessage = ref('')
@@ -5246,21 +5432,36 @@ function trackPointSpeedKn(params, fallback) {
 /** 把某条航线的独立发射信号参数整理成请求字段（缺省回退侧栏当前值）。 */
 function routeSignalFields(signal) {
   const source = signal && typeof signal === 'object' ? signal : {}
+  const signalType = (source.signalType || signalTransmissionControls.signalType) === 'lfm' ? 'lfm' : 'cw'
   return {
-    signal_type: source.signalType || signalTransmissionControls.signalType,
+    signal_type: signalType,
     transmit_mode: source.transmitMode || signalTransmissionControls.transmitMode,
     chirp_direction: source.chirpDirection || signalTransmissionControls.chirpDirection,
     center_frequency_hz: Number(source.centerFrequencyHz) || Number(signalTransmissionControls.centerFrequencyHz) || 0,
-    bandwidth_hz: Number(source.bandwidthHz) || Number(signalTransmissionControls.bandwidthHz) || 0,
+    // 带宽只属于 LFM；CW 不携带带宽。
+    bandwidth_hz: signalType === 'lfm'
+      ? (Number(source.bandwidthHz) || Number(signalTransmissionControls.bandwidthHz) || 0)
+      : 0,
     pulse_width_ms: Number(source.pulseWidthMs) || Number(signalTransmissionControls.pulseWidthMs) || 0,
     pulse_repetition_ms: Number(source.pulseRepetitionMs) || Number(signalTransmissionControls.pulseRepetitionMs) || 0,
     source_level_db: Number(source.sourceLevelDb) || Number(signalTransmissionControls.sourceLevelDb) || 0,
   }
 }
 
+/**
+ * 连续链路后端目前只支持 CW。LFM 先按中心频率的 CW 等效声源参与到达结构
+ * 计算，前端仍保留 LFM 的波形/时频显示；后续后端支持 LFM 后只需移除这里的映射。
+ */
+function continuousSignalFields(signal) {
+  const fields = routeSignalFields(signal)
+  return { ...fields, signal_type: 'cw', bandwidth_hz: 0 }
+}
+
 async function runSignalTransmission() {
   skipVesselSimulationOnce = false
   normalizeSignalTransmissionControls(signalTransmissionControls)
+  // 直接运行完整链路时也收尾所有已落点航线，使多航线都进入 source_routes。
+  if (!selectedAisVessel.value) finishAllTrackRoutes()
   if (!transmissionRouteReady.value) {
     if (selectedAisVessel.value) {
       errorText.value = '所选 AIS 船舶缺少有效位置或航向，无法生成 1 海里自动航迹。'
@@ -5297,15 +5498,7 @@ async function runSignalTransmission() {
     selectTrackRoute(primaryRoute.id)
   }
   const routePoints = primaryRoute?.points || []
-  if (!selectedAisVessel.value) {
-    const missingFields = routePoints
-      .map((point, index) => reusableTrackFieldLayer(point, index) ? -1 : index + 1)
-      .filter(index => index > 0)
-    if (missingFields.length) {
-      errorText.value = `航线 1 的航迹点 ${missingFields.join('、')} 尚无可复用声场，请先完成“航线声场计算”。`
-      return false
-    }
-  }
+  // 未预先执行“航线声场计算”时不再拦截：播放到每个航迹点会现场计算并显示声场。
   const sourceLon = Number(routePoints[0]?.lon)
   const sourceLat = Number(routePoints[0]?.lat)
   const receiverLon = Number(receiver.lon)
@@ -5346,8 +5539,8 @@ async function runSignalTransmission() {
   // 每条航线：起始发射时间 + 航迹点（每个点携带其之后航段的航速）。
   const sourceRoutes = transmissionRoutes.map(route => ({
     transmit_time: normalizeTransmitTimeString(route.transmitTime) || String(calcParams.value.time || ''),
-    // 每条航线可独立设置发射信号参数。
-    ...routeSignalFields(route.signal),
+    // 每条航线可独立设置发射信号参数；连续链路统一映射为 CW 到达结构。
+    ...continuousSignalFields(route.signal),
     points: route.points.map((point, index) => ({
       lon: Number(point.lon),
       lat: Number(point.lat),
@@ -5355,11 +5548,11 @@ async function runSignalTransmission() {
       speed_kn: trackPointSpeedKn(route.params[index], fallbackSpeedKn),
     })),
   }))
-  const primarySignal = routeSignalFields(primaryRoute?.signal)
+  const primarySignal = continuousSignalFields(primaryRoute?.signal)
   const primaryTransmitTime = normalizeTransmitTimeString(primaryRoute?.transmitTime) || calcParams.value.time
   const signalRequest = {
     channel_mode: 'waypoint',
-    waypoint_spacing_m: SIGNAL_ARRIVAL_WAYPOINT_SPACING_M,
+    waypoint_spacing_m: signalArrivalSpacingM.value,
     vessel_speed_kn: fallbackSpeedKn,
     request_id: requestId,
     frequencies_hz: sourceBands.map(item => item.frequency),
@@ -5415,7 +5608,13 @@ async function runSignalTransmission() {
   lastSignalRequest = cloneWorkspacePlain(signalRequest)
   runSignalTransmissionSession(signalRequest)
   lastSignalFieldRequestId = requestId
-  void startSignalRouteFieldPlayback({ request_id: requestId })
+  void startSignalRouteFieldPlayback({
+    request_id: requestId,
+    routeId: primaryRoute?.id || '',
+    centerFrequencyHz: selectedAisVessel.value
+      ? 0
+      : routeSignalFields(primaryRoute?.signal).center_frequency_hz,
+  })
   return true
 }
 
@@ -5426,6 +5625,7 @@ function stopSignalTransmission() {
   // 下一次普通运行不应因残留的航迹点重新进入船舶航迹仿真。
   skipVesselSimulationOnce = true
   vesselPlaybackPlaying.value = false
+  vesselPlaybackResumePending = false
   vesselPlaybackBusy.value = false
   vesselPlaybackGeneration += 1
   vesselFieldRequests.clear()
@@ -5512,13 +5712,25 @@ function setVesselPlaybackTime(value) {
     vesselSpectrogramWindowStartS.value = nextWindowStart
   }
   if (!vesselPlaybackOpen.value) return
-  const routeTimeS = Math.max(0, next - vesselPlaybackPreRollS.value)
-  const index = routeSampleIndexAtTime(vesselRouteSamples.value, routeTimeS, vesselRouteDurationS.value)
+  const primaryState = signalPlaybackMode.value
+    ? signalPlaybackRoutes.value.find(state => state.id === signalPlaybackPrimaryRouteId.value) || null
+    : null
+  // 完整链路播放时间是所有航线共用的全局时间；主航线的站位按它的起始偏移换算。
+  const routeTimeS = primaryState
+    ? Math.max(0, next - Number(primaryState.offsetS || 0))
+    : Math.max(0, next - vesselPlaybackPreRollS.value)
+  const playbackSamples = primaryState?.samples || vesselRouteSamples.value
+  const index = routeSampleIndexAtTime(
+    playbackSamples,
+    routeTimeS,
+    primaryState?.durationS || vesselRouteDurationS.value,
+  )
   if (index >= 0 && index !== vesselPlaybackSampleIndex.value) void activateVesselRouteSample(index)
+  if (signalPlaybackMode.value) updateSignalPlaybackFields(next)
   if (!vesselPlaybackBusy.value && !vesselPlaybackError.value) {
     vesselPlaybackStatus.value = next < vesselPlaybackPreRollS.value
       ? `环境噪声预播放 · ${Math.ceil(vesselPlaybackPreRollS.value - next)} s 后船舶开始运动`
-      : `${signalPlaybackMode.value ? 'Waypoint' : '分钟站位'} ${index + 1}/${vesselRouteSamples.value.length}`
+      : `${signalPlaybackMode.value ? 'Waypoint' : '分钟站位'} ${index + 1}/${playbackSamples.length}`
   }
 }
 
@@ -5561,16 +5773,47 @@ function setVesselPlaybackPlaying(value) {
   if (!hydrophonePlaybackPanelActive.value) return
   if (value && vesselPlaybackTimeS.value >= hydrophoneDisplayDurationS.value) setVesselPlaybackTime(0)
   if (value) vesselPlaybackClockS = vesselPlaybackTimeS.value
+  else vesselPlaybackResumePending = false
   vesselPlaybackPlaying.value = Boolean(value)
   vesselPlaybackLastFrameAt = 0
   ensureVesselPlaybackClock()
 }
 
+/** 站点声场尚未就绪时暂停时钟，避免播放越过该站位；完成计算后再恢复。 */
+function pauseVesselPlaybackForFieldLoad() {
+  if (!vesselPlaybackPlaying.value) return
+  vesselPlaybackResumePending = true
+  vesselPlaybackPlaying.value = false
+  vesselPlaybackLastFrameAt = 0
+}
+
+function resumeVesselPlaybackAfterFieldLoad() {
+  if (!vesselPlaybackResumePending) return
+  if (!vesselPlaybackOpen.value || vesselPlaybackError.value) {
+    vesselPlaybackResumePending = false
+    return
+  }
+  vesselPlaybackResumePending = false
+  setVesselPlaybackPlaying(true)
+}
+
 function closeVesselPlayback(resumePreview = true) {
   const wasOpen = vesselPlaybackOpen.value
   vesselPlaybackPlaying.value = false
+  vesselPlaybackResumePending = false
   vesselPlaybackOpen.value = false
   routePlaybackKind.value = 'preview'
+  vesselPlaybackSignalFrequencyHz.value = 0
+  signalPlaybackRoutes.value = []
+  signalPlaybackPrimaryRouteId.value = ''
+  signalPlaybackActiveFields.value = []
+  hiddenSignalPlaybackRouteIds.value = []
+  for (const panelId of signalFieldPanelMinimizedIds.value) removeRunPanelFromDock(panelId)
+  signalFieldPanelMinimizedIds.value = []
+  signalPlaybackFieldCache.clear()
+  signalPlaybackFieldRequests.clear()
+  terrainTextureSource.value = null
+  signalPlaybackPrimaryHeadingDeg.value = 0
   signalTransmissionSession.playbackActive = false
   vesselWaveformMinimized.value = false
   vesselSpectrogramMinimized.value = false
@@ -5597,7 +5840,11 @@ async function calculateVesselFieldSample(index, generation = vesselPlaybackGene
   const distanceM = greatCircleDistanceM(sample, receiver)
   const bearingDeg = initialBearingDeg(sample, receiver)
   const rangeNm = Math.max(Number(calcParams.value.range) || 1, distanceM / 1852 * 1.08 + 0.1)
-  const frequencyHz = vesselPlaybackReferenceFrequencyHz.value
+  // 完整链路按航线中心频率计算声场；普通船舶噪声仿真继续使用参考频率。
+  const signalFrequencyHz = Number(vesselPlaybackSignalFrequencyHz.value)
+  const frequencyHz = signalPlaybackMode.value && signalFrequencyHz > 0
+    ? signalFrequencyHz
+    : vesselPlaybackReferenceFrequencyHz.value
   const sourceParams = {
     ...calcParams.value,
     coordX: sample.lon,
@@ -5707,6 +5954,8 @@ function applyVesselFieldRecord(record) {
     lat: record.sample.lat,
     depth: vesselPlaybackSpectrum.value?.sourceDepthM || 6,
   }
+  // 航段内由 updateSignalPlaybackFields 持续平移该声源位置。
+  terrainTextureSource.value = { ...terrainSource.value }
   terrainRadiusKm.value = sourceRadiusKm.value
   terrainRunVisible.value = true
   receiverArrayMarker.value = {
@@ -5737,12 +5986,15 @@ function applyVesselFieldRecord(record) {
   setupAzimuthPointer()
   applyPointerVisibility()
   soundField.requestRender()
+  // 完整链路播放不再自动为每个站位请求二维动态声线：8 kHz 下 Bellhop 自动
+  // 追踪数万条波束，既慢又可能在个别站位返回无有限压力（SHD 全空），把
+  // Waypoint 播放打断。只有在用户明确打开过二维声线时才继续补算。
   if (
     routePlaybackKind.value === 'signal'
     && record.model === 'bellhop'
+    && dynamicRaysActivated.value
     && (verticalSliceControls.dynamicRays || verticalSliceControls.staticRays)
   ) {
-    dynamicRaysActivated.value = true
     scheduleRayDataForAzimuth(sliceAzimuthDeg.value, 0)
   }
 }
@@ -5750,16 +6002,22 @@ function applyVesselFieldRecord(record) {
 async function activateVesselRouteSample(index) {
   if (!vesselPlaybackOpen.value || index < 0 || index >= vesselRouteSamples.value.length) return
   const stationLabel = signalPlaybackMode.value ? 'Waypoint' : '分钟站位'
+  const cached = vesselFieldCache.has(index)
+  // 未预先“航线声场计算”时，该站位需要现场调用后端。先暂停时钟，
+  // 否则播放时间会越过当前站位，声场来不及显示/移动。
+  if (!cached) pauseVesselPlaybackForFieldLoad()
   vesselPlaybackSampleIndex.value = index
-  vesselPlaybackBusy.value = !vesselFieldCache.has(index)
+  vesselPlaybackBusy.value = !cached
   vesselPlaybackError.value = ''
   vesselPlaybackStatus.value = vesselPlaybackBusy.value
     ? `计算 ${stationLabel} ${index + 1}/${vesselRouteSamples.value.length}`
     : `${stationLabel} ${index + 1}/${vesselRouteSamples.value.length}`
+  let applied = false
   try {
     const record = await requestVesselFieldSample(index)
     if (!record || !vesselPlaybackOpen.value || vesselPlaybackSampleIndex.value !== index) return
     applyVesselFieldRecord(record)
+    applied = true
     if (routePlaybackKind.value === 'signal') {
       const tlText = Number.isFinite(record.receiverTl) ? `接收点 TL ${record.receiverTl.toFixed(1)} dB` : '3D 声场就绪'
       const fieldSource = record.reusedTrackField ? '复用航迹点声场' : `${record.model.toUpperCase()} 声场`
@@ -5783,12 +6041,17 @@ async function activateVesselRouteSample(index) {
     if (!vesselPlaybackOpen.value || error?.message === '本次播放任务已取消。') return
     vesselPlaybackError.value = error?.message || String(error)
     vesselPlaybackPlaying.value = false
+    vesselPlaybackResumePending = false
     if (routePlaybackKind.value === 'signal') {
       signalTransmissionSession.error = `完整传输已完成，但航迹声场显示失败：${vesselPlaybackError.value}`
       signalTransmissionSession.message = '航迹声场计算失败'
     }
   } finally {
     if (vesselPlaybackSampleIndex.value === index) vesselPlaybackBusy.value = false
+    // 现场计算完成后继续播放；若用户已停止/跳转到别处则不再恢复。
+    if (applied && vesselPlaybackSampleIndex.value === index) {
+      resumeVesselPlaybackAfterFieldLoad()
+    }
   }
 }
 
@@ -5869,22 +6132,40 @@ async function startVesselNoiseSimulation() {
   if (vesselPlaybackOpen.value && !vesselPlaybackError.value) setVesselPlaybackPlaying(true)
 }
 
-/** 保留用户选择的航迹点，只补充播放时按路程定位所需的累计距离。 */
-function routeWaypointSamples(points) {
+/**
+ * 保留用户选择的航迹点，并补充按路程/航速累计的播放定位信息。
+ * 每段使用该航迹点参数里的航速，缺省回退整体航速。
+ */
+function routeWaypointSamples(points, params = [], fallbackSpeedKn = 0) {
   let distanceM = 0
+  let timeS = 0
+  const fallbackSpeed = Number(fallbackSpeedKn) > 0 ? Number(fallbackSpeedKn) : 0
   return (Array.isArray(points) ? points : []).map((point, index, source) => {
-    if (index > 0) distanceM += greatCircleDistanceM(source[index - 1], point)
+    if (index > 0) {
+      const segmentM = greatCircleDistanceM(source[index - 1], point)
+      distanceM += segmentM
+      const segmentSpeedKn = Number(params[index - 1]?.speedKn) > 0
+        ? Number(params[index - 1].speedKn)
+        : fallbackSpeed
+      if (segmentM > 0 && segmentSpeedKn > 0) {
+        timeS += segmentM / (segmentSpeedKn * 1852 / 3600)
+      }
+    }
     return {
       ...point,
       lon: Number(point?.lon),
       lat: Number(point?.lat),
       distanceM,
+      timeS,
     }
   })
 }
 
-/** 查找航线声场计算归档；优先使用明确的航迹点编号，坐标匹配兼容旧结果。 */
-function reusableTrackFieldLayer(point, index) {
+/**
+ * 查找航线声场计算归档；优先同航线 + 航迹点编号，坐标匹配兼容旧结果。
+ * 多航线时同一索引可能对应不同位置，必须带上 routeId，避免串用其它航线声场。
+ */
+function reusableTrackFieldLayer(point, index, routeId = '') {
   const lon = Number(point?.lon)
   const lat = Number(point?.lat)
   const currentSource = sourcePoint.value || terrainSource.value
@@ -5899,6 +6180,7 @@ function reusableTrackFieldLayer(point, index) {
       radiusKm: Number(sourceRadiusKm.value) || Number(terrainRadiusKm.value),
       params: calcParams.value,
       trackPointIndex: index,
+      routeId: routeId || '',
     }
   }
   const layers = [...runHistoryLayers.value].reverse()
@@ -5907,18 +6189,21 @@ function reusableTrackFieldLayer(point, index) {
     return Math.abs(Number(layer.source?.lon) - lon) < 1e-5
       && Math.abs(Number(layer.source?.lat) - lat) < 1e-5
   }
-  return layers.find(layer => Number(layer.trackPointIndex) === index && coordinateMatches(layer))
-    || layers.find(coordinateMatches)
+  // 旧结果的归档层没有 routeId，此时仅在坐标匹配时兜底复用。
+  const routeMatches = layer => !routeId || !layer.routeId || layer.routeId === routeId
+  return layers.find(layer => (
+    routeMatches(layer) && Number(layer.trackPointIndex) === index && coordinateMatches(layer)
+  )) || layers.find(layer => routeMatches(layer) && coordinateMatches(layer))
     || null
 }
 
 /** 将天气与环境噪声阶段已完成的三维声场放入播放缓存，避免完整链路重复计算。 */
-function primeSignalWaypointFieldCache(samples, receiver) {
+function primeSignalWaypointFieldCache(samples, receiver, routeId = '') {
   let reused = 0
   const losses = Array(samples.length).fill(null)
   const distances = samples.map(sample => greatCircleDistanceM(sample, receiver))
   samples.forEach((sample, index) => {
-    const layer = reusableTrackFieldLayer(sample, index)
+    const layer = reusableTrackFieldLayer(sample, index, routeId)
     if (!layer) return
     const distanceM = distances[index]
     const bearingDeg = initialBearingDeg(sample, receiver)
@@ -5938,6 +6223,7 @@ function primeSignalWaypointFieldCache(samples, receiver) {
       rangeNm: Math.max(0.1, Number(layer.radiusKm) / 1.852 || Number(params.range) || 1),
       frequencyHz: (Number(params.minFreq) + Number(params.maxFreq)) / 2 || 100,
       model: String(params.model || 'bellhop').toLowerCase(),
+      layerId: layer.id || '',
       reusedTrackField: true,
     }
     vesselFieldCache.set(index, record)
@@ -5949,37 +6235,377 @@ function primeSignalWaypointFieldCache(samples, receiver) {
   return reused
 }
 
+function routeTransmitTimeMs(value) {
+  const text = String(value || '').trim()
+  if (!text) return null
+  const time = Date.parse(text.includes('T') ? text : text.replace(' ', 'T'))
+  return Number.isFinite(time) ? time : null
+}
+
+/**
+ * 构建完整链路的多航线播放轨迹。每条航线保留自己的站位、航速累计时间、
+ * 发射起始偏移和中心频率；按发射时间排序，最早发射的航线作为主声场。
+ */
+function buildSignalPlaybackRoutes(speedKn) {
+  const sourceRoutes = selectedAisVessel.value
+    ? [{
+        id: 'ais',
+        points: selectedVesselRoute.value,
+        params: [],
+        transmitTime: '',
+        signal: null,
+      }]
+    : readyTransmissionRoutes.value
+  const states = sourceRoutes.map((route, order) => {
+    const samples = routeWaypointSamples(route.points, route.params || [], speedKn)
+    return {
+      id: String(route.id || `route-${order}`),
+      order,
+      points: route.points,
+      params: route.params || [],
+      samples,
+      durationS: Math.max(1, routeDurationSeconds(samples, speedKn)),
+      startMs: routeTransmitTimeMs(route.transmitTime),
+      centerFrequencyHz: selectedAisVessel.value ? 0 : routeCenterFrequencyHz(route),
+      accent: JOB_LAYER_ACCENTS[order % JOB_LAYER_ACCENTS.length],
+    }
+  }).filter(state => state.samples.length)
+  if (!states.length) return []
+  const starts = states.map(state => state.startMs).filter(Number.isFinite)
+  const earliest = starts.length ? Math.min(...starts) : null
+  for (const state of states) {
+    state.offsetS = state.startMs != null && earliest != null
+      ? Math.max(0, (state.startMs - earliest) / 1000)
+      : 0
+  }
+  states.sort((left, right) => left.offsetS - right.offsetS || left.order - right.order)
+  return states
+}
+
+function signalPlaybackFieldKey(state, index) {
+  return `${state?.id || ''}:${index}`
+}
+
+function cachedSignalPlaybackField(state, index) {
+  if (!state) return null
+  if (state.id === signalPlaybackPrimaryRouteId.value) {
+    return vesselFieldCache.get(index) || signalPlaybackFieldCache.get(signalPlaybackFieldKey(state, index)) || null
+  }
+  return signalPlaybackFieldCache.get(signalPlaybackFieldKey(state, index)) || null
+}
+
+/** 站点声场：优先复用归档纹理，缺失时现场调用后端计算。 */
+async function calculateSignalPlaybackField(state, index, generation = vesselPlaybackGeneration) {
+  const sample = state.samples[index]
+  const receiver = receiverArrayMarker.value
+  if (!sample || !receiver) throw new Error('航迹站位或接收位置不可用。')
+  const distanceM = greatCircleDistanceM(sample, receiver)
+  const bearingDeg = initialBearingDeg(sample, receiver)
+  const rangeNm = Math.max(Number(calcParams.value.range) || 1, distanceM / 1852 * 1.08 + 0.1)
+  const referenceHz = Number(state.centerFrequencyHz) > 0
+    ? Number(state.centerFrequencyHz)
+    : vesselPlaybackReferenceFrequencyHz.value
+  const sourceParams = {
+    ...calcParams.value,
+    coordX: sample.lon,
+    coordY: sample.lat,
+    srcDepth: vesselPlaybackSpectrum.value?.sourceDepthM || 6,
+    minFreq: referenceHz,
+    maxFreq: referenceHz,
+  }
+  const payload = portalParamsFor(sourceParams, { range: rangeNm, sector: 24 })
+  const ice = calcParams.value.regionType === 'ice'
+  const model = vesselPlaybackModel.value
+  const response = await analyse3dTLRDByModel(payload, model, ice)
+  if (generation !== vesselPlaybackGeneration) throw new Error('本次播放任务已取消。')
+  const parsed = parseAnalyse3DTlrd(response)
+  const strictNearest = volumeRenderingControls.strictNearest === true
+  const texture = decodeTlrdPolarVolume(parsed, {
+    sourceLon: sample.lon,
+    sourceLat: sample.lat,
+    angleInterp: strictNearest ? 1 : TLRD_ANGLE_INTERP,
+    strictNearest,
+  })
+  try {
+    await maskVolumeByTerrain(texture, viewer?.scene?.terrainProvider)
+  } catch (error) {
+    console.warn('[多航线声场] 地形掩膜不可用，保留接口海底掩膜：', error?.message ?? error)
+  }
+  return {
+    index,
+    sample,
+    parsed,
+    texture,
+    distanceM,
+    bearingDeg,
+    rangeNm,
+    frequencyHz: referenceHz,
+    model,
+  }
+}
+
+function requestSignalPlaybackField(state, index) {
+  const cached = cachedSignalPlaybackField(state, index)
+  if (cached) return Promise.resolve(cached)
+  if (state?.precomputed) return Promise.resolve(null)
+  const key = signalPlaybackFieldKey(state, index)
+  if (signalPlaybackFieldRequests.has(key)) return signalPlaybackFieldRequests.get(key)
+  const generation = vesselPlaybackGeneration
+  const request = (state.id === signalPlaybackPrimaryRouteId.value
+    ? requestVesselFieldSample(index)
+    : calculateSignalPlaybackField(state, index, generation))
+    .then(record => {
+      if (generation !== vesselPlaybackGeneration || !record) return null
+      signalPlaybackFieldCache.set(key, record)
+      return record
+    })
+    .finally(() => {
+      if (signalPlaybackFieldRequests.get(key) === request) signalPlaybackFieldRequests.delete(key)
+    })
+  signalPlaybackFieldRequests.set(key, request)
+  return request
+}
+
+/** 两个航迹点之间按累计时间插值出实际船位；声场使用上一航迹点的纹理。 */
+function signalRoutePositionAtTime(state, localTimeS) {
+  const position = routePositionAtTime(state?.samples, localTimeS)
+  if (!position) return null
+  return {
+    index: position.index,
+    ratio: position.ratio,
+    source: {
+      lon: position.lon,
+      lat: position.lat,
+      depth: Math.max(0.01, Number(vesselPlaybackSpectrum.value?.sourceDepthM) || 6),
+    },
+  }
+}
+
+function prefetchSignalPlaybackField(state, index) {
+  if (!state || index < 0 || index >= state.samples.length) return
+  // 完整预计算航线不再触发任何补算。
+  if (state.precomputed) return
+  if (cachedSignalPlaybackField(state, index)) return
+  void requestSignalPlaybackField(state, index).catch(error => {
+    if (error?.message !== '本次播放任务已取消。') {
+      console.warn(`[多航线声场] 预取 ${state.id} 站位 ${index + 1} 失败：`, error?.message ?? error)
+    }
+  })
+}
+
+/** 当前航段航向：优先指向下一航迹点，末段沿用上一段方向。 */
+function signalRouteHeadingDeg(state, index) {
+  const samples = state?.samples || []
+  const start = samples[index]
+  const next = samples[index + 1]
+  if (start && next) return initialBearingDeg(start, next)
+  const previous = samples[index - 1]
+  if (start && previous) return initialBearingDeg(previous, start)
+  return 0
+}
+
+/**
+ * 按全局播放时间更新每条航线的活动声场：
+ * - 起始时间为未来 → 不显示；
+ * - 航段内部 → 使用上一航迹点的体纹理，并按时间插值平移声源；
+ * - 主航线仍作为 current 声场，供切面/声线/图表使用，其余航线进入多声场列表。
+ */
+function updateSignalPlaybackFields(globalTimeS) {
+  if (!signalPlaybackMode.value || !signalPlaybackRoutes.value.length) return
+  const time = Math.max(0, Number(globalTimeS) || 0)
+  const hiddenRouteIds = hiddenSignalPlaybackRouteIds.value
+  const active = []
+  for (const state of signalPlaybackRoutes.value) {
+    if (hiddenRouteIds.includes(state.id)) continue
+    const localTime = time - Number(state.offsetS || 0)
+    if (localTime < -1e-6) continue
+    const position = signalRoutePositionAtTime(state, localTime)
+    if (!position) continue
+    if (state.id === signalPlaybackPrimaryRouteId.value) {
+      if (cachedSignalPlaybackField(state, position.index)) {
+        prefetchSignalPlaybackField(state, position.index + 1)
+        if (vesselAppliedSampleIndex.value === position.index) {
+          terrainSource.value = { ...position.source }
+          terrainTextureSource.value = { ...position.source }
+          signalPlaybackPrimaryHeadingDeg.value = signalRouteHeadingDeg(state, position.index)
+          terrainRunTime.value = `航线${state.order + 1} · 点${position.index + 1}`
+        }
+      } else {
+        if (!state.precomputed) void requestSignalPlaybackField(state, position.index)
+      }
+      continue
+    }
+    let record = cachedSignalPlaybackField(state, position.index)
+    let source = position.source
+    if (!record) {
+      // 下一航迹点声场尚未算完时，保持上一航迹点的声场可见，避免闪断。
+      record = position.index > 0 ? cachedSignalPlaybackField(state, position.index - 1) : null
+      if (record) {
+        source = {
+          lon: Number(record.sample?.lon),
+          lat: Number(record.sample?.lat),
+          depth: position.source.depth,
+        }
+      }
+      if (!record) {
+        if (!state.precomputed) void requestSignalPlaybackField(state, position.index)
+        continue
+      }
+    }
+    active.push({
+      id: `signal-route-${state.id}`,
+      routeId: state.id,
+      routeIndex: state.order,
+      pointIndex: position.index + 1,
+      timeLabel: `航线${state.order + 1} · 点${position.index + 1}`,
+      headingDeg: signalRouteHeadingDeg(state, position.index),
+      layerId: record.layerId || '',
+      // 整条航线已提前计算时，不再额外显示一个实时声场胶囊。
+      showPanel: !state.precomputed,
+      field: record.parsed,
+      texture: record.texture,
+      source: { ...source },
+      visible: true,
+      accent: state.accent,
+    })
+    prefetchSignalPlaybackField(state, position.index + 1)
+  }
+  signalPlaybackActiveFields.value = active
+}
+
+/** 关闭某条附加航线的声场胶囊与对应移动声场；重新运行链路后恢复。 */
+function hideActiveSignalField(routeId) {
+  const id = String(routeId || '')
+  if (!id) return
+  if (!hiddenSignalPlaybackRouteIds.value.includes(id)) {
+    hiddenSignalPlaybackRouteIds.value = [...hiddenSignalPlaybackRouteIds.value, id]
+  }
+  const panelId = `signal-route-${id}`
+  removeRunPanelFromDock(panelId)
+  signalFieldPanelMinimizedIds.value = signalFieldPanelMinimizedIds.value.filter(item => item !== panelId)
+  signalPlaybackActiveFields.value = signalPlaybackActiveFields.value.filter(field => field.routeId !== id)
+}
+
+function minimizeActiveSignalField(panelId) {
+  const id = String(panelId || '')
+  if (!id) return
+  if (!signalFieldPanelMinimizedIds.value.includes(id)) {
+    signalFieldPanelMinimizedIds.value = [...signalFieldPanelMinimizedIds.value, id]
+  }
+  appendRunPanelToDock(id)
+}
+
+function restoreActiveSignalField(panelId) {
+  const id = String(panelId || '')
+  if (!id) return
+  signalFieldPanelMinimizedIds.value = signalFieldPanelMinimizedIds.value.filter(item => item !== id)
+  removeRunPanelFromDock(id)
+}
+
+function runActiveSignalField(panel) {
+  if (panel?.layerId) runRunHistoryLayer(panel.layerId)
+}
+
+function showActiveSignalFieldProfile(panel) {
+  if (panel?.layerId) showHistoryLayerProfile(panel.layerId)
+}
+
+function openActiveSignalFieldSettings(panel) {
+  if (panel?.layerId) openHistoryRunSettings(panel.layerId)
+}
+
+/** 非主航线：把已归档的航迹点声场放入多航线播放缓存。 */
+function primeSignalPlaybackRouteCache(state, receiver) {
+  let reused = 0
+  state.samples.forEach((sample, index) => {
+    const layer = reusableTrackFieldLayer(sample, index, state.id)
+    if (!layer) return
+    const params = layer.params || {}
+    const distanceM = greatCircleDistanceM(sample, receiver)
+    const record = {
+      index,
+      sample,
+      parsed: layer.field,
+      texture: layer.texture,
+      distanceM,
+      bearingDeg: initialBearingDeg(sample, receiver),
+      rangeNm: Math.max(0.1, Number(layer.radiusKm) / 1852 || Number(params.range) || 1),
+      frequencyHz: Number(state.centerFrequencyHz)
+        || (Number(params.minFreq) + Number(params.maxFreq)) / 2
+        || 100,
+      model: String(params.model || 'bellhop').toLowerCase(),
+      layerId: layer.id || '',
+      reusedTrackField: true,
+    }
+    signalPlaybackFieldCache.set(signalPlaybackFieldKey(state, index), record)
+    reused += 1
+  })
+  return reused
+}
+
 async function startSignalRouteFieldPlayback(result) {
   if (!configuredSignalRouteReady.value || !hydrophoneReceiverReady.value) return
   const speedKn = configuredSignalSpeedKn.value
   if (!(speedKn > 0)) return
-  const samples = routeWaypointSamples(configuredSignalRoutePoints.value)
-  if (!samples.length) {
+  const states = buildSignalPlaybackRoutes(speedKn)
+  if (!states.length) {
     vesselPlaybackError.value = '无法从当前航迹生成声场站位。'
     return
   }
+  const primary = states[0]
+  const primarySamples = primary.samples
   const signalProfile = liveSignalSourceProfile.value
   const selectedModel = ['bellhop', 'ram', 'kraken'].includes(String(simulationControls.model).toLowerCase())
     ? String(simulationControls.model).toLowerCase()
     : 'bellhop'
+  // 先关闭上一轮播放（会清空多航线状态），再写入本轮轨迹。
   closeVesselPlayback(false)
   routePlaybackKind.value = 'signal'
   signalTransmissionSession.playbackActive = true
   vesselPlaybackGeneration += 1
   invalidateMovingSourceRayData()
+  // 多站位播放默认不自动跑二维动态声线；用户手动打开后再逐站位补算。
+  dynamicRaysActivated.value = false
   vesselFieldCache.clear()
   vesselFieldRequests.clear()
-  vesselRouteSamples.value = samples
+  signalPlaybackFieldCache.clear()
+  signalPlaybackFieldRequests.clear()
+  signalPlaybackActiveFields.value = []
+  signalPlaybackRoutes.value = states
+  signalPlaybackPrimaryRouteId.value = primary.id
+  vesselRouteSamples.value = primarySamples
   vesselPlaybackVessel.value = resolveVesselSimulationProfile(selectedAisVessel.value, speedKn)
   vesselPlaybackModel.value = selectedModel
   vesselPlaybackSpectrum.value = signalProfile
-  const reusedFieldCount = primeSignalWaypointFieldCache(samples, receiverArrayMarker.value)
+  // 现场计算的声场也使用本航线中心频率，与“航线声场计算”归档口径一致；
+  // AIS 航迹没有手工中心频率，继续使用其噪声谱的参考频率。
+  vesselPlaybackSignalFrequencyHz.value = selectedAisVessel.value
+    ? 0
+    : Math.max(1, Number(primary.centerFrequencyHz) || Number(result?.centerFrequencyHz) || 10000)
+  const reusedFieldCount = primeSignalWaypointFieldCache(
+    primarySamples,
+    receiverArrayMarker.value,
+    primary.id,
+  )
+  primary.reusedFieldCount = reusedFieldCount
+  primary.precomputed = reusedFieldCount >= primarySamples.length
+  for (const state of states) {
+    if (state.id === primary.id) continue
+    const reused = primeSignalPlaybackRouteCache(state, receiverArrayMarker.value)
+    state.reusedFieldCount = reused
+    // 整条航线的声场都已由“航线声场计算”归档时，播放只复用归档纹理，
+    // 不再为它额外生成一个实时声场胶囊，也不触发后端重算。
+    state.precomputed = reused >= state.samples.length
+  }
   vesselTimeFrequencyWindowS.value = Math.max(1, Number(signalTransmissionControls.simulationDurationS) || 30)
   vesselPlaybackPreRollS.value = 0
-  const routeDuration = routeDurationSeconds(samples, speedKn)
-  vesselRouteDurationS.value = Math.max(1, routeDuration)
-  vesselPlaybackDurationS.value = samples.length > 1
-    ? vesselRouteDurationS.value
+  const totalDuration = Math.max(
+    1,
+    ...states.map(state => Number(state.offsetS || 0) + Number(state.durationS || 1)),
+  )
+  vesselRouteDurationS.value = Math.max(1, primary.durationS)
+  vesselPlaybackDurationS.value = (states.length > 1 || primarySamples.length > 1)
+    ? totalDuration
     : REALTIME_PREVIEW_DURATION_S
   vesselPlaybackTimeS.value = 0
   vesselPlaybackClockS = 0
@@ -5993,9 +6619,16 @@ async function startSignalRouteFieldPlayback(result) {
   vesselPlaybackPlaying.value = false
   vesselPlaybackBusy.value = true
   vesselPlaybackError.value = ''
-  vesselPlaybackStatus.value = reusedFieldCount
-    ? `已复用 ${reusedFieldCount}/${samples.length} 个航迹点声场 · 正在准备 Waypoint 1`
-    : `连续仿真已启动 · 正在准备 Waypoint 1/${samples.length}`
+  vesselPlaybackStatus.value = states.length > 1
+    ? `${states.length} 条航线按发射时间依次出现 · 正在准备航线 1`
+    : reusedFieldCount
+      ? `已复用 ${reusedFieldCount}/${primarySamples.length} 个航迹点声场 · 正在准备 Waypoint 1`
+      : `连续仿真已启动 · 正在准备 Waypoint 1/${primarySamples.length}`
+  terrainTextureSource.value = {
+    lon: Number(primarySamples[0]?.lon),
+    lat: Number(primarySamples[0]?.lat),
+    depth: Math.max(0.01, Number(signalProfile.sourceDepthM) || 6),
+  }
   removeTerrainWindowFromDock('waveform')
   removeTerrainWindowFromDock('spectrogram')
   // 完整传输链路默认沿用体绘制的 custom 色标。
@@ -6008,11 +6641,18 @@ async function startSignalRouteFieldPlayback(result) {
   ensureVesselPlaybackClock()
   setVesselPlaybackPlaying(true)
   await activateVesselRouteSample(0)
+  updateSignalPlaybackFields(0)
+  // 其余航线先预取起点声场，保证按发射时间出现时能立即显示。
+  for (const state of states) {
+    if (state.id !== primary.id) prefetchSignalPlaybackField(state, 0)
+  }
   if (!vesselPlaybackError.value) {
     signalTransmissionSession.error = ''
-    signalTransmissionSession.message = samples.length > 1
-      ? `连续传输中；到达结构每1海里计算并插值，声场体按 ${samples.length} 个航迹点移动`
-      : `固定发射位置实时传输中；${selectedModel.toUpperCase()} 声场与 Bellhop 到达结构持续更新`
+    signalTransmissionSession.message = states.length > 1
+      ? `连续传输中；${states.length} 条航线按发射时间依次显示，航段内声场随航速平移`
+      : primarySamples.length > 1
+        ? `连续传输中；到达结构每 ${Number.isInteger(signalArrivalSpacingM.value / 1852) ? signalArrivalSpacingM.value / 1852 : (signalArrivalSpacingM.value / 1852).toFixed(1)} 海里计算并插值，声场体按 ${primarySamples.length} 个航迹点移动`
+        : `固定发射位置实时传输中；${selectedModel.toUpperCase()} 声场与 Bellhop 到达结构持续更新`
   }
 }
 
@@ -10311,6 +10951,9 @@ input[type='range']:disabled {
 .terrain-slice-window :deep(.rp-head) { display: none; }.terrain-slice-window :deep(.ray-profile) { border: 0; border-radius: 0; }
 @media(max-height: 780px) { .terrain-profile-window { top: 340px; max-height: calc(100% - 375px); } }
 @media(max-width: 1050px) { .terrain-slice-window { right: 10px; width: min(540px, 66%); }.terrain-profile-window { right: 10px; width: 240px; }.terrain-window-dock-item { min-width: 180px; } }
+.windy-globe-toggle { position: absolute; right: 18px; top: 86px; z-index: 23; height: 28px; padding: 0 11px; color: #8fd8ef; border: 1px solid #2d6d86; border-radius: 5px; background: #071d2ce8; font: 600 10px 'Microsoft YaHei', sans-serif; letter-spacing: 0.4px; cursor: pointer; }
+.windy-globe-toggle.active, .windy-globe-toggle:hover { color: #061922; border-color: #55e4ff; background: #55e4ff; }
+@media(max-width: 720px) { .windy-globe-toggle { right: 8px; top: 74px; } }
 </style>
 
 <style scoped>

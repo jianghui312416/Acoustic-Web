@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import {
+  deleteAcousticJob,
   deleteWorkspaceRecord as deleteWorkspaceRecordApi,
   listAcousticJobs,
   listWorkspaceRecords,
@@ -7,6 +8,7 @@ import {
   saveWorkspaceRecord as saveWorkspaceRecordApi,
 } from '@/api/jobWorkspaceApi.js'
 import { isWorkspaceFieldParams } from './workspaceJobFilter.js'
+import { recordJobIds, workspaceAttachedJobIds } from './workspaceAttachments.js'
 
 export const jobWorkspace = reactive({
   jobs: [],
@@ -22,13 +24,6 @@ export const jobWorkspace = reactive({
   activeWorkspaceId: '',
   records: {},
 })
-
-function recordJobIds(record) {
-  const values = Array.isArray(record?.job_ids)
-    ? record.job_ids
-    : Array.isArray(record?.jobIds) ? record.jobIds : record?.jobId ? [record.jobId] : []
-  return [...new Set(values.map(String).filter(Boolean))]
-}
 
 function normalizeWorkspaceRecord(record) {
   const id = String(record?.workspace_id || record?.id || '')
@@ -79,10 +74,10 @@ export function workspaceRecordById(recordId) {
 function workspaceJobs() {
   return Object.values(jobWorkspace.records).map(record => {
     const jobIds = recordJobIds(record)
-    // 二维声场 / 噪声 / 信号链保存在 snapshot.resultRefs 中，卡片的声场数量
-    // 需要与三维 job_ids 合并统计。
-    const resultRefCount = Array.isArray(record.snapshot?.resultRefs) ? record.snapshot.resultRefs.length : 0
-    const fieldCount = jobIds.length + resultRefCount
+    // 三维 job_ids 与二维/噪声/信号链 resultRefs 都属于同一工作区，统一用于
+    // 卡片数量、去重和级联删除，避免删除工作区后声场又变成独立卡片。
+    const attachedJobIds = workspaceAttachedJobIds(record)
+    const fieldCount = attachedJobIds.length
     return {
       job_id: record.id,
       model_label: record.label || '工作区',
@@ -93,6 +88,7 @@ function workspaceJobs() {
       local_only: fieldCount === 0,
       workspace_record: true,
       job_ids: jobIds,
+      all_job_ids: attachedJobIds,
       field_count: fieldCount,
     }
   })
@@ -100,7 +96,7 @@ function workspaceJobs() {
 
 function refreshLocalWorkspaceCards() {
   const cards = workspaceJobs()
-  const referenced = new Set(cards.flatMap(card => card.job_ids))
+  const referenced = new Set(cards.flatMap(card => card.all_job_ids || card.job_ids))
   const backendJobs = jobWorkspace.jobs.filter(job => !job.workspace_record && !referenced.has(String(job.job_id)))
   jobWorkspace.jobs = [...cards, ...backendJobs]
 }
@@ -150,7 +146,7 @@ export function refreshJobWorkspace() {
         jobs.map(async job => ({ job, eligible: job.openable !== false && await isWorkspaceJob(job) }))
       )
       const cards = workspaceJobs()
-      const referenced = new Set(cards.flatMap(card => card.job_ids))
+      const referenced = new Set(cards.flatMap(card => card.all_job_ids || card.job_ids))
       jobWorkspace.jobs = [
         ...cards,
         ...checked.filter(item => item.eligible && !referenced.has(String(item.job.job_id))).map(item => item.job),
@@ -237,12 +233,37 @@ export function activateWorkspace(recordId) {
 }
 
 export async function deleteLocalWorkspaceDraft(recordId) {
+  const id = String(recordId || '')
+  const record = workspaceRecordById(id)
+  const attachedJobIds = workspaceAttachedJobIds(record)
+  // 同一后端子任务只属于当前工作区时才级联删除；先删声场再删工作区记录，
+  // 避免记录已消失、声场却以独立任务卡再次出现。
+  const otherReferenced = new Set(
+    Object.entries(jobWorkspace.records)
+      .filter(([recordKey]) => recordKey !== id)
+      .flatMap(([, other]) => workspaceAttachedJobIds(other)),
+  )
+  const failures = []
+  for (const jobId of attachedJobIds) {
+    if (otherReferenced.has(jobId)) continue
+    try {
+      await deleteAcousticJob(jobId)
+    } catch (error) {
+      // 404 表示任务已被清理，继续删除工作区记录即可。
+      if (Number(error?.status) === 404) continue
+      failures.push(`${jobId}: ${error?.message || error}`)
+    }
+  }
+  if (failures.length) {
+    jobWorkspace.error = `删除工作区声场失败：${failures.join('；')}`
+    return false
+  }
   try {
-    await deleteWorkspaceRecordApi(recordId)
-    if (jobWorkspace.activeWorkspaceId === recordId) jobWorkspace.activeWorkspaceId = ''
-    markJobClosed(recordId)
+    await deleteWorkspaceRecordApi(id)
+    if (jobWorkspace.activeWorkspaceId === id) jobWorkspace.activeWorkspaceId = ''
+    markJobClosed(id)
     const records = { ...jobWorkspace.records }
-    delete records[recordId]
+    delete records[id]
     jobWorkspace.records = records
     refreshLocalWorkspaceCards()
     return true

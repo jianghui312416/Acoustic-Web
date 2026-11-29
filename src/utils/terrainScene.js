@@ -242,6 +242,8 @@ export function drawTerrainScene(canvas, grid, {
   fullResolution = false,
   skipPrimaryVolume = false,
   skipLayerIds = [],
+  /** 信号传输使用 AUV 模型替代声源点标记时置 false，但保留锚点计算。 */
+  showSourceMarkers = true,
 } = {}) {
   if (!canvas || !grid) return null
   const { width, height } = canvas.getBoundingClientRect()
@@ -1012,15 +1014,19 @@ export function drawTerrainScene(canvas, grid, {
       const layerAnchor = project(source.lon, source.lat, -source.depth)
       anchors[fieldLayer.id || `layer-${Object.keys(anchors).length}`] = { x: layerAnchor.x, y: layerAnchor.y }
       if (fieldLayer.primary) anchor = layerAnchor
-      const markerColor = fieldLayer.accent || '#00ffc2'
-      ctx.fillStyle = markerColor; ctx.shadowColor = markerColor; ctx.shadowBlur = 12
-      ctx.beginPath(); ctx.arc(layerAnchor.x, layerAnchor.y, 4, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0
+      if (showSourceMarkers) {
+        const markerColor = fieldLayer.accent || '#00ffc2'
+        ctx.fillStyle = markerColor; ctx.shadowColor = markerColor; ctx.shadowBlur = 12
+        ctx.beginPath(); ctx.arc(layerAnchor.x, layerAnchor.y, 4, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0
+      }
     }
   }
   if (!anchor && source && source.lon >= b.west && source.lon <= b.east && source.lat >= b.south && source.lat <= b.north) {
     anchor = project(source.lon, source.lat, -source.depth)
-    ctx.fillStyle = '#00ffc2'
-    ctx.beginPath(); ctx.arc(anchor.x, anchor.y, 4, 0, Math.PI * 2); ctx.fill()
+    if (showSourceMarkers) {
+      ctx.fillStyle = '#00ffc2'
+      ctx.beginPath(); ctx.arc(anchor.x, anchor.y, 4, 0, Math.PI * 2); ctx.fill()
+    }
   }
   const receiverList = Array.isArray(receivers) && receivers.length
     ? receivers

@@ -25,6 +25,8 @@ export const weatherNoiseState = reactive({
   loading: false,
   error: '',
   hoverSampling: true,
+  /** 地形缩略图是否叠加 Windy 天气层；默认关闭。 */
+  thumbnailWeatherLayer: false,
   terrainOverlay: false,
   overlayField: 'wind',
   overlayDynamic: false,
@@ -314,7 +316,10 @@ let oceanCurrentAbortController = null
 /** 请求当前地形范围与滑杆时次最近的HYCOM原生三维海流u/v网格。 */
 export async function loadRegionalOceanCurrent(options = {}) {
   const bounds = weatherNoiseState.terrainBounds
+  // 天气/噪声结果加载失败时没有 frame；海流改用当前整点作为回退时间，
+  // 保证海流开关仍可独立打开，不受天气预报结果影响。
   const forecastTime = overlayForecastTimeIso.value
+    || `${new Date().toISOString().slice(0, 16)}Z`
   if (!bounds || !forecastTime) return weatherNoiseState.regionalOceanCurrent
   const key = `${bounds.west},${bounds.south},${bounds.east},${bounds.north}|${forecastTime}`
   if (!options.force && weatherNoiseState.regionalOceanCurrent &&

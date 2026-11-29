@@ -11,8 +11,30 @@
       @pointercancel="onPointerUp"
       @wheel.prevent="onWheel"
     >
-      <canvas ref="mapCanvas" class="thumb-canvas" aria-hidden="true"></canvas>
-      <div class="thumb-shade" aria-hidden="true"></div>
+      <iframe
+        v-if="active && windyEnabled && windySrc"
+        class="thumb-windy"
+        :class="{ ready: windyReady }"
+        :src="windySrc"
+        title="Windy 气象图层"
+        referrerpolicy="no-referrer"
+        tabindex="-1"
+        @load="windyReady = true"
+      ></iframe>
+      <canvas ref="mapCanvas" class="thumb-canvas" :class="{ 'is-windy': windyActive }" aria-hidden="true"></canvas>
+      <div class="thumb-shade" :class="{ 'is-windy': windyActive }" aria-hidden="true"></div>
+      <div class="thumb-weather-controls" @pointerdown.stop @click.stop>
+        <button
+          type="button"
+          class="thumb-windy-toggle"
+          :class="{ active: windyEnabled }"
+          :title="windyEnabled ? '关闭 Windy 气象图层' : '打开 Windy 气象图层'"
+          @click="toggleWindy"
+        >W</button>
+        <select v-if="windyEnabled" v-model="windyOverlay" aria-label="Windy 气象图层" @change="scheduleWindyMap(0)">
+          <option v-for="item in WINDY_OVERLAYS" :key="item.id" :value="item.id">{{ item.label }}</option>
+        </select>
+      </div>
       <span
         v-for="(tick, i) in graticuleTicks.lonTicks"
         :key="`lon-${i}`"
@@ -51,6 +73,7 @@
 
       <span v-if="!thumbnailReady" class="thumb-loading">缩略图加载中…</span>
     </div>
+    <WindyLayerLegend :visible="active && windyEnabled" :overlay="windyOverlay" />
   </aside>
 </template>
 
@@ -72,15 +95,16 @@ import {
   zoomThumbView,
 } from '@/utils/terrainPreview.js'
 import { inverseMercatorY } from '@/utils/terrainPreview.js'
-import { loadBathymetry } from '@/utils/bathymetry.js'
-import { bathymetryColor } from '@/utils/terrainScene.js'
 import { aisMonitorState } from '@/modules/ais/aisMonitorStore.js'
-import { bathymetrySourceState } from '@/modules/terrain/bathymetrySource.js'
-import { baseMapUrlTemplate, buildTileUrl } from '@/config/baseMap.js'
+import { baseMapUrlTemplate, baseMapMaxLevel, buildTileUrl } from '@/config/baseMap.js'
+import { WINDY_OVERLAYS, buildWindyEmbedUrl } from '@/utils/windyEmbed.js'
+import { currentWeatherNoiseFrame, weatherNoiseState } from '@/modules/weather/weatherNoiseStore.js'
+import WindyLayerLegend from '@/components/weather/WindyLayerLegend.vue'
 
 const props = defineProps({
   bounds: { type: Object, required: true },
   loading: { type: Boolean, default: false },
+  active: { type: Boolean, default: true },
 })
 const collapsed = defineModel('collapsed', { type: Boolean, default: false })
 
@@ -90,15 +114,29 @@ const mapEl = ref(null)
 const mapCanvas = ref(null)
 const worldCanvas = shallowRef(null)
 const shiftedWorldCanvas = shallowRef(null)
+/** 当前缩略视图使用的瓦片缓存；缩略图直接由 XYZ 瓦片拼成，不再用海底地形着色。 */
+const tileCache = new Map()
+const tileRequests = new Map()
+const TILE_CACHE_LIMIT = 320
 const thumbnailReady = ref(false)
 const armed = ref(false)
 const thumbView = ref(createThumbView())
+/** Windy 开放气象底图开关与“天气与环境噪声”中的缩略图天气层共用。 */
+const windyEnabled = computed({
+  get: () => weatherNoiseState?.thumbnailWeatherLayer !== false,
+  set: value => {
+    if (weatherNoiseState) weatherNoiseState.thumbnailWeatherLayer = Boolean(value)
+  },
+})
+const windyReady = ref(false)
+const windyOverlay = ref('wind')
+const windySrc = ref('')
+let windyTimer = 0
+const windyActive = computed(() => props.active && windyEnabled.value && windyReady.value)
+/** 与“天气与环境噪声”的预报时间滑杆共用同一帧时间。 */
+const windyForecastTime = computed(() => String(currentWeatherNoiseFrame?.value?.time || ''))
 let dragState = null
 let disposed = false
-let bathyTimer = 0
-let bathyToken = 0
-let bathyImage = null
-let bathyViewKey = ''
 const thumbLonOffset = computed(() => {
   const west = Number(props.bounds?.west)
   const east = Number(props.bounds?.east)
@@ -115,39 +153,41 @@ const viewBounds = computed(() => {
     north: Number(bounds.north),
   }
 })
-const viewKey = () => [thumbLonOffset.value, ...Object.values(thumbView.value).map(v => v.toFixed(7))].join(',')
 
-function scheduleBathyMap() {
-  clearTimeout(bathyTimer)
-  const request = ++bathyToken
-  bathyTimer = setTimeout(async () => {
-    const view = { ...thumbView.value }
-    const offset = thumbLonOffset.value
-    const key = viewKey()
-    try {
-      const grid = await loadBathymetry({ west: view.x0 * 360 - 180 + offset, east: view.x1 * 360 - 180 + offset,
-        north: inverseMercatorY(view.y0), south: inverseMercatorY(view.y1) }, 160,
-      { source: bathymetrySourceState.source })
-      if (disposed || request !== bathyToken) return
-      const image = document.createElement('canvas'); image.width = image.height = 160
-      const ctx = image.getContext('2d')
-      const data = ctx.createImageData(160, 160)
-      for (let row = 0; row < 160; row++) {
-        const lat = inverseMercatorY(view.y0 + row / 159 * (view.y1 - view.y0))
-        const gridRow = Math.max(0, Math.min(grid.height - 1, Math.round((grid.bounds.north - lat) / (grid.bounds.north - grid.bounds.south) * (grid.height - 1))))
-        for (let col = 0; col < 160; col++) {
-          const gridCol = Math.max(0, Math.min(grid.width - 1, Math.round(col / 159 * (grid.width - 1))))
-          const value = grid.values[gridRow * grid.width + gridCol]
-          const slope = value - grid.values[gridRow * grid.width + Math.min(grid.width - 1, gridCol + 1)]
-          const shade = Math.max(.55, Math.min(1.4, .9 + slope / 200))
-          const rgb = bathymetryColor(value, grid.min, grid.max).map(c => Math.min(255, c * shade))
-          data.data.set([...rgb,255], (row * 160 + col) * 4)
-        }
-      }
-      ctx.putImageData(data,0,0); bathyImage = image; bathyViewKey = key
-      renderMap(); thumbnailReady.value = true
-    } catch { /* Keep the available basemap if the elevation service is offline. */ }
-  }, 250)
+function windyEmbedUrl() {
+  const view = thumbView.value
+  const centerLon = normalizeLongitude(((view.x0 + view.x1) / 2) * 360 - 180 + thumbLonOffset.value)
+  const centerLat = inverseMercatorY((view.y0 + view.y1) / 2)
+  const spanDeg = Math.max(1e-6, (view.x1 - view.x0) * 360)
+  const zoom = Math.max(2, Math.min(10, Math.log2(360 / spanDeg)))
+  return buildWindyEmbedUrl({
+    lat: centerLat,
+    lon: centerLon,
+    zoom,
+    overlay: windyOverlay.value,
+    width: 650,
+    height: 450,
+    forecastTime: windyForecastTime.value,
+  })
+}
+
+/** 缩略图每次平移/缩放后只更新一次 Windy 地址，避免拖动时反复加载 iframe。 */
+function scheduleWindyMap(delay = 520) {
+  clearTimeout(windyTimer)
+  // 全球视图下不加载 Windy iframe，避免第二个 WebGL 地图与 Cesium 争用上下文。
+  if (!props.active || !windyEnabled.value) return
+  windyTimer = setTimeout(() => {
+    if (disposed) return
+    const next = windyEmbedUrl()
+    if (next !== windySrc.value) {
+      windyReady.value = false
+      windySrc.value = next
+    }
+  }, Math.max(0, Number(delay) || 0))
+}
+
+function toggleWindy() {
+  windyEnabled.value = !windyEnabled.value
 }
 
 // Start with the selected region in view, leaving room to move the red bounds.
@@ -161,13 +201,26 @@ watch(viewBounds, (bounds) => {
   const y0 = Math.max(0, Math.min(1 - h, cy - h / 2))
   thumbView.value = { x0, x1: x0 + w, y0, y1: y0 + h }
   renderMap()
-  scheduleBathyMap()
 }, { immediate: true })
 
-watch(() => bathymetrySourceState.source, () => {
-  bathyImage = null
-  bathyViewKey = ''
-  scheduleBathyMap()
+// 预报时间滑杆切换后立即刷新 Windy 的 calendar/hour，保持与天气/噪声帧一致。
+watch(windyForecastTime, () => scheduleWindyMap(120))
+watch(() => props.active, (active) => {
+  if (active) scheduleWindyMap(120)
+  else {
+    // 离开地形模式时卸载 Windy iframe，释放它的 WebGL 上下文给数字地球。
+    windyReady.value = false
+  }
+})
+watch(windyEnabled, (enabled) => {
+  clearTimeout(windyTimer)
+  if (enabled) {
+    scheduleWindyMap(0)
+  } else {
+    windySrc.value = ''
+    windyReady.value = false
+  }
+  renderMap()
 })
 
 const rectStyle = computed(() => {
@@ -301,7 +354,6 @@ function onPointerMove(event) {
       current.y - dragState.start.y
     )
     renderMap()
-    scheduleBathyMap()
     return
   }
 
@@ -331,7 +383,6 @@ function onWheel(event) {
   const factor = Math.exp(Math.min(300, Math.max(-300, Number(event.deltaY) || 0)) * 0.0015)
   thumbView.value = zoomThumbView(thumbView.value, point.x, point.y, factor)
   renderMap()
-  scheduleBathyMap()
 }
 
 function onLoad() {
@@ -400,6 +451,60 @@ async function buildWorldThumbnail() {
   thumbnailReady.value = true
 }
 
+function thumbnailTileZoom(view) {
+  const span = Math.max(1e-9, Number(view.x1) - Number(view.x0))
+  // 让可视范围大约覆盖 4 块瓦片；放大时自动请求更高层级瓦片。
+  const ideal = Math.round(Math.log2(4 / span))
+  return Math.max(2, Math.min(Math.min(16, baseMapMaxLevel()), ideal))
+}
+
+function loadThumbnailTile(key, zoom, x, y) {
+  if (tileCache.has(key) || tileRequests.has(key)) return
+  const template = baseMapUrlTemplate()
+  const request = loadImage(buildTileUrl(template, zoom, x, y))
+    .then((image) => {
+      if (disposed) return
+      tileCache.set(key, image)
+      if (tileCache.size > TILE_CACHE_LIMIT) {
+        tileCache.delete(tileCache.keys().next().value)
+      }
+      renderMap()
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (tileRequests.get(key) === request) tileRequests.delete(key)
+    })
+  tileRequests.set(key, request)
+}
+
+/** 按当前视图直接拼接 XYZ 瓦片；缺少的瓦片先由低层级世界底图兜底。 */
+function drawTileLayer(ctx, width, height, view) {
+  const zoom = thumbnailTileZoom(view)
+  const tileCount = 1 << zoom
+  const spanX = Math.max(1e-9, view.x1 - view.x0)
+  const spanY = Math.max(1e-9, view.y1 - view.y0)
+  const firstX = Math.floor(view.x0 * tileCount) - 1
+  const lastX = Math.ceil(view.x1 * tileCount) + 1
+  const firstY = Math.max(0, Math.floor(view.y0 * tileCount) - 1)
+  const lastY = Math.min(tileCount - 1, Math.ceil(view.y1 * tileCount) + 1)
+  const tileWidth = (1 / tileCount) / spanX * width
+  const tileHeight = (1 / tileCount) / spanY * height
+  for (let y = firstY; y <= lastY; y += 1) {
+    for (let x = firstX; x <= lastX; x += 1) {
+      const wrappedX = ((x % tileCount) + tileCount) % tileCount
+      const key = `${zoom}/${wrappedX}/${y}`
+      const image = tileCache.get(key)
+      if (!image) {
+        loadThumbnailTile(key, zoom, wrappedX, y)
+        continue
+      }
+      const left = (x / tileCount - view.x0) / spanX * width
+      const top = (y / tileCount - view.y0) / spanY * height
+      ctx.drawImage(image, left, top, tileWidth + 0.5, tileHeight + 0.5)
+    }
+  }
+}
+
 function renderMap() {
   const canvas = mapCanvas.value
   const world = thumbLonOffset.value
@@ -425,12 +530,16 @@ function renderMap() {
   const sourceHeight = (view.y1 - view.y0) * worldHeight
 
   ctx.clearRect(0, 0, width, height)
+  // 本地底图始终先画；Windy iframe 加载完成后覆盖在上层。
+  // 这样网络慢或 Windy 被拦截时缩略图仍有可用底图，不会一片空白。
   ctx.drawImage(world, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, width, height)
-  if (bathyImage && bathyViewKey === viewKey()) ctx.drawImage(bathyImage, 0, 0, width, height)
+  // 用当前视图对应层级的瓦片替换放大的世界底图，避免缩略图模糊。
+  drawTileLayer(ctx, width, height, view)
   ctx.fillStyle = 'rgba(7, 38, 72, 0.28)'
   ctx.fillRect(0, 0, width, height)
   drawGraticule(ctx, width, height, view)
   drawAisPresence(ctx, width, height, view)
+  scheduleWindyMap()
 }
 
 function drawAisPresence(ctx, width, height, view) {
@@ -532,8 +641,7 @@ function loadImage(src) {
 
 onBeforeUnmount(() => {
   disposed = true
-  clearTimeout(bathyTimer)
-  bathyToken++
+  clearTimeout(windyTimer)
 })
 
 watch(() => aisMonitorState.vessels, renderMap)
@@ -576,28 +684,85 @@ watch(() => aisMonitorState.displayEnabled, renderMap)
   cursor: grabbing;
 }
 
+.thumb-windy {
+  position: absolute;
+  /* Windy 嵌入页顶部自带 windy.com 标识，底部还有预报时间轴/播放进度条
+     和推广条；向上偏移并把高度向底部多留一段，由 .thumb-map 裁掉这些区域。 */
+  top: -30px;
+  left: 0;
+  z-index: 1;
+  width: 100%;
+  height: calc(100% + 30px + 92px);
+  border: 0;
+  opacity: 1;
+  pointer-events: none;
+}
+
 .thumb-canvas {
   position: absolute;
   inset: 0;
   z-index: 0;
   width: 100%;
   height: 100%;
+  pointer-events: none;
   filter: saturate(0.72) brightness(0.74) hue-rotate(6deg);
 }
+.thumb-canvas.is-windy { filter: none; }
 
 .thumb-shade {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 2;
   background:
     radial-gradient(90% 80% at 50% 40%, rgba(20, 92, 143, 0.08), rgba(2, 12, 24, 0.46)),
     linear-gradient(180deg, rgba(5, 24, 42, 0.16), rgba(3, 14, 26, 0.32));
   pointer-events: none;
 }
+.thumb-shade.is-windy { opacity: 0.34; }
+
+.thumb-weather-controls {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border: 1px solid rgba(96, 176, 210, 0.45);
+  border-radius: 4px;
+  background: rgba(4, 20, 33, 0.86);
+}
+.thumb-weather-controls button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: #86b9cd;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  font: 700 10px ui-monospace, monospace;
+  cursor: pointer;
+}
+.thumb-weather-controls button.active {
+  color: #061a25;
+  border-color: #53d8ff;
+  background: #53d8ff;
+}
+.thumb-weather-controls select {
+  height: 20px;
+  max-width: 64px;
+  padding: 0 2px;
+  color: #c7edfa;
+  border: 1px solid #2f6178;
+  border-radius: 3px;
+  background: #0a2637;
+  font-size: 9px;
+}
 
 .thumb-grid-label {
   position: absolute;
-  z-index: 2;
+  z-index: 3;
   color: rgba(205, 235, 250, 0.9);
   font-size: 9px;
   font-weight: 650;
@@ -613,7 +778,7 @@ watch(() => aisMonitorState.displayEnabled, renderMap)
 
 .thumb-rect {
   position: absolute;
-  z-index: 3;
+  z-index: 4;
   border: 1.5px solid #ff5a52;
   background: rgba(255, 90, 82, 0.08);
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), inset 0 0 18px rgba(255, 90, 82, 0.14);

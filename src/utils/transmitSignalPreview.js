@@ -58,13 +58,15 @@ export function pulseEnvelopeAt(u, envelope = 'tukey') {
 }
 
 function resolveMeta(params = {}) {
-  const signalType = params.signalType || 'lfm'
+  const signalType = params.signalType || 'cw'
   const mode = params.transmitMode || 'periodic'
   const envelope = params.pulseEnvelope || 'tukey'
   const direction = params.chirpDirection === 'down' ? 'down' : 'up'
   const centerHz = Math.max(1, Number(params.centerFrequencyHz) || 10000)
-  // 参考实现把带宽限制在可放置于载频两侧的范围内（B ≤ 1.8·fc）。
-  const bandwidth = Math.min(Math.max(0, Number(params.bandwidthHz) || 0), 1.8 * centerHz)
+  // 带宽只属于 LFM；CW 预览不再显示/使用带宽。
+  const bandwidth = signalType === 'lfm'
+    ? Math.min(Math.max(0, Number(params.bandwidthHz) || 0), 1.8 * centerHz)
+    : 0
   const repetitionMs = Math.max(1, Number(params.pulseRepetitionMs) || 1000)
   const pulseWidthMs = clamp(Number(params.pulseWidthMs) || 100, 0.01, repetitionMs)
   const sampleRate = Math.max(8000, Number(params.sampleRate) || 48000)
@@ -316,7 +318,9 @@ function buildWaveformFromSamples(samples, meta) {
     bandMiddle: middle,
     durationMs,
     signalLabel: SIGNAL_TYPE_LABELS[meta.signalType] || 'CW',
-    summary: `中心 ${(meta.centerHz / 1000).toFixed(2)} kHz · 带宽 ${(meta.bandwidth / 1000).toFixed(2)} kHz · ${Math.round(durationMs)} ms`,
+    summary: meta.signalType === 'lfm'
+      ? `中心 ${(meta.centerHz / 1000).toFixed(2)} kHz · 带宽 ${(meta.bandwidth / 1000).toFixed(2)} kHz · ${Math.round(durationMs)} ms`
+      : `中心 ${(meta.centerHz / 1000).toFixed(2)} kHz · CW · ${Math.round(durationMs)} ms`,
   }
 }
 

@@ -67,7 +67,9 @@ export async function deleteAcousticJob(jobId) {
     const response = await http.delete(`jobs/${encodeURIComponent(safeId)}`)
     return unwrap(response)
   } catch (error) {
-    throw new Error(authErrorMessage(error, '删除工作失败'))
+    const failure = new Error(authErrorMessage(error, '删除工作失败'))
+    failure.status = Number(error?.response?.status) || 0
+    throw failure
   }
 }
 

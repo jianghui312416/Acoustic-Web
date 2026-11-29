@@ -981,7 +981,7 @@ export class TerrainWebGLRenderer {
     this.volumeGeometryKey = 'fullscreen'
   }
 
-  renderVolume(grid, volume, controls, view, clip = null) {
+  renderVolume(grid, volume, controls, view, clip = null, source = null) {
     const gl = this.gl
     if (!this.volumeProgram || !volume) return false
     // TerrainPreviewMode computes alphaScale with the same 0..1 normalizer used
@@ -1014,10 +1014,18 @@ export class TerrainWebGLRenderer {
 
     const centerLon = (b.west + b.east) / 2
     const centerLat = (b.south + b.north) / 2
-    const lonMin = Number.isFinite(Number(volume.lonMin)) ? Number(volume.lonMin) : b.west
-    const lonMax = Number.isFinite(Number(volume.lonMax)) ? Number(volume.lonMax) : b.east
-    const latMin = Number.isFinite(Number(volume.latMin)) ? Number(volume.latMin) : b.south
-    const latMax = Number.isFinite(Number(volume.latMax)) ? Number(volume.latMax) : b.north
+    // 声场体在地形坐标中是“声源相对位置”的极坐标场。播放时只平移声源，
+    // 不重新上传 3D 纹理：几何包围盒与着色器 uWedge 原点一起偏移即可。
+    const originLon = Number(meta.sourceLon)
+    const originLat = Number(meta.sourceLat)
+    const sourceLon = Number.isFinite(Number(source?.lon)) ? Number(source.lon) : originLon
+    const sourceLat = Number.isFinite(Number(source?.lat)) ? Number(source.lat) : originLat
+    const lonShift = Number.isFinite(originLon) && Number.isFinite(sourceLon) ? sourceLon - originLon : 0
+    const latShift = Number.isFinite(originLat) && Number.isFinite(sourceLat) ? sourceLat - originLat : 0
+    const lonMin = (Number.isFinite(Number(volume.lonMin)) ? Number(volume.lonMin) : b.west) + lonShift
+    const lonMax = (Number.isFinite(Number(volume.lonMax)) ? Number(volume.lonMax) : b.east) + lonShift
+    const latMin = (Number.isFinite(Number(volume.latMin)) ? Number(volume.latMin) : b.south) + latShift
+    const latMax = (Number.isFinite(Number(volume.latMax)) ? Number(volume.latMax) : b.north) + latShift
     const localXMin = (lonMin - centerLon) * view.cosLat / view.span
     const localXMax = (lonMax - centerLon) * view.cosLat / view.span
     const localYMin = (centerLat - latMax) / view.span
@@ -1070,8 +1078,8 @@ export class TerrainWebGLRenderer {
     gl.uniform4f(u.uTerrain, b.west, b.east, b.south, b.north)
     gl.uniform4f(
       u.uWedge,
-      Number(meta.sourceLon) || 0,
-      Number(meta.sourceLat) || 0,
+      Number.isFinite(sourceLon) ? sourceLon : 0,
+      Number.isFinite(sourceLat) ? sourceLat : 0,
       Number.isFinite(Number(meta.angleMin)) ? Number(meta.angleMin) : 0,
       Number.isFinite(Number(meta.angleMax)) ? Number(meta.angleMax) : 360,
     )
@@ -1319,6 +1327,7 @@ export class TerrainWebGLRenderer {
         controls,
         view,
         entry.clip === undefined ? null : entry.clip === true,
+        entry.source || null,
       )) {
         this.volumeActive = true
         if (entry.id != null) this.renderedVolumeIds.push(entry.id)

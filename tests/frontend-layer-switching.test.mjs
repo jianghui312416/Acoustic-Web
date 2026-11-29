@@ -170,7 +170,8 @@ test('terrain preview supports close-up zoom without rebuilding the scene', asyn
   const source = await readSource('../src/components/terrain/TerrainPreviewMode.vue')
   assert.match(source, /const MAX_CAMERA_ZOOM = 30/)
   const wheel = source.match(/function onWheel\(event\) \{[\s\S]*?\n\}/)?.[0] ?? ''
-  assert.match(wheel, /zoom: clamp\(nextZoom, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM\)/)
+  assert.match(wheel, /const nextZoom = clamp\(rawZoom, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM\)/)
+  assert.match(wheel, /zoom: nextZoom/)
   assert.doesNotMatch(wheel, /loadTerrain|drawTerrainScene/)
 })
 

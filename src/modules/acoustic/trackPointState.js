@@ -1,4 +1,4 @@
-import { computed, reactive } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { signalTransmissionControls } from './signalTransmissionControls.js'
 
 const DOUBLE_CLICK_DUPLICATE_MS = 600
@@ -83,7 +83,6 @@ function defaultTrackPointParams() {
   const speed = Number(signalTransmissionControls.vesselSpeedKn)
   return {
     sourceDepthM: 150,
-    frequencyHz: 100,
     rangeNm: 10,
     grazingAngleMin: -25,
     grazingAngleMax: 25,
@@ -91,7 +90,7 @@ function defaultTrackPointParams() {
     sector: 4,
     model: 'bellhop',
     // 航速作用在该点之后的航段；第一段用此时填写的航速。
-    speedKn: Number.isFinite(speed) && speed > 0 ? speed : 4,
+    speedKn: Number.isFinite(speed) && speed > 0 ? speed : 20,
   }
 }
 
@@ -114,12 +113,12 @@ function syncActiveMirror() {
 function baseRouteSignal() {
   return {
     sourceLevelDb: Number(signalTransmissionControls.sourceLevelDb) || 105,
-    signalType: signalTransmissionControls.signalType || 'lfm',
+    signalType: signalTransmissionControls.signalType || 'cw',
     chirpDirection: signalTransmissionControls.chirpDirection === 'down' ? 'down' : 'up',
     transmitMode: signalTransmissionControls.transmitMode === 'single' ? 'single' : 'periodic',
     centerFrequencyHz: Number(signalTransmissionControls.centerFrequencyHz) || 10000,
     bandwidthHz: Number(signalTransmissionControls.bandwidthHz) || 2000,
-    pulseWidthMs: Number(signalTransmissionControls.pulseWidthMs) || 100,
+    pulseWidthMs: Number(signalTransmissionControls.pulseWidthMs) || 1000,
     pulseRepetitionMs: Number(signalTransmissionControls.pulseRepetitionMs) || 1000,
   }
 }
@@ -163,6 +162,11 @@ export function updateRouteSignal(routeId, patch) {
   // 原地更新，保证参数卡片持有同一引用时也能实时刷新。
   if (route.signal && typeof route.signal === 'object') Object.assign(route.signal, normalized)
   else route.signal = normalized
+  // 连续链路后端只接受一组发射频率；航线内改中心频率时同步侧栏全局值，
+  // 由下面的 watcher 统一到所有航线，避免声场/信号各用各的旧频率。
+  if (patch.centerFrequencyHz != null) {
+    signalTransmissionControls.centerFrequencyHz = normalized.centerFrequencyHz
+  }
   trackPointState.revision += 1
   return true
 }
@@ -383,6 +387,21 @@ export function finishTrackPoints() {
   return true
 }
 
+/** 完成所有已落点的航线，供多航线“航线声场计算”一次性提交。 */
+export function finishAllTrackRoutes() {
+  let changed = false
+  for (const route of trackPointState.routes) {
+    if (!route.points.length || route.finished) continue
+    route.finished = true
+    changed = true
+  }
+  if (changed) {
+    trackPointState.selectedIndex = -1
+    syncActiveMirror()
+  }
+  return changed
+}
+
 function normalizeRestorePoints(points) {
   return Array.isArray(points)
     ? points
@@ -470,3 +489,18 @@ export function serializeTrackRoutes() {
 export function clearTrackPoints() {
   resetTrackPoints()
 }
+
+// 侧栏“中心频率”是连续链路的唯一发射频率：修改后同步到所有航线，
+// 保证航线声场计算、信号请求和现场计算使用同一频率。
+watch(
+  () => signalTransmissionControls.centerFrequencyHz,
+  (value) => {
+    const center = Math.max(1, Number(value) || 10000)
+    for (const route of trackPointState.routes) {
+      if (!route.signal || typeof route.signal !== 'object') continue
+      if (Math.abs(Number(route.signal.centerFrequencyHz) - center) < 1e-9) continue
+      route.signal.centerFrequencyHz = center
+    }
+  },
+  { flush: 'sync' },
+)

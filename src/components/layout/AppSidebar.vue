@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <aside class="app-sidebar" :class="{ collapsed }" aria-label="主导航">
     <div class="sidebar-scroll">
       <button type="button" class="run-button" title="运行示例位置的声场计算" aria-label="模拟运行" @click="$emit('run')">
@@ -361,9 +361,31 @@
 
           <div v-if="simulation.sidebarOpen" class="feature-controls simulation-controls" @click.stop>
             <label class="feature-select">
-              <span>仿真模型</span>
+              <span>声场计算模型</span>
               <select v-model="simulation.model" @change="normalizeSimulationControls">
                 <option v-for="item in simulationModels" :key="item.id" :value="item.id">🧠 {{ item.label }}</option>
+              </select>
+            </label>
+
+            <label class="feature-select">
+              <span>噪声模型</span>
+              <select v-model="simulation.noiseModel" @change="normalizeSimulationControls">
+                <option v-for="item in noiseModels" :key="item.id" :value="item.id">{{ item.label }}</option>
+              </select>
+            </label>
+
+            <label class="feature-select">
+              <span>目标模型</span>
+              <select v-model="simulation.targetModel" @change="normalizeSimulationControls">
+                <option v-for="item in targetModels" :key="item.id" :value="item.id">{{ item.label }}</option>
+              </select>
+            </label>
+
+            <label class="feature-select">
+              <span>3D模型</span>
+              <select v-model="simulation.model3d" @change="normalizeSimulationControls">
+                <option value="">（暂未设置）</option>
+                <option v-for="item in model3dOptions" :key="item.id" :value="item.id">{{ item.label }}</option>
               </select>
             </label>
 
@@ -587,6 +609,9 @@ import {
 } from '@/modules/acoustic/verticalSliceControls.js'
 import {
   SIMULATION_MODELS,
+  NOISE_MODELS,
+  TARGET_MODELS,
+  MODEL_3D_OPTIONS,
   clampSimulationControls,
   simulationControls,
 } from '@/modules/acoustic/simulationControls.js'
@@ -643,6 +668,9 @@ const visualControls = volumeRenderingControls
 const sliceControls = verticalSliceControls
 const simulation = simulationControls
 const simulationModels = SIMULATION_MODELS
+const noiseModels = NOISE_MODELS
+const targetModels = TARGET_MODELS
+const model3dOptions = MODEL_3D_OPTIONS
 const volumeColormaps = VOLUME_COLORMAPS
 
 function toggleAisMonitor() {
@@ -844,9 +872,13 @@ function openJob(job) {
 }
 
 async function removeJob(job) {
-  if (!job?.job_id || !window.confirm(`确定删除工作 ${job.job_id}？删除后无法恢复。`)) return
+  if (!job?.job_id) return
+  const confirmText = job.workspace_record
+    ? `确定删除工作区 ${job.job_id} 及其全部声场？删除后无法恢复。`
+    : `确定删除工作 ${job.job_id}？删除后无法恢复。`
+  if (!window.confirm(confirmText)) return
   if (job.workspace_record) {
-    requestCloseWorkspace(job.job_id, job.job_ids || [])
+    requestCloseWorkspace(job.job_id, job.all_job_ids || job.job_ids || [])
     if (await deleteLocalWorkspaceDraft(job.job_id)) await refreshJobWorkspace()
     return
   }

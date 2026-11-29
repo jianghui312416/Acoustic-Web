@@ -17,7 +17,7 @@ const fragment = source.slice(
   source.indexOf('const VOLUME_UNIFORM_NAMES'),
 )
 const renderVolume = source.slice(
-  source.indexOf('renderVolume(grid, volume, controls, view, clip = null) {'),
+  source.indexOf('renderVolume(grid, volume, controls, view, clip = null, source = null) {'),
   source.indexOf('render(grid, camera, controls = {}, volume = null) {'),
 )
 
@@ -47,6 +47,16 @@ test('terrain raymarch samples the polar volume and preserves Cesium addressing'
   assert.match(fragment, /rangeM <= max\(uPath\.x, firstCellM \* 0\.5\)/)
   assert.match(fragment, /for \(int rangeStep = 0; rangeStep < 8; rangeStep\+\+\)/)
   assert.match(fragment, /sampleRangeM\(middleGeoDepth\.x, middleGeoDepth\.y\) > uPath\.y/)
+})
+
+test('terrain raymarch can translate the source without re-uploading the 3D texture', () => {
+  // 航段之间平移声场：几何包围盒和 uWedge 原点一起偏移，纹理缓存键不参与平移。
+  assert.match(renderVolume, /const originLon = Number\(meta\.sourceLon\)/)
+  assert.match(renderVolume, /const sourceLon = Number\.isFinite\(Number\(source\?\.lon\)\)/)
+  assert.match(renderVolume, /const lonShift = /)
+  assert.match(renderVolume, /Number\(volume\.lonMin\) : b\.west\) \+ lonShift/)
+  assert.match(renderVolume, /Number\.isFinite\(sourceLon\) \? sourceLon : 0/)
+  assert.match(source, /entry\.source \|\| null/)
 })
 
 test('terrain raymarch clip and seabed drape', () => {

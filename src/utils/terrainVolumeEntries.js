@@ -29,6 +29,7 @@
  */
 export function planTerrainVolumeEntries({
   currentVolume = null,
+  currentSource = null,
   layers = [],
   activeLayerId = 'current',
   clipBody = false,
@@ -51,6 +52,8 @@ export function planTerrainVolumeEntries({
     entries.push({
       id: 'current',
       volume: currentVolume,
+      // 播放中当前声场可以在两个航迹点之间平移，而体纹理仍复用同一个 GPU 资源。
+      source: currentSource || null,
       clip: clipBody && activeLayerId === 'current',
     })
   }
@@ -64,6 +67,8 @@ export function planTerrainVolumeEntries({
     entries.push({
       id: layer.id,
       volume: layer.texture,
+      // 多航线/航段播放时，历史层也可以带独立的实时声源位置。
+      source: layer.source || null,
       // 共用纹理的历史层就是当前声场的代表，activeLayerId 为 'current' 时也要裁剪。
       clip: clipBody && (layer.id === activeLayerId || (representsCurrent && activeLayerId === 'current')),
     })
