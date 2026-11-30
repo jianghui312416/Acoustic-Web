@@ -1521,7 +1521,7 @@ onBeforeUnmount(() => {
   background: rgba(30, 41, 59, 0.9);
   border: 1px solid rgba(148, 163, 184, 0.35);
   border-radius: 4px;
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
 }
 
 .rp-toggle:hover {
@@ -1571,7 +1571,7 @@ onBeforeUnmount(() => {
   background: rgba(30, 41, 59, 0.9);
   border: 1px solid rgba(148, 163, 184, 0.35);
   border-radius: 4px;
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
   white-space: nowrap;
 }
 
@@ -1719,7 +1719,7 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(125, 211, 252, 0.9);
   border-radius: 999px;
   background: #bae6fd;
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
   box-shadow: 0 2px 10px rgba(2, 6, 23, 0.35);
   transform: translateX(-50%);
 }

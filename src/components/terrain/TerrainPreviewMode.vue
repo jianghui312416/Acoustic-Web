@@ -110,6 +110,7 @@ import { drawTerrainScene, terrainMetersPerPixel } from '@/utils/terrainScene.js
 import { createTerrainWebGLRenderer } from '@/utils/terrainWebGL.js'
 import { planTerrainVolumeEntries, resolveTerrainVolumeSkips } from '@/utils/terrainVolumeEntries.js'
 import { loadModelSprite } from '@/utils/glbModelSprite.js'
+import { createAuvModel3D } from '@/utils/auvModel3d.js'
 import { moonLightDirection } from '@/utils/moonLight.js'
 import { TERRAIN_MAX_MESH_SEGMENTS } from '@/utils/terrainRendering.js'
 import UserMenu from '@/components/layout/UserMenu.vue'
@@ -286,7 +287,9 @@ const terrainGlCanvasEl = ref(null)
 const canvasEl = ref(null)
 const auvCanvasEl = ref(null)
 const auvSprite = shallowRef(null)
+const auvModel3D = shallowRef(null)
 let auvSpriteLoading = false
+let auv3dRenderFailed = false
 const rayCanvasEl = ref(null)
 const aisCanvasEl = ref(null)
 const aisDynamicCanvasEl = ref(null)
@@ -613,7 +616,7 @@ function draw() {
     skipPrimaryVolume: primaryRendered,
     skipLayerIds,
     // AUV 模型精灵加载成功后，信号声场中心由模型代替原来的绿点。
-    showSourceMarkers: !(props.auvMarkers?.length && auvSprite.value),
+    showSourceMarkers: !(props.auvMarkers?.length && (auvModel3D.value || auvSprite.value)),
     fullResolution: true,
     meshMax: interactionActive ? INTERACTIVE_MESH_SEGMENTS : TERRAIN_MAX_MESH_SEGMENTS,
     rayScene: null,
@@ -1193,9 +1196,10 @@ function drawAuvMarkers() {
   context.setTransform(dpr, 0, 0, dpr, 0, 0)
   context.clearRect(0, 0, rect.width, rect.height)
   const sprite = auvSprite.value
+  const model3d = auvModel3D.value
   const markers = props.auvMarkers || []
   const project = lastScene?.project
-  if (!sprite || !markers.length || typeof project !== 'function') return
+  if ((!sprite && !model3d) || !markers.length || typeof project !== 'function') return
   const items = []
   for (const marker of markers) {
     const lon = Number(marker?.lon)
@@ -1216,33 +1220,71 @@ function drawAuvMarkers() {
     const ppm = eastProjected && Number.isFinite(eastProjected.x)
       ? Math.hypot(eastProjected.x - center.x, eastProjected.y - center.y) / 500
       : 0
-    const lengthPx = clamp(4.5 * ppm * 8, 22, 90)
-    items.push({ center, angle, size: lengthPx / 0.9, order: center.order })
+    // 按当前缩放的比例尺换算模型像素长度；不再压死在 22–90 px，
+    // 否则放大/缩小地形时 AUV 大小不会跟着变化。
+    const lengthPx = clamp(40 * ppm * 8, 20, 4000)
+    items.push({
+      center,
+      angle,
+      size: lengthPx / 0.9,
+      headingDeg: Number.isFinite(headingDeg) ? headingDeg : 0,
+      order: center.order,
+    })
   }
   items.sort((left, right) => left.order - right.order)
   for (const item of items) {
     context.save()
     context.translate(item.center.x, item.center.y)
-    context.rotate(item.angle)
-    context.drawImage(sprite, -item.size / 2, -item.size / 2, item.size, item.size)
+    if (model3d) {
+      // Three.js 输出真实透视/光照的透明帧；相机方位与俯仰跟随地形视图。
+      let frame = null
+      try {
+        frame = model3d.render({
+          headingDeg: item.headingDeg,
+          yawDeg: (Number(camera.value.yaw) || 0) * 180 / Math.PI,
+          pitchDeg: (Number(camera.value.pitch) || 0) * 180 / Math.PI,
+        })
+      } catch (error) {
+        if (!auv3dRenderFailed) {
+          auv3dRenderFailed = true
+          console.warn('[AUV 三维模型] 渲染失败，回退二维精灵：', error?.message ?? error)
+        }
+      }
+      if (frame) {
+        context.drawImage(frame, -item.size / 2, -item.size / 2, item.size, item.size)
+      } else if (sprite) {
+        context.rotate(item.angle)
+        context.drawImage(sprite, -item.size / 2, -item.size / 2, item.size, item.size)
+      }
+    } else {
+      context.rotate(item.angle)
+      context.drawImage(sprite, -item.size / 2, -item.size / 2, item.size, item.size)
+    }
     context.restore()
   }
 }
 
 function loadAuvModelSprite() {
-  if (auvSpriteLoading || auvSprite.value) return
+  if (auvSpriteLoading || auvModel3D.value || auvSprite.value) return
   auvSpriteLoading = true
-  loadModelSprite('/AUV_Survey.glb', { size: 320, yawDeg: 68, pitchDeg: 16 })
-    .then((sprite) => {
-      auvSprite.value = sprite
-      scheduleDraw()
-    })
-    .catch((error) => {
-      console.warn('[AUV 模型] 加载失败，保留声源点标记：', error?.message ?? error)
-    })
-    .finally(() => {
-      auvSpriteLoading = false
-    })
+  Promise.allSettled([
+    createAuvModel3D('/AUV_Survey.glb', { size: 320 }),
+    loadModelSprite('/AUV_Survey.glb', { size: 320, yawDeg: 68, pitchDeg: 16 }),
+  ]).then(([modelResult, spriteResult]) => {
+    if (modelResult.status === 'fulfilled') {
+      auvModel3D.value = modelResult.value
+    } else {
+      console.warn('[AUV 三维模型] 加载失败，尝试二维精灵：', modelResult.reason?.message ?? modelResult.reason)
+    }
+    if (spriteResult.status === 'fulfilled') {
+      auvSprite.value = spriteResult.value
+    } else if (!auvModel3D.value) {
+      console.warn('[AUV 模型] 加载失败，保留声源点标记：', spriteResult.reason?.message ?? spriteResult.reason)
+    }
+    scheduleDraw()
+  }).finally(() => {
+    auvSpriteLoading = false
+  })
 }
 
 function scheduleDraw() {
@@ -2259,6 +2301,8 @@ onBeforeUnmount(() => {
   globeTransitionRaf = 0
   terrainGl?.dispose()
   terrainGl = null
+  auvModel3D.value?.dispose?.()
+  auvModel3D.value = null
   resizeObserver?.disconnect()
   document.removeEventListener('visibilitychange', syncRayAnimation)
   document.removeEventListener('visibilitychange', syncAisMotionAnimation)

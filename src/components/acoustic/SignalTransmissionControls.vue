@@ -36,7 +36,7 @@
     </label>
 
     <details class="st-advanced st-signal-fold" @toggle="onSignalFoldToggle">
-      <summary>发射信号参数</summary>
+      <summary>目标信号参数</summary>
       <div class="st-advanced-body">
     <label class="st-select">
       <span>发射声源级</span>
@@ -282,29 +282,7 @@
         </label>
       </div>
     </details>
-
-    <label class="st-switch">
-      <input v-model="state.showReceiver" type="checkbox" @change="onShowReceiverChange" />
-      <span class="st-track"><i></i></span>
-      <span class="st-label">测量航迹设置</span>
-    </label>
-    <p v-if="state.showReceiver" class="st-track-help">
-      在地形上连续点击可布设多个测量点；再次关闭开关结束。
-    </p>
-
-    <label
-      class="st-switch"
-      :title="state.receiverEditMode ? '已打开：可拖动测量点或修改其参数' : '打开后可拖动测量点、调整测量深度与经纬度'"
-    >
-      <input v-model="state.receiverEditMode" type="checkbox" @change="onReceiverEditChange" />
-      <span class="st-track"><i></i></span>
-      <span class="st-label">测量编辑</span>
-    </label>
-    <p v-if="state.receiverEditMode" class="st-track-help">
-      在地形上拖动测量点调整位置，单击测量点可修改测量深度、经度和纬度。
-    </p>
-
-    <label class="st-switch">
+  <label class="st-switch">
       <input
         v-model="state.selectTrackPoints"
         type="checkbox"
@@ -318,11 +296,11 @@
       航迹从 AIS 当前位置出发，按原航向和原航速前进，最大航程 1 海里。
     </p>
     <p v-else-if="state.selectTrackPoints" class="st-track-help">
-      在地形区域单击添加发射航迹点，右键撤销最后一点，双击完成当前航线。完成后可点“添加航线”继续设置下一条；单个点表示固定发射位置。
+      <!-- 在地形区域单击添加发射航迹点，右键撤销最后一点，双击完成当前航线。完成后可点“添加航线”继续设置下一条；单个点表示固定发射位置。 -->
     </p>
-    <p v-if="!selectedVessel" class="st-track-help">
+    <!-- <p v-if="!selectedVessel" class="st-track-help">
       打开“航线编辑”后可编辑已完成航线：在地形上拖动航迹点调整位置，单击航迹点打开“调整参数”，右键单击航迹点删除；展开航线可“编辑航线”继续加点。关闭后已完成航线只读。
-    </p>
+    </p> -->
     <button v-if="!selectedVessel" type="button" class="st-add-route" @click="addRoute">＋ 添加航线</button>
 
     <label
@@ -334,6 +312,144 @@
       <span class="st-track"><i></i></span>
       <span class="st-label">航线编辑</span>
     </label>
+        <div v-if="!selectedVessel && trackRoutes.length" class="st-track-list" aria-label="发射航线列表">
+      <header class="st-track-list-head">
+        <span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18 9 8l6 7 4-10M5 18h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          发射航线
+        </span>
+        <b>{{ trackRoutes.length }} 条</b>
+      </header>
+      <ul class="st-route-list">
+        <li
+          v-for="(route, routeIndex) in trackRoutes"
+          :key="route.id"
+          :class="{ active: route.id === trackPointState.activeRouteId }"
+        >
+          <button type="button" class="st-route-head" @click="toggleRoute(route.id)">
+            <span class="st-route-name">
+              <i class="st-route-chevron" :class="{ open: expandedRouteId === route.id }" aria-hidden="true">▸</i>
+              航线 {{ routeIndex + 1 }}
+            </span>
+            <span class="st-route-meta">{{ route.points.length }} 点 · {{ route.finished ? '已完成' : '录入中' }}</span>
+          </button>
+          <div v-if="expandedRouteId === route.id" class="st-route-detail">
+            <label class="st-route-time">
+              <span>发射时间</span>
+              <input
+                type="text"
+                inputmode="numeric"
+                placeholder="YYYY-MM-DD HH:mm:ss"
+                title="可手动输入，如 2026-01-02 03:04:05"
+                :value="formatDisplayTime(route.transmitTime)"
+                @change="onRouteTransmitTime(route, $event)"
+              />
+            </label>
+            <ol>
+              <li
+                v-for="(point, pointIndex) in route.points"
+                :key="pointIndex"
+                class="st-route-point"
+                :class="{ selected: isRoutePointSelected(route.id, pointIndex) }"
+                role="button"
+                tabindex="0"
+                :aria-pressed="isRoutePointSelected(route.id, pointIndex)"
+                title="单击选中该航迹点，打开“调整参数”"
+                @click="selectRoutePoint(route.id, pointIndex)"
+                @keydown.enter.prevent="selectRoutePoint(route.id, pointIndex)"
+                @keydown.space.prevent="selectRoutePoint(route.id, pointIndex)"
+              >
+                <span class="st-point-index">{{ String(pointIndex + 1).padStart(2, '0') }}</span>
+                <span class="st-point-coordinate"><small>经度</small><b>{{ formatCoordinate(point.lon) }}°</b></span>
+                <span class="st-point-coordinate"><small>纬度</small><b>{{ formatCoordinate(point.lat) }}°</b></span>
+                <span class="st-point-coordinate"><small>航速</small><b>{{ formatSpeed(route.params[pointIndex]?.speedKn) }}</b></span>
+              </li>
+            </ol>
+            <p class="st-route-tip">单击航迹点可选中它，并在地形上打开“调整参数”。</p>
+            <button
+              v-if="route.finished"
+              type="button"
+              class="st-route-edit"
+              :disabled="!state.routeEditMode"
+              :title="state.routeEditMode ? '' : '请先打开“航线编辑”'"
+              @click="editRoute(route.id)"
+            >编辑航线（继续加点）</button>
+            <button
+              type="button"
+              class="st-route-remove"
+              :disabled="!state.routeEditMode"
+              :title="state.routeEditMode ? '' : '请先打开“航线编辑”'"
+              @click="removeRoute(route.id)"
+            >删除该航线</button>
+          </div>
+        </li>
+      </ul>
+    </div>
+
+    <button
+      v-if="state.selectTrackPoints && trackPointState.points.length >= 1"
+      type="button"
+      class="st-finish-track"
+      @click="finishTrackSelection"
+    >✓ 完成航线（{{ trackPointState.points.length }} 点）</button>
+
+    <p v-if="session.state !== 'idle'" class="st-session-status" :class="session.state">
+      <span>{{ session.error || session.message }}</span><b v-if="session.state === 'running' || session.state === 'finalizing'">{{ session.percent }}%</b>
+    </p>
+    <label class="st-switch">
+      <input v-model="state.showReceiver" type="checkbox" @change="onShowReceiverChange" />
+      <span class="st-track"><i></i></span>
+      <span class="st-label">测量航迹放置</span>
+    </label>
+    <p v-if="state.showReceiver" class="st-track-help">
+      <!-- 在地形上连续点击可布设多个测量点；再次关闭开关结束。 -->
+    </p>
+
+    <label
+      class="st-switch"
+      :title="state.receiverEditMode ? '已打开：可拖动测量点或修改其参数' : '打开后可拖动测量点、调整测量深度与经纬度'"
+    >
+      <input v-model="state.receiverEditMode" type="checkbox" @change="onReceiverEditChange" />
+      <span class="st-track"><i></i></span>
+      <span class="st-label">测量编辑</span>
+    </label>
+    <p v-if="state.receiverEditMode" class="st-track-help">
+      <!-- 在地形上拖动测量点调整位置，单击测量点可修改测量深度、经度和纬度。 -->
+    </p>
+
+    <div v-if="measurementPoints.length" class="st-measure-list" aria-label="测量航迹列表">
+      <header class="st-track-list-head">
+        <span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
+          测量航迹
+        </span>
+        <b>{{ measurementPoints.length }} 个</b>
+      </header>
+      <table>
+        <thead>
+          <tr><th>编号</th><th>经度</th><th>纬度</th><th>深度</th></tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="(point, index) in measurementPoints"
+            :key="point.id"
+            :class="{ active: point.id === activeMeasurementId }"
+          >
+            <td><i class="st-measure-index"></i>测量 {{ index + 1 }}</td>
+            <td>{{ formatCoordinate(point.lon) }}°</td>
+            <td>{{ formatCoordinate(point.lat) }}°</td>
+            <td>{{ Number(point.depthM).toFixed(1) }} m</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+  
+
+
+    <!-- <p v-else-if="state.selectTrackPoints" class="st-track-help">
+      在地形区域单击添加发射航迹点，右键撤销最后一点，双击完成当前航线。完成后可点“添加航线”继续设置下一条；单个点表示固定发射位置。
+    </p> -->
 
     <p class="st-section-title">显示</p>
 
@@ -411,77 +527,7 @@
       </span>
     </label>
 
-    <div v-if="!selectedVessel && trackRoutes.length" class="st-track-list" aria-label="发射航线列表">
-      <header class="st-track-list-head">
-        <span>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18 9 8l6 7 4-10M5 18h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
-          发射航线
-        </span>
-        <b>{{ trackRoutes.length }} 条</b>
-      </header>
-      <ul class="st-route-list">
-        <li
-          v-for="(route, routeIndex) in trackRoutes"
-          :key="route.id"
-          :class="{ active: route.id === trackPointState.activeRouteId }"
-        >
-          <button type="button" class="st-route-head" @click="toggleRoute(route.id)">
-            <span class="st-route-name">
-              <i class="st-route-chevron" :class="{ open: expandedRouteId === route.id }" aria-hidden="true">▸</i>
-              航线 {{ routeIndex + 1 }}
-            </span>
-            <span class="st-route-meta">{{ route.points.length }} 点 · {{ route.finished ? '已完成' : '录入中' }}</span>
-          </button>
-          <div v-if="expandedRouteId === route.id" class="st-route-detail">
-            <label class="st-route-time">
-              <span>发射时间</span>
-              <input
-                type="text"
-                inputmode="numeric"
-                placeholder="YYYY-MM-DD HH:mm:ss"
-                title="可手动输入，如 2026-01-02 03:04:05"
-                :value="formatDisplayTime(route.transmitTime)"
-                @change="onRouteTransmitTime(route, $event)"
-              />
-            </label>
-            <ol>
-              <li v-for="(point, pointIndex) in route.points" :key="pointIndex">
-                <span class="st-point-index">{{ String(pointIndex + 1).padStart(2, '0') }}</span>
-                <span class="st-point-coordinate"><small>经度</small><b>{{ formatCoordinate(point.lon) }}°</b></span>
-                <span class="st-point-coordinate"><small>纬度</small><b>{{ formatCoordinate(point.lat) }}°</b></span>
-                <span class="st-point-coordinate"><small>航速</small><b>{{ formatSpeed(route.params[pointIndex]?.speedKn) }}</b></span>
-              </li>
-            </ol>
-            <button
-              v-if="route.finished"
-              type="button"
-              class="st-route-edit"
-              :disabled="!state.routeEditMode"
-              :title="state.routeEditMode ? '' : '请先打开“航线编辑”'"
-              @click="editRoute(route.id)"
-            >编辑航线（继续加点）</button>
-            <button
-              type="button"
-              class="st-route-remove"
-              :disabled="!state.routeEditMode"
-              :title="state.routeEditMode ? '' : '请先打开“航线编辑”'"
-              @click="removeRoute(route.id)"
-            >删除该航线</button>
-          </div>
-        </li>
-      </ul>
-    </div>
 
-    <button
-      v-if="state.selectTrackPoints && trackPointState.points.length >= 1"
-      type="button"
-      class="st-finish-track"
-      @click="finishTrackSelection"
-    >✓ 完成航线（{{ trackPointState.points.length }} 点）</button>
-
-    <p v-if="session.state !== 'idle'" class="st-session-status" :class="session.state">
-      <span>{{ session.error || session.message }}</span><b v-if="session.state === 'running' || session.state === 'finalizing'">{{ session.percent }}%</b>
-    </p>
 
     <button
       type="button"
@@ -526,10 +572,12 @@ import {
   normalizeTransmitTimeInput,
   removeTrackRoute,
   reopenTrackRoute,
+  selectTrackPoint,
   selectTrackRoute,
   trackPointState,
   updateRouteTransmitTime,
 } from '@/modules/acoustic/trackPointState.js'
+import { measurementPointState } from '@/modules/acoustic/measurementPointStore.js'
 import { estimateJomopansEchoSpectrum } from '@/utils/jomopansEcho.js'
 import {
   PULSE_ENVELOPE_LABELS,
@@ -564,6 +612,8 @@ const vessels = computed(() => {
   if (selected && !items.some(item => item.mmsi === selected.mmsi)) items.unshift(selected)
   return items
 })
+const measurementPoints = computed(() => measurementPointState.points)
+const activeMeasurementId = computed(() => measurementPointState.activeId)
 const trackRoutes = computed(() => trackPointState.routes)
 const finishedRoutes = computed(() => trackPointState.routes.filter(
   route => route.points.length > 0 && route.finished,
@@ -841,6 +891,25 @@ function toggleRoute(routeId) {
   selectTrackRoute(routeId)
 }
 
+/**
+ * 展开航线后单击其中的航迹点：切换当前航线并选中该点，让地形上的
+ * “调整参数”卡片定位到它。已完成航线默认只读，这里顺带打开“航线编辑”，
+ * 否则卡片虽会出现，输入却仍然改不了，看起来就是“航迹参数调不了”。
+ */
+function selectRoutePoint(routeId, index) {
+  if (!selectTrackRoute(routeId)) return
+  const route = activeTrackRoute()
+  if (route?.finished && !state.routeEditMode) {
+    state.routeEditMode = true
+    state.selectTrackPoints = false
+  }
+  selectTrackPoint(index)
+}
+
+function isRoutePointSelected(routeId, index) {
+  return routeId === trackPointState.activeRouteId && trackPointState.selectedIndex === index
+}
+
 function formatDisplayTime(value) {
   return formatTransmitTimeForDisplay(value)
 }
@@ -930,7 +999,7 @@ function removeRoute(routeId) {
   outline: none;
   background: rgba(24, 58, 79, 0.92);
   font: inherit;
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
 }
 
 .st-select select:focus {
@@ -1000,6 +1069,22 @@ function removeRoute(routeId) {
   font-style: normal;
   font-size: 9px;
 }
+
+.st-measure-list {
+  overflow: hidden;
+  margin: 4px 0 8px;
+  border: 1px solid rgba(95, 158, 184, 0.32);
+  border-radius: 7px;
+  background: linear-gradient(180deg, rgba(15, 42, 61, 0.9), rgba(9, 29, 45, 0.84));
+}
+.st-measure-list table { width: 100%; border-collapse: collapse; }
+.st-measure-list th,
+.st-measure-list td { padding: 5px 6px; text-align: left; white-space: nowrap; }
+.st-measure-list th { color: #6f9fb4; font-size: 8px; font-weight: 500; border-bottom: 1px solid rgba(95, 158, 184, 0.2); }
+.st-measure-list td { color: #a9d3e2; font: 9px ui-monospace, monospace; border-bottom: 1px solid rgba(95, 158, 184, 0.1); }
+.st-measure-list tbody tr:last-child td { border-bottom: 0; }
+.st-measure-list tbody tr.active { background: rgba(30, 82, 104, 0.42); }
+.st-measure-index { display: inline-block; width: 5px; height: 5px; margin-right: 4px; border-radius: 50%; background: #41e6c0; vertical-align: middle; }
 
 .st-track-list {
   overflow: hidden;
@@ -1075,7 +1160,7 @@ function removeRoute(routeId) {
   padding: 7px 8px;
   color: #79b8cc;
   background: rgba(18, 57, 77, 0.55);
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
   user-select: none;
 }
 
@@ -1221,7 +1306,7 @@ function removeRoute(routeId) {
   justify-content: space-between;
   gap: 12px;
   color: #a9c1cf;
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
 }
 
 .st-switch input {
@@ -1231,8 +1316,8 @@ function removeRoute(routeId) {
   width: 100%;
   height: 100%;
   margin: 0;
-  opacity: 0;
-  cursor: pointer;
+  opacity: 0;/* 透明度0，完全看不见*/
+  cursor: pointer;/* 鼠标移上去变小手*/
 }
 
 .st-switch:has(input:disabled) {
@@ -1284,19 +1369,20 @@ function removeRoute(routeId) {
   transition: transform 0.18s ease, background 0.18s ease;
 }
 
-.st-switch input:focus-visible + .st-track {
+.st-switch input:focus-visible + .st-track { /* :focus-visible读作 当它通过键盘（而不是鼠标）获得焦点时 */
   outline: 2px solid rgba(83, 207, 242, 0.72);
   outline-offset: 2px;
 }
 
-.st-switch input:checked + .st-track {
-  border-color: #3f9fe2;
-  background: #12649a;
-  box-shadow: inset 0 0 8px rgba(59, 174, 255, 0.2);
+/* input:checked 读作"处于勾选状态的 input"*/
+.st-switch input:checked + .st-track {     
+  border-color: #3f9fe2;/* 边框变亮蓝 */
+  background: #12649a;/* 背景变深蓝 */
+  box-shadow: inset 0 0 8px rgba(59, 174, 255, 0.2);/* 内发光 */
 }
 
 .st-switch input:checked + .st-track i {
-  transform: translateX(18px);
+  transform: translateX(18px);/* ★ i往右平移 18 像素  i 是滑槽内的小圆点*/
   background: #55b5ff;
 }
 
@@ -1312,7 +1398,7 @@ function removeRoute(routeId) {
   border: 1px solid #00a987;
   border-radius: 5px;
   background: #10433d;
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
   font: inherit;
   font-size: 11px;
 }
@@ -1324,7 +1410,7 @@ function removeRoute(routeId) {
   border: 1px solid rgba(63, 174, 211, 0.62);
   border-radius: 5px;
   background: rgba(11, 64, 83, 0.74);
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
   font: inherit;
 }
 
@@ -1389,7 +1475,7 @@ function removeRoute(routeId) {
   border: 1px dashed rgba(74, 190, 220, 0.6);
   border-radius: 5px;
   background: rgba(11, 64, 83, 0.4);
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
   font: inherit;
 }
 
@@ -1433,7 +1519,7 @@ function removeRoute(routeId) {
   color: #cfeef6;
   border: 0;
   background: transparent;
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
   font: inherit;
   text-align: left;
 }
@@ -1518,6 +1604,27 @@ function removeRoute(routeId) {
   background: rgba(30, 82, 104, 0.38);
 }
 
+.st-route-detail ol > li.st-route-point {
+  cursor: pointer;
+}
+
+.st-route-detail ol > li.st-route-point:focus-visible {
+  outline: 1px solid #5ed8f4;
+  outline-offset: 1px;
+}
+
+.st-route-detail ol > li.st-route-point.selected {
+  border-color: rgba(94, 216, 244, 0.6);
+  background: rgba(23, 81, 104, 0.62);
+}
+
+.st-route-tip {
+  margin: 5px 0 0;
+  color: #6f95a8;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
 .st-route-edit {
   width: 100%;
   height: 24px;
@@ -1526,7 +1633,7 @@ function removeRoute(routeId) {
   border: 1px solid rgba(63, 174, 211, 0.5);
   border-radius: 5px;
   background: rgba(11, 64, 83, 0.45);
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
   font: inherit;
 }
 
@@ -1548,7 +1655,7 @@ function removeRoute(routeId) {
   border: 1px solid rgba(174, 69, 87, 0.5);
   border-radius: 5px;
   background: rgba(67, 24, 34, 0.4);
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
   font: inherit;
 }
 

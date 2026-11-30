@@ -237,6 +237,8 @@
       window-role="source"
       :audio-url="signalSourceAudioUrl"
       :backend-clip-path="signalTransmissionSession.result?.files?.source_monitor_wav || ''"
+      :targets="signalTargetOptions"
+      :active-target-id="activeSignalTargetId"
       :waveform="sourceWaveformProp"
       :show-waveform="signalTransmissionControls.showSourceWaveform"
       :waveform-minimized="sourceWaveformMinimized"
@@ -262,6 +264,7 @@
       @update:time="setVesselPlaybackTime"
       @update:playing="setVesselPlaybackPlaying"
       @update:rate="vesselPlaybackRate = $event"
+      @select-target="selectSignalTarget"
       @minimize-waveform="minimizeTerrainWindow('source-waveform')"
       @close-waveform="closeTerrainWindow('source-waveform')"
       @minimize-spectrogram="minimizeTerrainWindow('source-spectrogram')"
@@ -1402,6 +1405,7 @@ import {
   trackPointDrawing,
   trackPointState,
 } from '@/modules/acoustic/trackPointState.js'
+import { measurementPointState } from '@/modules/acoustic/measurementPointStore.js'
 import {
   closeNoiseProbe,
   currentWeatherNoiseCurves,
@@ -1414,6 +1418,7 @@ import {
 } from '@/modules/weather/weatherNoiseStore.js'
 import { aisMonitorState, selectedAisVessel } from '@/modules/ais/aisMonitorStore.js'
 import { estimateJomopansEchoSpectrum } from '@/utils/jomopansEcho.js'
+import { buildTransmitPreview } from '@/utils/transmitSignalPreview.js'
 import {
   buildVesselReceiveSpectrogram,
   buildSelectedVesselRoute,
@@ -2051,8 +2056,14 @@ watch(() => jobWorkspace.closeRequestToken, () => {
     else markJobClosed(jobId)
   }
 })
+/** 当前现场实际包含的三维声场任务，保存工作区时一并归档到 job_ids。 */
+function currentWorkspaceJobIds() {
+  const ids = runHistoryLayers.value.map(layer => String(layer.jobId || '')).filter(Boolean)
+  if (currentJobId.value) ids.push(String(currentJobId.value))
+  return [...new Set(ids)]
+}
 watch(() => jobWorkspace.saveRequestToken, () => {
-  void saveWorkspaceDraft(captureWorkspaceSnapshot())
+  void saveWorkspaceDraft(captureWorkspaceSnapshot(), currentWorkspaceJobIds())
 })
 // 信号链在 WebSocket 结束后登记进工作区；恢复重放不重复登记。
 watch(() => signalTransmissionSession.state, (state) => {
@@ -2711,7 +2722,13 @@ async function requestTrackPointField(params, index) {
     params.model,
     params.regionType === 'ice',
   )
-  return { index, params, response }
+  const jobId = String(
+    response?.Data?.TaskId
+    || response?.Data?.Units?.[0]?.Response?.TaskId
+    || response?.Data?.Units?.[0]?.TaskId
+    || '',
+  ).trim()
+  return { index, params, response, jobId }
 }
 
 async function runTrackPointFields() {
@@ -2787,6 +2804,9 @@ async function runTrackPointFields() {
           terrainRadiusKm.value = Math.max(0.1, Number(record.params.range) * 1.852)
           errorText.value = ''
           trackFieldRunState.message = `装载 ${label} 声场…`
+          // 航迹点声场也是工作区的一部分，归档时需要带上真实 jobId，
+          // 否则后端任务会以“独立 Bellhop 声场”再出现一张卡片。
+          currentJobId.value = record.jobId || ''
           await loadData({ response: record.response, regionType: record.params.regionType })
           if (errorText.value || !soundField?.loaded || !raySourceData.value) {
             throw new Error(errorText.value || `${label} 声场装载失败`)
@@ -2803,6 +2823,15 @@ async function runTrackPointFields() {
             archivedLayer.routeId = job.routeId
             archivedLayer.routeIndex = job.routeIndex
             archivedLayer.centerFrequencyHz = job.centerFrequencyHz
+          }
+          // 已保存工作区时，把每个航迹点声场任务挂到该工作区，避免它
+          // 再以独立“Bellhop 三维声场”记录出现在工作列表中。
+          if (record.jobId && workspaceRecordById(jobWorkspace.activeWorkspaceId)) {
+            await attachJobToActiveWorkspace(
+              record.jobId,
+              captureWorkspaceSnapshot(),
+              `${label} 声场工作区`,
+            )
           }
           completedCount += 1
           trackFieldRunState.completedCount = completedCount
@@ -2873,8 +2902,14 @@ const hydrophoneReceiverReady = computed(() => {
 })
 
 /** 多个测量点（测量航迹）；receiverArrayMarker 始终镜像当前选中的测量点。 */
-const measurementPoints = ref([])
-const activeMeasurementId = ref('')
+const measurementPoints = computed({
+  get: () => measurementPointState.points,
+  set: value => { measurementPointState.points = Array.isArray(value) ? value : [] },
+})
+const activeMeasurementId = computed({
+  get: () => measurementPointState.activeId,
+  set: value => { measurementPointState.activeId = String(value || '') },
+})
 let measurementPointSeq = 0
 function newMeasurementPointId() {
   measurementPointSeq += 1
@@ -2988,28 +3023,23 @@ const signalPlaybackPrimaryHeadingDeg = ref(0)
 const signalAuvMarkers = computed(() => {
   if (!signalPlaybackMode.value || !signalPlaybackRoutes.value.length) return []
   const markers = []
-  const primary = terrainTextureSource.value
-  const primaryLon = Number(primary?.lon)
-  const primaryLat = Number(primary?.lat)
-  if (Number.isFinite(primaryLon) && Number.isFinite(primaryLat)) {
-    markers.push({
-      id: 'auv-current',
-      lon: primaryLon,
-      lat: primaryLat,
-      depth: Math.max(0, Number(primary?.depth) || 0),
-      headingDeg: signalPlaybackPrimaryHeadingDeg.value,
-    })
-  }
-  for (const field of signalPlaybackActiveFields.value) {
-    const lon = Number(field?.source?.lon)
-    const lat = Number(field?.source?.lat)
+  // 每条发射航线在各自当前时刻都应有一个 AUV；不能只画主航线或等待
+  // 声场纹理 applied 后再画，否则第二条航线会长时间看不到模型。
+  const globalTime = Math.max(0, Number(vesselPlaybackTimeS.value) || 0)
+  for (const state of signalPlaybackRoutes.value) {
+    const localTime = Math.max(0, globalTime - Number(state.offsetS || 0))
+    const position = signalRoutePositionAtTime(state, localTime)
+    if (!position) continue
+    const source = position.source
+    const lon = Number(source?.lon)
+    const lat = Number(source?.lat)
     if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue
     markers.push({
-      id: `auv-${field.id}`,
+      id: `auv-${state.id}`,
       lon,
       lat,
-      depth: Math.max(0, Number(field.source.depth) || 0),
-      headingDeg: Number(field.headingDeg) || 0,
+      depth: Math.max(0, Number(source?.depth) || 0),
+      headingDeg: signalRouteHeadingDeg(state, position.index),
     })
   }
   return markers
@@ -3080,6 +3110,33 @@ const transmissionRouteReady = computed(() => Boolean(
     ? selectedVesselRoute.value.length >= 2
     : readyTransmissionRoutes.value.length > 0
 ))
+/** 多条发射航线 = 多个目标；声源时频图按目标切换。 */
+const activeSignalTargetId = ref('')
+const signalTargetOptions = computed(() => (
+  selectedAisVessel.value
+    ? []
+    : readyTransmissionRoutes.value.map((route, index) => ({
+        id: route.id,
+        label: `目标 ${index + 1} · ${Math.round(Number(route.signal?.centerFrequencyHz) || 0)} Hz · ${String(route.signal?.signalType || 'cw').toUpperCase()} · BW ${Math.round(Number(route.signal?.bandwidthHz) || 0)} · PW ${Math.round(Number(route.signal?.pulseWidthMs) || 0)} ms`,
+        route,
+      }))
+))
+watch(signalTargetOptions, options => {
+  if (!options.length) {
+    activeSignalTargetId.value = ''
+    return
+  }
+  if (!options.some(item => item.id === activeSignalTargetId.value)) {
+    activeSignalTargetId.value = options[0].id
+  }
+}, { immediate: true })
+function selectSignalTarget(id) {
+  activeSignalTargetId.value = String(id || '')
+  // 让侧栏“信号类型/带宽/脉宽”作用于当前查看的目标航线。
+  if (readyTransmissionRoutes.value.some(route => route.id === activeSignalTargetId.value)) {
+    selectTrackRoute(activeSignalTargetId.value)
+  }
+}
 const staticSignalChannelReady = computed(() => Boolean(
   !selectedAisVessel.value && trackPointState.finished && trackPointState.points.length === 1,
 ))
@@ -3145,10 +3202,122 @@ const activeReceiverResult = computed(() => {
 })
 const sourceBackendMatrix = computed(() => backendSpectrogramMatrix(signalTransmissionSession.result?.spectrograms?.source_pressure))
 const receiverBackendMatrix = computed(() => backendSpectrogramMatrix(activeReceiverResult.value?.spectrograms?.adc_calibrated_pressure))
-const signalSourceSpectrogramData = computed(() => rollingBackendSpectrogramMatrix(
-  sourceBackendMatrix.value,
-  vesselPlaybackTimeS.value,
-  vesselTimeFrequencyWindowS.value,
+
+/**
+ * 多个目标时，声源时频图使用该航线自己的发射参数生成目标专属矩阵。
+ * 后端 receiver 结果仍是多目标叠加，但声源显示可以先按目标切换。
+ */
+const targetSourcePreviewCache = new Map()
+function targetSourcePreview(route) {
+  const signal = route?.signal || {}
+  const key = [
+    signal.signalType, signal.centerFrequencyHz, signal.bandwidthHz,
+    signal.pulseWidthMs, signal.pulseRepetitionMs, signal.chirpDirection,
+    signal.transmitMode,
+  ].join('|')
+  const cached = targetSourcePreviewCache.get(key)
+  if (cached) return cached
+  const preview = buildTransmitPreview({
+    ...signal,
+    pulseEnvelope: signal.pulseEnvelope || 'tukey',
+    transmitMode: 'periodic',
+  })
+  // 只缓存谱矩阵，丢弃时域样本，避免每条航线常驻数 MB 采样。
+  const spec = preview.spectrogram
+  if (spec) {
+    targetSourcePreviewCache.set(key, spec)
+    if (targetSourcePreviewCache.size > 8) {
+      targetSourcePreviewCache.delete(targetSourcePreviewCache.keys().next().value)
+    }
+  }
+  return spec
+}
+
+function buildTargetSourceSpectrogram(route) {
+  if (!route) return null
+  const spec = targetSourcePreview(route)
+  if (!spec || !spec.timeBins || !spec.frequencyBins) return null
+  // 30 s 窗口下 100 ms 的 LFM 脉冲只有约 1–2 个像素宽；提高时间列数，
+  // 至少让短脉冲内的扫频斜率可见，而不是看起来像一条水平虚线。
+  const timeBins = Math.max(600, spec.timeBins * 8)
+  const previewDurationS = Math.max(0.001, Number(spec.durationMs) / 1000)
+  // 与接收时频图使用同一个滚动窗口：窗口起点跟当前播放时刻走，
+  // 而不是固定从 0 s 开始，否则声源/接收两张图的时间轴不同步。
+  const windowDurationS = Math.max(1, Number(vesselTimeFrequencyWindowS.value) || 30)
+  // 复用接收时频图已经按 0.5 s 更新的窗口起点，避免播放时每 0.1 s 重建
+  // 整张 600×160 声源矩阵造成卡顿。
+  const windowStartS = Math.max(0, Number(vesselSpectrogramWindowStartS.value) || 0)
+  const times = new Float32Array(timeBins)
+  // 使用与接收时频图一致的绝对频率轴；否则每个目标都把自己的中心频率
+  // 映射到坐标轴中央，看起来永远是同一条中心线。
+  const axisMinHz = 20
+  const axisMaxHz = Math.max(2000, Number(signalTransmissionControls.sampleRate) / 2 || 24000)
+  const frequencyBins = 160
+  const frequencies = Array.from({ length: frequencyBins }, (_, index) => (
+    axisMinHz + (axisMaxHz - axisMinHz) * (index + 0.5) / frequencyBins
+  ))
+  const levels = new Float32Array(timeBins * frequencyBins)
+  const noiseFrequency = weatherNoiseState.result?.frequency_hz || []
+  const noiseLevels = currentWeatherNoiseCurves.value.total || []
+  const ambientNoiseAt = (frequency) => {
+    if (noiseFrequency.length < 2 || noiseLevels.length !== noiseFrequency.length) return null
+    if (frequency < noiseFrequency[0] || frequency > noiseFrequency[noiseFrequency.length - 1]) return null
+    for (let index = 1; index < noiseFrequency.length; index += 1) {
+      if (frequency > noiseFrequency[index]) continue
+      const low = Number(noiseFrequency[index - 1])
+      const high = Number(noiseFrequency[index])
+      const ratio = high > low ? (frequency - low) / (high - low) : 0
+      const first = Number(noiseLevels[index - 1])
+      const second = Number(noiseLevels[index])
+      return Number.isFinite(first) && Number.isFinite(second)
+        ? first + (second - first) * ratio
+        : null
+    }
+    return null
+  }
+  // 环境噪声只与频率有关，先算 160 个频点，避免 600×160 个单元重复查表。
+  const ambientLevels = frequencies.map(ambientNoiseAt)
+  for (let timeIndex = 0; timeIndex < timeBins; timeIndex += 1) {
+    const time = windowStartS + timeIndex / Math.max(1, timeBins - 1) * windowDurationS
+    times[timeIndex] = time
+    const sourceTime = Math.min(
+      spec.timeBins - 1,
+      Math.floor((time % previewDurationS) / previewDurationS * spec.timeBins),
+    )
+    for (let frequencyIndex = 0; frequencyIndex < frequencyBins; frequencyIndex += 1) {
+      const frequency = frequencies[frequencyIndex]
+      let level = 50
+      if (frequency >= spec.minHz && frequency <= spec.maxHz) {
+        const sourceFrequency = Math.min(
+          spec.frequencyBins - 1,
+          Math.max(0, Math.floor((frequency - spec.minHz) / (spec.maxHz - spec.minHz) * spec.frequencyBins)),
+        )
+        level += (Number(spec.values[sourceTime * spec.frequencyBins + sourceFrequency]) || 0) * 60
+      }
+      const ambientDb = ambientLevels[frequencyIndex]
+      if (Number.isFinite(ambientDb)) level = Math.max(level, ambientDb)
+      levels[frequencyIndex * timeBins + timeIndex] = level
+    }
+  }
+  return { times, frequencies, levels, minDb: 50, maxDb: 110, target: true }
+}
+
+const activeSignalTargetRoute = computed(() => (
+  signalTargetOptions.value.find(item => item.id === activeSignalTargetId.value)?.route || null
+))
+const targetSourceMatrix = computed(() => (
+  // 单条手动航线也要用目标自己的 LFM/CW 预览，不能回退到后端统一的
+  // CW source；否则 LFM 会被显示成 CW。
+  signalTargetOptions.value.length > 0
+    ? buildTargetSourceSpectrogram(activeSignalTargetRoute.value)
+    : null
+))
+const signalSourceSpectrogramData = computed(() => (
+  targetSourceMatrix.value || rollingBackendSpectrogramMatrix(
+    sourceBackendMatrix.value,
+    vesselPlaybackTimeS.value,
+    vesselTimeFrequencyWindowS.value,
+  )
 ))
 const adcCalibratedReceiverSpectrogramData = computed(() => rollingBackendSpectrogramMatrix(
   receiverBackendMatrix.value,
@@ -5448,13 +5617,9 @@ function routeSignalFields(signal) {
   }
 }
 
-/**
- * 连续链路后端目前只支持 CW。LFM 先按中心频率的 CW 等效声源参与到达结构
- * 计算，前端仍保留 LFM 的波形/时频显示；后续后端支持 LFM 后只需移除这里的映射。
- */
+/** 连续链路现在直接使用各航线自己的 CW/LFM 参数。 */
 function continuousSignalFields(signal) {
-  const fields = routeSignalFields(signal)
-  return { ...fields, signal_type: 'cw', bandwidth_hz: 0 }
+  return routeSignalFields(signal)
 }
 
 async function runSignalTransmission() {
@@ -5508,8 +5673,45 @@ async function runSignalTransmission() {
     return false
   }
   const sourceProfile = liveSignalSourceProfile.value
-  const sourceDepth = Math.max(0.01, Number(sourceProfile.sourceDepthM) || Number(signalTransmissionControls.navigationDepthM) || Number(calcParams.value.srcDepth) || 1)
+  const fallbackSourceDepth = Math.max(
+    0.01,
+    Number(sourceProfile.sourceDepthM)
+      || Number(signalTransmissionControls.navigationDepthM)
+      || Number(calcParams.value.srcDepth)
+      || 1,
+  )
+  // 每条航线、每个航迹点都有独立深度；顶层深度只作为主航线/缺省值。
+  const primarySourceDepth = routeSourceDepthM(
+    { params: primaryRoute?.params },
+    0,
+    fallbackSourceDepth,
+  )
+  const sourceDepth = primarySourceDepth
+  const maxSourceDepth = Math.max(
+    sourceDepth,
+    ...transmissionRoutes.flatMap(route => route.points.map((_, index) => (
+      routeSourceDepthM(route, index, fallbackSourceDepth)
+    ))),
+  )
   const receiverDepth = Math.max(0.01, Number(signalTransmissionControls.receiverDepthM) || Number(receiver.depthM) || 30)
+  // 完整链路必须逐航迹点核对实际水深。2000 m 声源如果落在更浅的海底
+  // 以下，后端/地形掩膜会把声场全部裁掉，表现为“没有声场”。
+  try {
+    for (const route of transmissionRoutes) {
+      for (let index = 0; index < route.points.length; index += 1) {
+        const point = route.points[index]
+        await validateSourceDepthAgainstTerrain({
+          ...calcParams.value,
+          coordX: Number(point.lon),
+          coordY: Number(point.lat),
+          srcDepth: routeSourceDepthM(route, index, fallbackSourceDepth),
+        })
+      }
+    }
+  } catch (error) {
+    errorText.value = error?.message || String(error)
+    return false
+  }
   // 多测量点：优先提交全部测量点；没有列表时退回当前单个接收点。
   const receiverList = (measurementPoints.value.length
     ? measurementPoints.value
@@ -5521,20 +5723,26 @@ async function runSignalTransmission() {
       depth_m: Math.max(0.01, Number(point.depthM) || receiverDepth),
     }))
     .filter(point => Number.isFinite(point.lon) && Number.isFinite(point.lat))
-  const waterDepth = Math.max(1000, sourceDepth + 100, receiverDepth + 100)
+  const waterDepth = Math.max(1000, maxSourceDepth + 100, receiverDepth + 100)
   const depression = Math.min(90, Math.abs(Number(calcParams.value.grazingAngleMin) || 45))
   const elevation = Math.min(90, Math.abs(Number(calcParams.value.grazingAngleMax) || 45))
   const requestId = `signal-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
   errorText.value = ''
   parameterPanelOpen.value = false
   receiverArrayMarker.value = { ...receiver, depthM: receiverDepth }
-  const sourceBands = [...sourceProfile.frequenciesHz]
+  // 多条发射航线是多个目标：每个目标可配置不同中心频率。连续链路后端目前
+  // 只接受一组 frequencies_hz，因此这里把所有目标频率合并提交，至少保证
+  // 不同目标的工作频率都进入发射信号，而不是退化成主航线一个频率。
+  const targetFrequencies = selectedAisVessel.value
+    ? [...sourceProfile.frequenciesHz]
+    : transmissionRoutes.map(route => routeSignalFields(route.signal).center_frequency_hz)
+  const sourceBands = [...new Set(targetFrequencies.map(Number))]
+    .filter(frequency => Number.isFinite(frequency) && frequency > 0)
     .map((frequency, index) => ({
-      frequency: Number(frequency),
-      level: Number(sourceProfile.bandLevelsDb?.[index]),
+      frequency,
+      level: Number(sourceProfile.bandLevelsDb?.[index]) || Number(sourceProfile.broadbandSourceLevelDb),
     }))
-    .filter(item => Number.isFinite(item.frequency) && item.frequency > 0
-      && item.frequency < signalTransmissionControls.sampleRate / 2
+    .filter(item => item.frequency < signalTransmissionControls.sampleRate / 2
       && Number.isFinite(item.level))
   // 每条航线：起始发射时间 + 航迹点（每个点携带其之后航段的航速）。
   const sourceRoutes = transmissionRoutes.map(route => ({
@@ -5544,7 +5752,7 @@ async function runSignalTransmission() {
     points: route.points.map((point, index) => ({
       lon: Number(point.lon),
       lat: Number(point.lat),
-      depth_m: sourceDepth,
+      depth_m: routeSourceDepthM(route, index, fallbackSourceDepth),
       speed_kn: trackPointSpeedKn(route.params[index], fallbackSpeedKn),
     })),
   }))
@@ -5577,7 +5785,11 @@ async function runSignalTransmission() {
     source_lat: sourceLat,
     source_depth_m: sourceDepth,
     // 兼容旧后端的单航线字段；多航线统一走 source_routes。
-    source_route: routePoints.map(point => ({ lon: Number(point.lon), lat: Number(point.lat), depth_m: sourceDepth })),
+    source_route: routePoints.map((point, index) => ({
+      lon: Number(point.lon),
+      lat: Number(point.lat),
+      depth_m: routeSourceDepthM(primaryRoute, index, fallbackSourceDepth),
+    })),
     // 多航线结构：[{ transmit_time, points:[{ lon, lat, depth_m, speed_kn }] }]。
     source_routes: sourceRoutes,
     receiver_lon: receiverLon,
@@ -5837,6 +6049,14 @@ async function calculateVesselFieldSample(index, generation = vesselPlaybackGene
   const sample = vesselRouteSamples.value[index]
   const receiver = receiverArrayMarker.value
   if (!sample || !receiver) throw new Error('航迹站位或接收位置不可用。')
+  const primaryState = signalPlaybackRoutes.value.find(
+    state => state.id === signalPlaybackPrimaryRouteId.value,
+  ) || signalPlaybackRoutes.value[0]
+  const sourceDepthM = routeSourceDepthM(
+    primaryState,
+    index,
+    vesselPlaybackSpectrum.value?.sourceDepthM || 6,
+  )
   const distanceM = greatCircleDistanceM(sample, receiver)
   const bearingDeg = initialBearingDeg(sample, receiver)
   const rangeNm = Math.max(Number(calcParams.value.range) || 1, distanceM / 1852 * 1.08 + 0.1)
@@ -5849,7 +6069,7 @@ async function calculateVesselFieldSample(index, generation = vesselPlaybackGene
     ...calcParams.value,
     coordX: sample.lon,
     coordY: sample.lat,
-    srcDepth: vesselPlaybackSpectrum.value?.sourceDepthM || 6,
+    srcDepth: sourceDepthM,
     minFreq: frequencyHz,
     maxFreq: frequencyHz,
   }
@@ -5890,6 +6110,7 @@ async function calculateVesselFieldSample(index, generation = vesselPlaybackGene
     rangeNm,
     frequencyHz,
     model,
+    sourceDepthM,
   }
 }
 
@@ -5943,16 +6164,19 @@ function applyVesselFieldRecord(record) {
   )
   const directionAzimuth = compassBearingToInternalAzimuth(record.bearingDeg)
   sliceAzimuthDeg.value = nearestAvailableAzimuth(directionAzimuth)
+  const appliedDepthM = Number(record.sourceDepthM)
+    || Number(vesselPlaybackSpectrum.value?.sourceDepthM)
+    || 6
   sourcePoint.value = {
     lon: record.sample.lon,
     lat: record.sample.lat,
-    depth_m: vesselPlaybackSpectrum.value?.sourceDepthM || 6,
+    depth_m: appliedDepthM,
   }
   sourceRadiusKm.value = record.rangeNm * 1.852
   terrainSource.value = {
     lon: record.sample.lon,
     lat: record.sample.lat,
-    depth: vesselPlaybackSpectrum.value?.sourceDepthM || 6,
+    depth: appliedDepthM,
   }
   // 航段内由 updateSignalPlaybackFields 持续平移该声源位置。
   terrainTextureSource.value = { ...terrainSource.value }
@@ -5965,7 +6189,7 @@ function applyVesselFieldRecord(record) {
   }
   calcParams.value.coordX = Number(record.sample.lon.toFixed(6))
   calcParams.value.coordY = Number(record.sample.lat.toFixed(6))
-  calcParams.value.srcDepth = vesselPlaybackSpectrum.value?.sourceDepthM || 6
+  calcParams.value.srcDepth = appliedDepthM
   calcParams.value.minFreq = record.frequencyHz
   calcParams.value.maxFreq = record.frequencyHz
   calcParams.value.range = record.rangeNm
@@ -6299,6 +6523,11 @@ async function calculateSignalPlaybackField(state, index, generation = vesselPla
   const sample = state.samples[index]
   const receiver = receiverArrayMarker.value
   if (!sample || !receiver) throw new Error('航迹站位或接收位置不可用。')
+  const sourceDepthM = routeSourceDepthM(
+    state,
+    index,
+    vesselPlaybackSpectrum.value?.sourceDepthM || 6,
+  )
   const distanceM = greatCircleDistanceM(sample, receiver)
   const bearingDeg = initialBearingDeg(sample, receiver)
   const rangeNm = Math.max(Number(calcParams.value.range) || 1, distanceM / 1852 * 1.08 + 0.1)
@@ -6309,7 +6538,7 @@ async function calculateSignalPlaybackField(state, index, generation = vesselPla
     ...calcParams.value,
     coordX: sample.lon,
     coordY: sample.lat,
-    srcDepth: vesselPlaybackSpectrum.value?.sourceDepthM || 6,
+    srcDepth: sourceDepthM,
     minFreq: referenceHz,
     maxFreq: referenceHz,
   }
@@ -6341,6 +6570,7 @@ async function calculateSignalPlaybackField(state, index, generation = vesselPla
     rangeNm,
     frequencyHz: referenceHz,
     model,
+    sourceDepthM,
   }
 }
 
@@ -6366,17 +6596,32 @@ function requestSignalPlaybackField(state, index) {
   return request
 }
 
+/** 取某个航迹点的真实声源深度；缺失时才回退到全局声源深度。 */
+function routeSourceDepthM(state, index, fallback = 6) {
+  const value = Number(state?.params?.[index]?.sourceDepthM)
+  return Number.isFinite(value) ? Math.max(0.01, value) : Math.max(0.01, Number(fallback) || 6)
+}
+
 /** 两个航迹点之间按累计时间插值出实际船位；声场使用上一航迹点的纹理。 */
 function signalRoutePositionAtTime(state, localTimeS) {
   const position = routePositionAtTime(state?.samples, localTimeS)
   if (!position) return null
+  // 深度必须取该航迹点自己的 sourceDepthM，并在相邻点之间插值；
+  // 不能统一套用全局 sourceDepthM，否则航迹点设得较深时 AUV 会浮在航线之上。
+  const params = Array.isArray(state?.params) ? state.params : []
+  const firstDepth = Number(params[position.index]?.sourceDepthM)
+  const nextDepth = Number(params[position.index + 1]?.sourceDepthM)
+  const fallbackDepth = Number(vesselPlaybackSpectrum.value?.sourceDepthM) || 6
+  const depth = Number.isFinite(firstDepth)
+    ? firstDepth + ((Number.isFinite(nextDepth) ? nextDepth : firstDepth) - firstDepth) * position.ratio
+    : fallbackDepth
   return {
     index: position.index,
     ratio: position.ratio,
     source: {
       lon: position.lon,
       lat: position.lat,
-      depth: Math.max(0.01, Number(vesselPlaybackSpectrum.value?.sourceDepthM) || 6),
+      depth: Math.max(0.01, depth),
     },
   }
 }
@@ -6627,7 +6872,7 @@ async function startSignalRouteFieldPlayback(result) {
   terrainTextureSource.value = {
     lon: Number(primarySamples[0]?.lon),
     lat: Number(primarySamples[0]?.lat),
-    depth: Math.max(0.01, Number(signalProfile.sourceDepthM) || 6),
+    depth: routeSourceDepthM(primary, 0, Number(signalProfile.sourceDepthM) || 6),
   }
   removeTerrainWindowFromDock('waveform')
   removeTerrainWindowFromDock('spectrogram')
@@ -8941,8 +9186,16 @@ async function loadTlrdData(precomputedResponse = null) {
     const ice = calcParams.value.regionType === 'ice'
     tlrdJson = await analyse3dTLRDByModel(payload, calcParams.value.model, ice)
   }
-  const completedJobId = String(tlrdJson?.Data?.TaskId || '').trim()
   const parsed = parseAnalyse3DTlrd(tlrdJson)
+  // 门户不同版本可能把任务号放在 Data.TaskId、Unit.Response.TaskId 或
+  // 解析结果 taskId 中；任一处取到都要挂到当前工作区。
+  const completedJobId = String(
+    tlrdJson?.Data?.TaskId
+    || tlrdJson?.Data?.Units?.[0]?.Response?.TaskId
+    || tlrdJson?.Data?.Units?.[0]?.TaskId
+    || parsed?.taskId
+    || '',
+  ).trim()
   // 图表与切面均可直接消费解析后的紧凑模型。尽早断开原始多层数组引用，避免
   // 它在后续地形采样和声线请求期间与 Float32/RGBA 体同时占用数 GB 内存。
   raySourceData.value = parsed

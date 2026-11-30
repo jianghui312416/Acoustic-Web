@@ -95,10 +95,8 @@ function workspaceJobs() {
 }
 
 function refreshLocalWorkspaceCards() {
-  const cards = workspaceJobs()
-  const referenced = new Set(cards.flatMap(card => card.all_job_ids || card.job_ids))
-  const backendJobs = jobWorkspace.jobs.filter(job => !job.workspace_record && !referenced.has(String(job.job_id)))
-  jobWorkspace.jobs = [...cards, ...backendJobs]
+  // 工作列表只展示工作区记录；声场任务属于工作区内部数据，不再单独成卡。
+  jobWorkspace.jobs = workspaceJobs()
 }
 
 const WORKSPACE_JOB_CACHE_LIMIT = 200
@@ -137,20 +135,12 @@ export function refreshJobWorkspace() {
     jobWorkspace.loading = true
     jobWorkspace.error = ''
     try {
-      const [jobs, remoteRecords] = await Promise.all([listAcousticJobs(), listWorkspaceRecords()])
+      const remoteRecords = await listWorkspaceRecords()
       const records = await migrateLegacyLocalRecords(remoteRecords)
       jobWorkspace.records = Object.fromEntries(
         records.map(normalizeWorkspaceRecord).filter(Boolean).map(record => [record.id, record])
       )
-      const checked = await Promise.all(
-        jobs.map(async job => ({ job, eligible: job.openable !== false && await isWorkspaceJob(job) }))
-      )
-      const cards = workspaceJobs()
-      const referenced = new Set(cards.flatMap(card => card.all_job_ids || card.job_ids))
-      jobWorkspace.jobs = [
-        ...cards,
-        ...checked.filter(item => item.eligible && !referenced.has(String(item.job.job_id))).map(item => item.job),
-      ]
+      jobWorkspace.jobs = workspaceJobs()
     } catch (error) {
       jobWorkspace.error = error?.message || String(error)
       jobWorkspace.jobs = workspaceJobs()
@@ -204,13 +194,16 @@ async function persistWorkspaceRecord(id, record) {
   }
 }
 
-export async function saveWorkspaceDraft(snapshot) {
+export async function saveWorkspaceDraft(snapshot, jobIds = []) {
   const active = workspaceRecordById(jobWorkspace.activeWorkspaceId)
   const id = active?.id || newWorkspaceId()
   return persistWorkspaceRecord(id, {
     ...active,
     label: active?.label || `工作区 ${new Date().toLocaleString('zh-CN', { hour12: false })}`,
-    job_ids: recordJobIds(active),
+    job_ids: [...new Set([
+      ...recordJobIds(active),
+      ...jobIds.map(String).filter(Boolean),
+    ])],
     snapshot,
   })
 }

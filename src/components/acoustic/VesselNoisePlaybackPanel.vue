@@ -56,6 +56,17 @@
         </div>
         <span class="spectrogram-window-actions" @pointerdown.stop>
           <select
+            v-if="signalChannel === 'source' && targets.length > 1"
+            class="receiver-switcher target-switcher"
+            :value="activeTargetId"
+            aria-label="切换声源目标时频图"
+            @change="$emit('select-target', $event.target.value)"
+          >
+            <option v-for="(target, index) in targets" :key="target.id || index" :value="target.id">
+              {{ target.label || `目标 ${index + 1}` }}
+            </option>
+          </select>
+          <select
             v-if="signalChannel === 'receiver' && receivers.length > 1"
             class="receiver-switcher"
             :value="activeReceiverId"
@@ -222,6 +233,8 @@ const props = defineProps({
   backendClipPath: { type: String, default: '' },
   receivers: { type: Array, default: () => [] },
   activeReceiverId: { type: String, default: '' },
+  targets: { type: Array, default: () => [] },
+  activeTargetId: { type: String, default: '' },
   waveform: { type: Object, default: null },
   showWaveform: { type: Boolean, default: true },
   waveformMinimized: Boolean,
@@ -251,7 +264,7 @@ const emit = defineEmits([
   'update:time', 'update:playing', 'update:rate',
   'minimize-waveform', 'close-waveform',
   'minimize-spectrogram', 'close-spectrogram', 'close',
-  'select-receiver',
+  'select-receiver', 'select-target',
 ])
 
 const spectrogramCanvasEl = ref(null)

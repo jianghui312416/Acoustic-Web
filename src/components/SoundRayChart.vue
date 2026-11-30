@@ -619,7 +619,7 @@ onBeforeUnmount(() => {
   background: rgba(30, 41, 59, 0.9);
   border: 1px solid rgba(148, 163, 184, 0.35);
   border-radius: 4px;
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
 }
 
 .rc-toggle:hover {
@@ -676,7 +676,7 @@ onBeforeUnmount(() => {
   background: rgba(30, 41, 59, 0.9);
   border: 1px solid rgba(148, 163, 184, 0.35);
   border-radius: 4px;
-  cursor: pointer;
+  cursor: pointer;/* 鼠标移上去变小手*/
   white-space: nowrap;
 }
 
@@ -697,8 +697,8 @@ onBeforeUnmount(() => {
 }
 
 .rc-chart {
-  position: absolute;
-  inset: 0;
+  position: absolute; /* 浮在上方 */
+  inset: 0;/* 占满整个区域 */
 }
 
 .rc-empty {
@@ -768,7 +768,7 @@ onBeforeUnmount(() => {
 
 .rc-bottom-hint {
   position: absolute;
-  inset: 0;
+  inset: 0; 
   display: flex;
   align-items: center;
   justify-content: center;

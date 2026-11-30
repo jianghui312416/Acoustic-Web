@@ -14,12 +14,11 @@ test('带宽只在 LFM 参数中出现', () => {
   assert.match(view, /: 0,/)
 })
 
-test('连续链路把 LFM 映射为中心频率 CW 到达结构，CW/LFM 都能提交', () => {
+test('连续链路保留 LFM 参数，CW/LFM 都能提交', () => {
   assert.match(view, /function continuousSignalFields\(signal\)/)
-  assert.match(view, /return \{ \.\.\.fields, signal_type: 'cw', bandwidth_hz: 0 \}/)
+  assert.match(view, /return routeSignalFields\(signal\)/)
   assert.match(view, /\.\.\.continuousSignalFields\(route\.signal\)/)
   assert.match(view, /const primarySignal = continuousSignalFields\(primaryRoute\?\.signal\)/)
-  // 顶层 signal_type 必须来自映射后的 cw，避免连续后端拒绝 LFM。
   assert.match(view, /signal_type: primarySignal\.signal_type/)
 })
 

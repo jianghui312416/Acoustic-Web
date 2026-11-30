@@ -34,10 +34,11 @@ test('工作区同时统计三维 job_ids 和 resultRefs 中的声场任务', ()
   )
 })
 
-test('工作区卡片暴露全部声场 ID，避免子任务再显示成独立卡片', () => {
+test('声场任务只作为工作区内部字段，不再单独显示成工作卡片', () => {
   assert.match(jobWorkspace, /const attachedJobIds = workspaceAttachedJobIds\(record\)/)
   assert.match(jobWorkspace, /all_job_ids: attachedJobIds/)
-  assert.match(jobWorkspace, /card\.all_job_ids \|\| card\.job_ids/)
+  assert.match(jobWorkspace, /jobWorkspace\.jobs = workspaceJobs\(\)/)
+  assert.doesNotMatch(jobWorkspace, /backendJobs/)
 })
 
 test('删除工作区时级联删除其声场任务并先去重其它工作区引用', () => {

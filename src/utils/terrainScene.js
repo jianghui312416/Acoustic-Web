@@ -1031,7 +1031,7 @@ export function drawTerrainScene(canvas, grid, {
   const receiverList = Array.isArray(receivers) && receivers.length
     ? receivers
     : (receiver ? [receiver] : [])
-  for (const item of receiverList) {
+  for (const [index, item] of receiverList.entries()) {
     const lon = Number(item?.lon)
     const lat = Number(item?.lat)
     const depth = Number(item?.depthM)
@@ -1069,6 +1069,13 @@ export function drawTerrainScene(canvas, grid, {
     ctx.shadowBlur = 0
     ctx.fillStyle = '#073d49'
     ctx.beginPath(); ctx.arc(p.x, pinCenterY, 2.4, 0, Math.PI * 2); ctx.fill()
+    // 与侧栏测量航迹表格一致：地形上的测量点也标注“测量 1/2…”。
+    ctx.shadowBlur = 0
+    ctx.font = "600 10px 'Microsoft YaHei', sans-serif"
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = isActive ? '#d9fff6' : '#a9e8d5'
+    ctx.fillText(`测量${index + 1}`, p.x, pinCenterY - 13)
     ctx.restore()
   }
   const selectedRayProjector = rayProjectorForSource(raySource)

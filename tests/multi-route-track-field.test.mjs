@@ -11,6 +11,7 @@ import {
   finishAllTrackRoutes,
   resetTrackPoints,
   trackPointState,
+  updateRouteSignal,
 } from '../src/modules/acoustic/trackPointState.js'
 import {
   routeDurationSeconds,
@@ -29,6 +30,9 @@ const trackPointCard = await readFile(
 )
 const signalControls = await readFile(
   new URL('../src/components/acoustic/SignalTransmissionControls.vue', import.meta.url), 'utf8',
+)
+const playbackPanel = await readFile(
+  new URL('../src/components/acoustic/VesselNoisePlaybackPanel.vue', import.meta.url), 'utf8',
 )
 const terrain = await readFile(
   new URL('../src/components/terrain/TerrainPreviewMode.vue', import.meta.url), 'utf8',
@@ -199,24 +203,73 @@ test('中心频率真正作为发射信号频率，而不是旧的 84/126 双频
   assert.match(view, /const centerFrequencyHz = Math\.max\(1,/)
   assert.match(view, /frequenciesHz: \[centerFrequencyHz\]/)
   assert.match(view, /Number\(routeSignal\.centerFrequencyHz\)/)
-  assert.match(view, /const sourceBands = \[\.\.\.sourceProfile\.frequenciesHz\]/)
+  assert.match(view, /const targetFrequencies = selectedAisVessel\.value/)
+  assert.match(view, /const sourceBands = \[\.\.\.new Set\(targetFrequencies\.map\(Number\)\)\]/)
   assert.match(signalControls, /const centerFrequency = Math\.max\(1, Number\(state\.centerFrequencyHz\) \|\| 10000\)/)
   assert.match(signalControls, /const frequencies = \[centerFrequency\]/)
   assert.doesNotMatch(signalControls, /Array\.from\(state\.frequenciesHz/)
 })
 
-test('侧栏中心频率同步到所有航线，避免声场与信号使用不同频率', () => {
+test('侧栏切换信号类型会同步到当前航线', () => {
   signalTransmissionControls.selectTrackPoints = true
   resetTrackPoints()
   ensureDrawingTrackRoute()
   addTrackPoint({ lon: 116.1, lat: 15.1 })
-  const original = signalTransmissionControls.centerFrequencyHz
-  signalTransmissionControls.centerFrequencyHz = 7000
-  assert.equal(trackPointState.routes[0].signal.centerFrequencyHz, 7000)
-  signalTransmissionControls.centerFrequencyHz = original
-  assert.equal(trackPointState.routes[0].signal.centerFrequencyHz, original)
+  const previousType = signalTransmissionControls.signalType
+  signalTransmissionControls.signalType = 'lfm'
+  assert.equal(trackPointState.routes[0].signal.signalType, 'lfm')
+  signalTransmissionControls.signalType = previousType
   clearTrackPoints()
   signalTransmissionControls.selectTrackPoints = false
+})
+
+test('修改一条航线的中心频率不会影响其它航线', () => {
+  signalTransmissionControls.selectTrackPoints = true
+  resetTrackPoints()
+  ensureDrawingTrackRoute()
+  addTrackPoint({ lon: 116.1, lat: 15.1 })
+  createTrackRoute()
+  addTrackPoint({ lon: 116.2, lat: 15.2 })
+  const [first, second] = trackPointState.routes
+  const secondOriginal = second.signal.centerFrequencyHz
+  updateRouteSignal(first.id, { centerFrequencyHz: 7000 })
+  assert.equal(first.signal.centerFrequencyHz, 7000)
+  assert.equal(second.signal.centerFrequencyHz, secondOriginal)
+  updateRouteSignal(second.id, { centerFrequencyHz: 9000 })
+  assert.equal(second.signal.centerFrequencyHz, 9000)
+  assert.equal(first.signal.centerFrequencyHz, 7000)
+  clearTrackPoints()
+  signalTransmissionControls.selectTrackPoints = false
+})
+
+test('声源时频图可按航迹线目标切换', () => {
+  assert.match(view, /const signalTargetOptions = computed/)
+  assert.match(view, /目标 \$\{index \+ 1\} ·/)
+  assert.match(view, /route\.signal\?\.centerFrequencyHz/)
+  assert.match(view, /function buildTargetSourceSpectrogram\(route\)/)
+  assert.match(view, /const targetSourceMatrix = computed/)
+  assert.match(view, /Number\(vesselTimeFrequencyWindowS\.value\) \|\| 30/)
+  assert.match(view, /const targetSourcePreviewCache = new Map\(\)/)
+  assert.match(view, /const ambientLevels = frequencies\.map\(ambientNoiseAt\)/)
+  assert.match(view, /vesselSpectrogramWindowStartS\.value/)
+  assert.match(view, /const axisMinHz = 20/)
+  assert.match(view, /const axisMaxHz = Math\.max\(2000, Number\(signalTransmissionControls\.sampleRate\) \/ 2/)
+  assert.match(view, /:targets="signalTargetOptions"/)
+  assert.match(view, /@select-target="selectSignalTarget"/)
+  assert.match(playbackPanel, /aria-label="切换声源目标时频图"/)
+  assert.match(playbackPanel, /targets\.length > 1/)
+})
+
+test('连续链路各航迹点使用自己的声源深度', () => {
+  assert.match(view, /function routeSourceDepthM\(state, index, fallback = 6\)/)
+  assert.match(view, /depth_m: routeSourceDepthM\(route, index, fallbackSourceDepth\)/)
+  assert.match(view, /srcDepth: sourceDepthM/)
+})
+
+test('多航线不同中心频率全部进入连续链路发射频率', () => {
+  assert.match(view, /const targetFrequencies = selectedAisVessel\.value/)
+  assert.match(view, /transmissionRoutes\.map\(route => routeSignalFields\(route\.signal\)\.center_frequency_hz\)/)
+  assert.match(view, /\[\.\.\.new Set\(targetFrequencies\.map\(Number\)\)\]/)
 })
 
 test('整条航线已预计算声场时不再新增实时声场胶囊或补算', () => {

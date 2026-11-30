@@ -38,7 +38,7 @@ test('route edit and track selection cannot stay enabled together', () => {
 })
 
 test('measurement edit switch is available below the receiver setting', () => {
-  const receiverSetting = controlsComponent.indexOf('测量航迹设置')
+  const receiverSetting = controlsComponent.indexOf('测量航迹放置')
   const editSwitch = controlsComponent.indexOf('测量编辑')
   assert.ok(receiverSetting >= 0)
   assert.ok(editSwitch > receiverSetting)

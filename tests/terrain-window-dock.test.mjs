@@ -96,7 +96,7 @@ test('signal playback invalidates old-depth rays and requests one dynamic 2d sli
   assert.match(source, /function invalidateMovingSourceRayData\(\)[\s\S]*?rayLoadToken \+= 1[\s\S]*?rayDataByAzimuth\.clear\(\)[\s\S]*?staticRayData\.value = null/)
   assert.match(source, /const USE_3D_RAY_INTERFACE = false/)
   assert.match(source, /const use3dRays = computed\(\(\) => USE_3D_RAY_INTERFACE\)/)
-  assert.match(source, /function applyVesselFieldRecord\(record\)[\s\S]*?invalidateMovingSourceRayData\(\)[\s\S]*?calcParams\.value\.srcDepth = vesselPlaybackSpectrum\.value\?\.sourceDepthM[\s\S]*?calcParams\.value\.rayInterface = 'dynamic'/)
+  assert.match(source, /function applyVesselFieldRecord\(record\)[\s\S]*?invalidateMovingSourceRayData\(\)[\s\S]*?calcParams\.value\.srcDepth = appliedDepthM[\s\S]*?calcParams\.value\.rayInterface = 'dynamic'/)
   assert.match(source, /routePlaybackKind\.value === 'signal'[\s\S]*?scheduleRayDataForAzimuth\(sliceAzimuthDeg\.value, 0\)/)
   assert.match(source, /function request2dRay\([\s\S]*?analyse2dDynamicRTRD/)
   assert.match(source, /if \(requestToken !== rayLoadToken\) return null[\s\S]*?rememberRayData\(key, result\)/)
@@ -170,7 +170,6 @@ test('track points use a compact numbered coordinate-card list', () => {
   assert.match(signalControls, /class="st-track-list-head"/)
   assert.match(signalControls, /class="st-point-index"/)
   assert.match(signalControls, /class="st-point-coordinate"/)
-  assert.doesNotMatch(signalControls, /<table>|<thead>|<tbody>/)
 })
 
 test('hydrophone plots require a selected receiver before they can open', () => {

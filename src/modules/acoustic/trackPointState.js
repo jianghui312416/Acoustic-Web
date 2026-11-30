@@ -162,11 +162,6 @@ export function updateRouteSignal(routeId, patch) {
   // 原地更新，保证参数卡片持有同一引用时也能实时刷新。
   if (route.signal && typeof route.signal === 'object') Object.assign(route.signal, normalized)
   else route.signal = normalized
-  // 连续链路后端只接受一组发射频率；航线内改中心频率时同步侧栏全局值，
-  // 由下面的 watcher 统一到所有航线，避免声场/信号各用各的旧频率。
-  if (patch.centerFrequencyHz != null) {
-    signalTransmissionControls.centerFrequencyHz = normalized.centerFrequencyHz
-  }
   trackPointState.revision += 1
   return true
 }
@@ -490,17 +485,30 @@ export function clearTrackPoints() {
   resetTrackPoints()
 }
 
-// 侧栏“中心频率”是连续链路的唯一发射频率：修改后同步到所有航线，
-// 保证航线声场计算、信号请求和现场计算使用同一频率。
+// 侧栏“信号类型/脉宽/带宽”等是当前目标的发射波形设置。它只同步到当前
+// 航线，方便直接切换 CW/LFM；中心频率仍由每条航线独立维护。
 watch(
-  () => signalTransmissionControls.centerFrequencyHz,
-  (value) => {
-    const center = Math.max(1, Number(value) || 10000)
-    for (const route of trackPointState.routes) {
-      if (!route.signal || typeof route.signal !== 'object') continue
-      if (Math.abs(Number(route.signal.centerFrequencyHz) - center) < 1e-9) continue
-      route.signal.centerFrequencyHz = center
-    }
+  () => [
+    signalTransmissionControls.signalType,
+    signalTransmissionControls.chirpDirection,
+    signalTransmissionControls.transmitMode,
+    signalTransmissionControls.bandwidthHz,
+    signalTransmissionControls.pulseWidthMs,
+    signalTransmissionControls.pulseRepetitionMs,
+  ],
+  ([signalType, chirpDirection, transmitMode, bandwidthHz, pulseWidthMs, pulseRepetitionMs]) => {
+    const route = activeTrackRoute()
+    if (!route?.signal || typeof route.signal !== 'object') return
+    Object.assign(route.signal, normalizeRouteSignal({
+      ...route.signal,
+      signalType,
+      chirpDirection,
+      transmitMode,
+      bandwidthHz,
+      pulseWidthMs,
+      pulseRepetitionMs,
+    }))
+    trackPointState.revision += 1
   },
   { flush: 'sync' },
 )
