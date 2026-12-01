@@ -236,6 +236,7 @@ export function drawTerrainScene(canvas, grid, {
   directionLine = null,
   receiver = null,
   receivers = [],
+  receiverRoutes = [],
   activeReceiverId = '',
   meshMax = TERRAIN_MAX_MESH_SEGMENTS,
   paintTerrain = true,
@@ -1028,9 +1029,60 @@ export function drawTerrainScene(canvas, grid, {
       ctx.beginPath(); ctx.arc(anchor.x, anchor.y, 4, 0, Math.PI * 2); ctx.fill()
     }
   }
-  const receiverList = Array.isArray(receivers) && receivers.length
-    ? receivers
-    : (receiver ? [receiver] : [])
+  const hasReceiverRoutes = Array.isArray(receiverRoutes) && receiverRoutes.length > 0
+  const receiverList = hasReceiverRoutes
+    ? []
+    : (Array.isArray(receivers) && receivers.length
+      ? receivers
+      : (receiver ? [receiver] : []))
+  // 测量点按侧栏顺序组成接收器移动航迹；先画带方向箭头的连线，再叠加
+  // “测量1/2…”定位针，使多点不再被误解为互不相关的静态接收器。
+  const receiverTrackPoints = receiverList.map((item, index) => {
+    const lon = Number(item?.lon)
+    const lat = Number(item?.lat)
+    const depth = Number(item?.depthM)
+    if (!Number.isFinite(lon) || !Number.isFinite(lat) || !Number.isFinite(depth)) return null
+    if (!(lon >= b.west && lon <= b.east && lat >= b.south && lat <= b.north)) return null
+    return { index, item, point: project(lon, lat, -depth) }
+  }).filter(Boolean)
+  if (receiverTrackPoints.length > 1) {
+    ctx.save()
+    ctx.strokeStyle = 'rgba(65,230,192,.92)'
+    ctx.fillStyle = '#7dffdf'
+    ctx.lineWidth = 2.2
+    ctx.setLineDash([8, 5])
+    ctx.shadowColor = 'rgba(73,230,139,.8)'
+    ctx.shadowBlur = 7
+    ctx.beginPath()
+    ctx.moveTo(receiverTrackPoints[0].point.x, receiverTrackPoints[0].point.y)
+    for (const trackPoint of receiverTrackPoints.slice(1)) {
+      ctx.lineTo(trackPoint.point.x, trackPoint.point.y)
+    }
+    ctx.stroke()
+    ctx.setLineDash([])
+    ctx.shadowBlur = 0
+    for (let index = 1; index < receiverTrackPoints.length; index += 1) {
+      const start = receiverTrackPoints[index - 1].point
+      const end = receiverTrackPoints[index].point
+      const dx = end.x - start.x
+      const dy = end.y - start.y
+      const length = Math.hypot(dx, dy)
+      if (length < 14) continue
+      const ux = dx / length
+      const uy = dy / length
+      const nx = -uy
+      const ny = ux
+      const x = start.x + dx * 0.58
+      const y = start.y + dy * 0.58
+      ctx.beginPath()
+      ctx.moveTo(x + ux * 7, y + uy * 7)
+      ctx.lineTo(x - ux * 5 + nx * 4, y - uy * 5 + ny * 4)
+      ctx.lineTo(x - ux * 5 - nx * 4, y - uy * 5 - ny * 4)
+      ctx.closePath()
+      ctx.fill()
+    }
+    ctx.restore()
+  }
   for (const [index, item] of receiverList.entries()) {
     const lon = Number(item?.lon)
     const lat = Number(item?.lat)
@@ -1077,6 +1129,93 @@ export function drawTerrainScene(canvas, grid, {
     ctx.fillStyle = isActive ? '#d9fff6' : '#a9e8d5'
     ctx.fillText(`测量${index + 1}`, p.x, pinCenterY - 13)
     ctx.restore()
+  }
+  if (hasReceiverRoutes) {
+    // 每条测量航线独立绘制成带方向箭头的虚线接收航迹，并在航线起点标注编号。
+    receiverRoutes.forEach((route, routeIndex) => {
+      const points = (Array.isArray(route?.points) ? route.points : [])
+        .map(item => {
+          const lon = Number(item?.lon)
+          const lat = Number(item?.lat)
+          const depth = Number(item?.depthM)
+          if (!Number.isFinite(lon) || !Number.isFinite(lat) || !Number.isFinite(depth)) return null
+          if (!(lon >= b.west && lon <= b.east && lat >= b.south && lat <= b.north)) return null
+          return { lon, lat, depthM: depth, point: project(lon, lat, -depth) }
+        })
+        .filter(Boolean)
+      if (!points.length) return
+      const isActive = Boolean(activeReceiverId && String(route?.id || '') === String(activeReceiverId))
+      if (points.length > 1) {
+        ctx.save()
+        ctx.strokeStyle = isActive ? 'rgba(125,255,223,.96)' : 'rgba(65,230,192,.8)'
+        ctx.fillStyle = isActive ? '#7dffdf' : '#41e6c0'
+        ctx.lineWidth = isActive ? 2.6 : 2
+        ctx.setLineDash([8, 5])
+        ctx.shadowColor = 'rgba(73,230,139,.8)'
+        ctx.shadowBlur = 7
+        ctx.beginPath()
+        ctx.moveTo(points[0].point.x, points[0].point.y)
+        for (const trackPoint of points.slice(1)) {
+          ctx.lineTo(trackPoint.point.x, trackPoint.point.y)
+        }
+        ctx.stroke()
+        ctx.setLineDash([])
+        ctx.shadowBlur = 0
+        for (let index = 1; index < points.length; index += 1) {
+          const start = points[index - 1].point
+          const end = points[index].point
+          const dx = end.x - start.x
+          const dy = end.y - start.y
+          const length = Math.hypot(dx, dy)
+          if (length < 14) continue
+          const ux = dx / length
+          const uy = dy / length
+          const nx = -uy
+          const ny = ux
+          const x = start.x + dx * 0.58
+          const y = start.y + dy * 0.58
+          ctx.beginPath()
+          ctx.moveTo(x + ux * 7, y + uy * 7)
+          ctx.lineTo(x - ux * 5 + nx * 4, y - uy * 5 + ny * 4)
+          ctx.lineTo(x - ux * 5 - nx * 4, y - uy * 5 - ny * 4)
+          ctx.closePath()
+          ctx.fill()
+        }
+        ctx.restore()
+      }
+      for (const item of points) {
+        const p = item.point
+        ctx.save()
+        ctx.fillStyle = isActive ? '#7dffdf' : '#41e6c0'
+        ctx.strokeStyle = '#e7fffb'
+        ctx.lineWidth = 1
+        ctx.shadowColor = '#49e68b'
+        ctx.shadowBlur = 6
+        ctx.beginPath()
+        ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+        ctx.restore()
+      }
+      const start = points[0].point
+      ctx.save()
+      ctx.font = "600 10px 'Microsoft YaHei', sans-serif"
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      const label = `测量航线 ${routeIndex + 1}`
+      const labelWidth = ctx.measureText(label).width + 10
+      const labelHeight = 17
+      const labelX = Math.max(labelWidth / 2 + 3, Math.min(width - labelWidth / 2 - 3, start.x))
+      const labelY = start.y - 16
+      ctx.fillStyle = 'rgba(5, 24, 38, 0.82)'
+      ctx.fillRect(labelX - labelWidth / 2, labelY - labelHeight / 2, labelWidth, labelHeight)
+      ctx.strokeStyle = 'rgba(73,230,139,.7)'
+      ctx.lineWidth = 1
+      ctx.strokeRect(labelX - labelWidth / 2, labelY - labelHeight / 2, labelWidth, labelHeight)
+      ctx.fillStyle = isActive ? '#d9fff6' : '#a9e8d5'
+      ctx.fillText(label, labelX, labelY)
+      ctx.restore()
+    })
   }
   const selectedRayProjector = rayProjectorForSource(raySource)
   if (selectedRayProjector) rayProjector = selectedRayProjector

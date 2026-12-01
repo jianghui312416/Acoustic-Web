@@ -89,11 +89,13 @@ test('天气与环境噪声提供缩略图天气层显示开关', () => {
   assert.match(dock, /watch\(windyEnabled, \(enabled\) => \{/)
 })
 
-test('全球视图提供 Windy 气象图层入口并跟随相机', () => {
-  assert.match(view, /<WindyWeatherPanel/)
-  assert.match(view, /windy-globe-toggle/)
-  assert.match(view, /function syncWindyGlobeView/)
-  assert.match(view, /:forecast-time="windyGlobeForecastTime"/)
+test('全球视图提供本机 ERA5 风场入口并移除 Windy 气象面板', () => {
+  assert.match(view, /<GlobalWindField/)
+  assert.match(view, /wind-field-toggle/)
+  assert.match(view, /<WindFieldPanel/)
+  assert.match(view, /toggleWindFieldPanel/)
+  assert.doesNotMatch(view, /WindyWeatherPanel/)
+  assert.doesNotMatch(view, /windy-globe-toggle/)
 })
 
 test('航迹点圆点缩小到 3.6px', () => {

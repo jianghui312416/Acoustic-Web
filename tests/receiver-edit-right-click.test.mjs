@@ -11,15 +11,19 @@ const rightClickBlock = source.slice(
   source.indexOf("if (!moved && mode === 'pan'"),
 )
 
-test('测量编辑下右键撤销最后一个测量位置，而不是要求点中标记', () => {
+test('测量编辑下右键删除当前测量航线的最后一个点，而不是要求点中标记', () => {
   assert.match(rightClickBlock, /signalTransmissionControls\.receiverEditMode/)
-  assert.match(rightClickBlock, /const receiverList = Array\.isArray\(props\.receivers\) && props\.receivers\.length/)
-  assert.match(rightClickBlock, /const lastReceiver = receiverList\[receiverList\.length - 1\] \|\| null/)
-  assert.match(rightClickBlock, /emit\('receiver-delete', lastReceiver\.id\)/)
+  assert.match(rightClickBlock, /const activeRouteId = props\.activeReceiverId/)
+  assert.match(rightClickBlock, /emit\('receiver-delete', activeRouteId\)/)
   assert.match(rightClickBlock, /receiverEditing\.value = false/)
   assert.match(rightClickBlock, /receiverAnchor\.value = null/)
   // 不再依赖右键是否命中某个测量点。
   assert.doesNotMatch(rightClickBlock, /const receiverHit = pickReceiverMarker\(event\)/)
+})
+
+test('测量航线录入中右键撤销最后一个测量航迹点', () => {
+  assert.match(rightClickBlock, /signalTransmissionControls\.showReceiver/)
+  assert.match(rightClickBlock, /undoLastMeasurementPoint\(\)/)
 })
 
 test('测量编辑优先于航线编辑处理右键撤销', () => {
@@ -29,6 +33,6 @@ test('测量编辑优先于航线编辑处理右键撤销', () => {
   assert.ok(routeIndex > receiverIndex)
   assert.match(
     rightClickBlock.slice(receiverIndex, routeIndex),
-    /emit\('receiver-delete', lastReceiver\.id\)[\s\S]*?return/,
+    /emit\('receiver-delete', activeRouteId\)[\s\S]*?return/,
   )
 })

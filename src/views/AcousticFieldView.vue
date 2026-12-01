@@ -25,24 +25,17 @@
       :viewer="activeViewer"
     />
 
-    <!-- 全球视图的 Windy 开放气象图层：独立图层面板，避免遮挡 Cesium 地球交互。 -->
+    <!-- 全球视图本机 ERA5 风场：GPU 粒子图层 + 右侧控制面板。 -->
+    <GlobalWindField :viewer="activeViewer" :active="viewMode === 'globe' && !terrainLeaving" />
     <button
       v-if="viewMode === 'globe' && !terrainLeaving"
       type="button"
-      class="windy-globe-toggle"
-      :class="{ active: windyGlobeVisible }"
-      title="打开 Windy 气象图层"
-      @click="toggleWindyGlobePanel"
-    >Windy 气象</button>
-    <WindyWeatherPanel
-      v-if="viewMode === 'globe' && !terrainLeaving && windyGlobeVisible"
-      :visible="true"
-      :lat="windyGlobeView.lat"
-      :lon="windyGlobeView.lon"
-      :zoom="windyGlobeView.zoom"
-      :forecast-time="windyGlobeForecastTime"
-      @close="windyGlobeVisible = false"
-    />
+      class="wind-field-toggle"
+      :class="{ active: windFieldState.enabled }"
+      title="打开本机 ERA5 风场控制"
+      @click="toggleWindFieldPanel"
+    >风场</button>
+    <WindFieldPanel v-if="viewMode === 'globe' && !terrainLeaving" />
 
     <TerrainPreviewMode
       ref="terrainPreviewRef"
@@ -63,10 +56,11 @@
       :fields="terrainRenderFields"
       :texture="terrainTexture"
       :texture-source="signalPlaybackMode && signalPlaybackRoutes.length ? terrainTextureSource : null"
-      :auv-markers="signalPlaybackMode && signalPlaybackRoutes.length ? signalAuvMarkers : []"
+      :auv-markers="allAuvMarkers"
       :source="terrainRunVisible ? terrainSource : null"
       :receiver="receiverArrayMarker"
       :receivers="measurementPoints"
+      :receiver-routes="measurementRoutes"
       :active-receiver-id="activeMeasurementId"
       :receiver-placed="hydrophoneReceiverReady"
       :radius-km="terrainRadiusKm"
@@ -1373,7 +1367,9 @@ import EnvironmentNoiseResult from '@/components/EnvironmentNoiseResult.vue'
 import TerrainPreviewMode from '@/components/terrain/TerrainPreviewMode.vue'
 import TerrainGlobeSelector from '@/components/terrain/TerrainGlobeSelector.vue'
 import AisGlobalOverlay from '@/components/ais/AisGlobalOverlay.vue'
-import WindyWeatherPanel from '@/components/weather/WindyWeatherPanel.vue'
+import GlobalWindField from '@/components/wind/GlobalWindField.vue'
+import WindFieldPanel from '@/components/wind/WindFieldPanel.vue'
+import { toggleWindFieldPanel, windFieldState } from '@/modules/wind/windFieldStore.js'
 import AcousticRunPanel from '@/components/terrain/AcousticRunPanel.vue'
 import StationPositionCard from '@/components/terrain/StationPositionCard.vue'
 import UserMenu from '@/components/layout/UserMenu.vue'
@@ -1405,11 +1401,27 @@ import {
   trackPointDrawing,
   trackPointState,
 } from '@/modules/acoustic/trackPointState.js'
-import { measurementPointState } from '@/modules/acoustic/measurementPointStore.js'
+import {
+  addMeasurementPoint,
+  activeMeasurementRoute,
+  ensureDrawingMeasurementRoute,
+  finishMeasurementRoute,
+  finishMeasurementRouteFromDoubleClick,
+  measurementPointState,
+  measurementRouteRepresentatives,
+  removeMeasurementPointAt,
+  removeMeasurementRoute,
+  restoreMeasurementRoutes,
+  selectMeasurementRoute,
+  serializeMeasurementRoutes,
+  undoLastMeasurementPoint,
+  updateMeasurementPointDepth,
+  updateMeasurementPointPosition,
+  updateMeasurementRouteSpeed,
+} from '@/modules/acoustic/measurementPointStore.js'
 import {
   closeNoiseProbe,
   currentWeatherNoiseCurves,
-  currentWeatherNoiseFrame,
   forecastNoiseSummary,
   noiseProbeState,
   openNoiseProbe,
@@ -2901,86 +2913,106 @@ const hydrophoneReceiverReady = computed(() => {
     && lat >= -90 && lat <= 90
 })
 
-/** 多个测量点（测量航迹）；receiverArrayMarker 始终镜像当前选中的测量点。 */
-const measurementPoints = computed({
-  get: () => measurementPointState.points,
-  set: value => { measurementPointState.points = Array.isArray(value) ? value : [] },
-})
+/** 测量航线集合；receiverArrayMarker 始终镜像当前选中航线的代表点。 */
+const measurementRoutes = computed(() => measurementPointState.routes)
+const measurementPoints = computed(() => measurementRouteRepresentatives())
 const activeMeasurementId = computed({
   get: () => measurementPointState.activeId,
-  set: value => { measurementPointState.activeId = String(value || '') },
+  set: value => { if (value) selectMeasurementRoute(String(value)) },
 })
-let measurementPointSeq = 0
-function newMeasurementPointId() {
-  measurementPointSeq += 1
-  return `measure-${Date.now().toString(36)}-${measurementPointSeq}`
-}
 function activeMeasurementPoint() {
-  return measurementPoints.value.find(point => point.id === activeMeasurementId.value) || null
+  const route = activeMeasurementRoute()
+  if (!route?.points?.length) return null
+  const point = route.points[route.points.length - 1]
+  return { id: point.id, lon: point.lon, lat: point.lat, depthM: point.depthM }
+}
+function syncReceiverMarkerToRoute(routeId = measurementPointState.activeRouteId) {
+  const route = measurementPointState.routes.find(item => item.id === routeId)
+    || activeMeasurementRoute()
+  const point = route?.points?.[route.points.length - 1]
+  if (point) {
+    receiverArrayMarker.value = { id: point.id, lon: point.lon, lat: point.lat, depthM: point.depthM }
+    hydrophonePlaced.value = true
+  }
+  return point || null
 }
 function selectMeasurementPoint(id) {
-  const target = measurementPoints.value.find(point => point.id === String(id || ''))
-  if (!target) return false
-  activeMeasurementId.value = target.id
-  receiverArrayMarker.value = { ...target }
-  hydrophonePlaced.value = true
+  if (!selectMeasurementRoute(String(id || ''))) return false
+  const point = syncReceiverMarkerToRoute()
   refreshPickMarkers()
   viewer?.scene?.requestRender?.()
-  return true
+  return Boolean(point)
 }
 function addMeasurementPointFromTerrain(point) {
   const lon = Number(point?.lon ?? point?.longitude)
   const lat = Number(point?.lat ?? point?.latitude)
   if (!Number.isFinite(lon) || !Number.isFinite(lat)) return false
   const depth = Math.max(0.01, Number(signalTransmissionControls.receiverDepthM) || Number(point?.depthM) || 30)
-  const next = {
-    id: newMeasurementPointId(),
-    lon: Number(lon.toFixed(6)),
-    lat: Number(lat.toFixed(6)),
-    depthM: depth,
-  }
-  measurementPoints.value = [...measurementPoints.value, next]
-  activeMeasurementId.value = next.id
-  receiverArrayMarker.value = { ...next }
+  ensureDrawingMeasurementRoute()
+  if (!addMeasurementPoint({ lon, lat, depthM: depth }, Date.now(), depth)) return false
+  const added = syncReceiverMarkerToRoute()
+  if (!added) return false
   signalTransmissionControls.receiverDepthM = depth
   calcParams.value.receiverX = Number(lon.toFixed(4))
   calcParams.value.receiverY = Number(lat.toFixed(4))
   hydrophonePlaced.value = true
   refreshPickMarkers()
   viewer?.scene?.requestRender?.()
+  // 与发射航迹一致：落点后立即打开该测量点的参数窗口。
+  const route = activeMeasurementRoute()
+  if (route?.points?.length) {
+    terrainPreviewRef.value?.openReceiverParam?.(route.id, route.points.length - 1)
+  }
   return true
 }
 function deleteMeasurementPoint(id) {
-  const target = String(id || '')
-  if (!target) return
-  const remaining = measurementPoints.value.filter(point => point.id !== target)
-  measurementPoints.value = remaining
-  if (activeMeasurementId.value === target) {
-    const next = remaining[remaining.length - 1] || null
-    activeMeasurementId.value = next ? next.id : ''
-    receiverArrayMarker.value = next ? { ...next } : null
-    if (!next) hydrophonePlaced.value = false
+  const target = String(id || '') || measurementPointState.activeRouteId
+  const route = measurementPointState.routes.find(item => item.id === target)
+  if (!route) return
+  if (route.points.length > 1) {
+    removeMeasurementPointAt(route.id, route.points.length - 1)
+    syncReceiverMarkerToRoute(route.id)
+  } else {
+    removeMeasurementRoute(route.id)
+    if (!measurementPointState.routes.length) {
+      receiverArrayMarker.value = null
+      hydrophonePlaced.value = false
+    } else {
+      syncReceiverMarkerToRoute()
+    }
   }
   refreshPickMarkers()
   viewer?.scene?.requestRender?.()
 }
-// 其它入口（切片接收位置、缓存恢复、默认点）直接写 receiverArrayMarker 时同步到列表。
+// 其它入口（切片接收位置、缓存恢复、默认点）直接写 receiverArrayMarker 时同步到对应航线。
 watch(receiverArrayMarker, (marker) => {
   if (!marker) return
   const lon = Number(marker.lon)
   const lat = Number(marker.lat)
   if (!Number.isFinite(lon) || !Number.isFinite(lat)) return
-  const depthM = Math.max(0, Number(marker.depthM) || 0)
-  const hasActive = measurementPoints.value.some(point => point.id === activeMeasurementId.value)
-  if (!hasActive) {
-    const point = { id: newMeasurementPointId(), lon, lat, depthM }
-    measurementPoints.value = [...measurementPoints.value, point]
-    activeMeasurementId.value = point.id
+  const depthM = Math.max(0.01, Number(marker.depthM) || 30)
+  // 优先按点 id 在所有测量航线中定位，避免编辑非当前航线的点时误改当前航线末点。
+  let route = activeMeasurementRoute()
+  let targetIndex = -1
+  if (marker.id) {
+    for (const item of measurementPointState.routes) {
+      const index = item.points.findIndex(point => point.id === marker.id)
+      if (index >= 0) {
+        route = item
+        targetIndex = index
+        break
+      }
+    }
+  }
+  if (!route || !route.points.length) {
+    ensureDrawingMeasurementRoute()
+    addMeasurementPoint({ lon, lat, depthM }, Date.now(), depthM)
+    finishMeasurementRoute()
     return
   }
-  measurementPoints.value = measurementPoints.value.map(point => (
-    point.id === activeMeasurementId.value ? { ...point, lon, lat, depthM } : point
-  ))
+  if (targetIndex < 0) targetIndex = route.points.length - 1
+  updateMeasurementPointPosition(route.id, targetIndex, { lon, lat })
+  updateMeasurementPointDepth(depthM, route.id, targetIndex)
 }, { deep: true })
 const vesselPlaybackOpen = ref(false)
 const vesselPlaybackPlaying = ref(false)
@@ -3044,7 +3076,84 @@ const signalAuvMarkers = computed(() => {
   }
   return markers
 })
-/** 每条已出现航线的附加声场胶囊；主航线沿用 current 的声场胶囊。 */
+/** 测量航线对应的接收端 AUV 轨迹；只做可视化，不参与声源声场计算。 */
+const receiverPlaybackStates = computed(() => {
+  if (!measurementRoutes.value.length) return []
+  const defaultSpeedKn = configuredSignalSpeedKn.value
+  const states = measurementRoutes.value
+    .filter(route => route.points.length)
+    .map((route, order) => {
+      const speedKn = Number(route.speedKn) > 0 ? Number(route.speedKn) : defaultSpeedKn
+      if (!(speedKn > 0)) return null
+      const points = route.points.map(point => ({
+        lon: Number(point.lon),
+        lat: Number(point.lat),
+        depthM: Math.max(0.01, Number(point.depthM) || 30),
+      }))
+      // 与发射航迹一致：逐点累计时间，AUV 沿测量航线匀速/分段运动。
+      const samples = routeWaypointSamples(points, [], speedKn)
+      if (!samples.length) return null
+      return {
+        id: String(route.id),
+        order,
+        points,
+        params: points.map(point => ({ sourceDepthM: point.depthM })),
+        samples,
+        durationS: Math.max(1, routeDurationSeconds(samples, speedKn)),
+        startMs: routeTransmitTimeMs(route.transmitTime),
+        offsetS: 0,
+      }
+    })
+    .filter(Boolean)
+  if (!states.length) return states
+  // 与发射时间使用同一时间原点，接收端 AUV 才会在设置的测量时刻开始运动。
+  const sourceStarts = readyTransmissionRoutes.value
+    .map(route => routeTransmitTimeMs(route.transmitTime))
+    .filter(Number.isFinite)
+  const receiverStarts = states.map(state => state.startMs).filter(Number.isFinite)
+  const earliest = sourceStarts.length
+    ? Math.min(...sourceStarts)
+    : (receiverStarts.length ? Math.min(...receiverStarts) : null)
+  for (const state of states) {
+    state.offsetS = state.startMs != null && earliest != null
+      ? Math.max(0, (state.startMs - earliest) / 1000)
+      : 0
+  }
+  return states.sort((left, right) => left.offsetS - right.offsetS || left.order - right.order)
+})
+const receiverAuvMarkers = computed(() => {
+  if (!receiverPlaybackStates.value.length) return []
+  if (!(signalPlaybackMode.value || receiverPlaybackPanelActive.value)) return []
+  const globalTime = Math.max(0, Number(vesselPlaybackTimeS.value) || 0)
+  const markers = []
+  for (const state of receiverPlaybackStates.value) {
+    const localTime = Math.max(0, globalTime - Number(state.offsetS || 0))
+    const position = signalRoutePositionAtTime(state, localTime)
+    if (!position) continue
+    const receiver = position.source
+    const lon = Number(receiver?.lon)
+    const lat = Number(receiver?.lat)
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue
+    markers.push({
+      id: `rx-auv-${state.id}`,
+      role: 'receiver',
+      lon,
+      lat,
+      depth: Math.max(0, Number(receiver?.depth) || 0),
+      headingDeg: signalRouteHeadingDeg(state, position.index),
+    })
+  }
+  return markers
+})
+/** 发射端与接收端 AUV 合并，交给地形视图统一绘制。 */
+const allAuvMarkers = computed(() => {
+  const markers = []
+  if (signalPlaybackMode.value && signalPlaybackRoutes.value.length) {
+    markers.push(...signalAuvMarkers.value.map(marker => ({ ...marker, role: 'source' })))
+  }
+  markers.push(...receiverAuvMarkers.value)
+  return markers
+})
 const activeSignalFieldPanels = computed(() => signalPlaybackActiveFields.value
   .filter(field => field.showPanel !== false)
   .map((field, index) => {
@@ -3669,7 +3778,7 @@ function captureWorkspaceSnapshot() {
     calcParams: calcParams.value,
     noiseParams: noiseParams.value,
     receiverArrayMarker: receiverArrayMarker.value,
-    measurementPoints: measurementPoints.value.map(point => ({ ...point })),
+    measurementRoutes: serializeMeasurementRoutes(),
     activeMeasurementId: activeMeasurementId.value,
     hydrophonePlaced: hydrophonePlaced.value,
     signalControls: Object.fromEntries(
@@ -3724,17 +3833,12 @@ async function applyWorkspaceSnapshot(snapshot) {
     Object.assign(noiseParams.value, snapshot.noiseParams)
   }
   receiverArrayMarker.value = snapshot.receiverArrayMarker || null
-  if (Array.isArray(snapshot.measurementPoints) && snapshot.measurementPoints.length) {
-    measurementPoints.value = snapshot.measurementPoints
-      .filter(point => Number.isFinite(Number(point?.lon)) && Number.isFinite(Number(point?.lat)))
-      .map(point => ({
-        id: String(point.id || newMeasurementPointId()),
-        lon: Number(point.lon),
-        lat: Number(point.lat),
-        depthM: Math.max(0, Number(point.depthM) || 30),
-      }))
-    const active = measurementPoints.value.find(point => point.id === String(snapshot.activeMeasurementId || ''))
-    activeMeasurementId.value = active ? active.id : (measurementPoints.value[0]?.id || '')
+  if (restoreMeasurementRoutes(snapshot)) {
+    const active = measurementPointState.routes.find(route => route.id === String(snapshot.activeMeasurementId || ''))
+    if (active) selectMeasurementRoute(active.id)
+    const selected = activeMeasurementPoint()
+    if (selected) receiverArrayMarker.value = { ...selected }
+  } else if (snapshot.receiverArrayMarker) {
     const selected = activeMeasurementPoint()
     if (selected) receiverArrayMarker.value = { ...selected }
   }
@@ -3928,26 +4032,6 @@ const noiseResultMeta = computed(() => {
 })
 
 const viewerReady = ref(false)
-/** 全球视图 Windy 气象图层：独立嵌入地图，中心/层级跟随数字地球相机。 */
-const windyGlobeVisible = ref(false)
-const windyGlobeView = ref({ lat: 20, lon: 120, zoom: 4 })
-const windyGlobeForecastTime = computed(() => String(currentWeatherNoiseFrame.value?.time || ''))
-function syncWindyGlobeView() {
-  const camera = viewer?.camera
-  if (!camera?.positionWC || !Cesium?.Cartographic) return
-  const cartographic = Cesium.Cartographic.fromCartesian(camera.positionWC)
-  if (!cartographic) return
-  const height = Math.max(1000, Number(cartographic.height) || 0)
-  windyGlobeView.value = {
-    lat: Cesium.Math.toDegrees(cartographic.latitude),
-    lon: Cesium.Math.toDegrees(cartographic.longitude),
-    zoom: Math.max(2, Math.min(8, Math.log2((2 * Math.PI * 6378137) / height))),
-  }
-}
-function toggleWindyGlobePanel() {
-  windyGlobeVisible.value = !windyGlobeVisible.value
-  if (windyGlobeVisible.value) syncWindyGlobeView()
-}
 const webgl2Supported = ref(null)
 const loading = ref(false)
 const loadingMessage = ref('')
@@ -5317,7 +5401,7 @@ function refreshPickMarkers() {
   // 只有真正布设过测量点才显示接收标识；打开“测量航迹设置”本身不再凭空出现默认点。
   const hasReceiver = hydrophonePlaced.value
     || Boolean(receiverArrayMarker.value)
-    || measurementPoints.value.length > 0
+    || measurementRoutes.value.length > 0
   const showReceiver = !has2dResult && (
     hasReceiver || (show && analysisMode.value === '2d')
   )
@@ -5383,28 +5467,50 @@ function pickHydrophoneLocation(point) {
 /** 测量编辑：拖动或参数卡片更新测量点的经纬度/测量深度。 */
 function updateHydrophonePosition(patch = {}) {
   if (!patch || typeof patch !== 'object') return false
-  const current = receiverArrayMarker.value || {}
-  const lon = Number(patch.lon ?? current.lon ?? calcParams.value.receiverX)
-  const lat = Number(patch.lat ?? current.lat ?? calcParams.value.receiverY)
+  const patchRouteId = String(patch.routeId || '')
+  const patchIndex = Number(patch.index)
+  const route = patchRouteId
+    ? measurementPointState.routes.find(item => item.id === patchRouteId)
+    : null
+  const hasTarget = Boolean(
+    route && Number.isInteger(patchIndex) && patchIndex >= 0 && route.points[patchIndex],
+  )
+  const targetPoint = hasTarget ? route.points[patchIndex] : null
+  // 仅修改测量航线航速（第一个测量点参数卡）时不动点位置。
+  if (patchRouteId && patch.speedKn != null && patch.depthM == null && patch.lon == null && patch.lat == null) {
+    return updateMeasurementRouteSpeed(patchRouteId, patch.speedKn)
+  }
+  const marker = receiverArrayMarker.value || {}
+  // 有明确目标点时以该点自身经纬度/深度为缺省，避免只改深度时被拉到别的点。
+  const fallback = targetPoint || marker
+  const lon = Number(patch.lon ?? fallback.lon ?? calcParams.value.receiverX)
+  const lat = Number(patch.lat ?? fallback.lat ?? calcParams.value.receiverY)
   if (!Number.isFinite(lon) || !Number.isFinite(lat)) return false
   const depthRaw = Number(
     patch.depthM
+      ?? fallback.depthM
       ?? signalTransmissionControls.receiverDepthM
-      ?? current.depthM
       ?? noiseParams.value.depth
       ?? 30
   )
   const depth = Math.max(0.01, Number.isFinite(depthRaw) ? depthRaw : 30)
+  let markerId = fallback.id || marker.id || ''
+  if (hasTarget) {
+    updateMeasurementPointPosition(patchRouteId, patchIndex, { lon, lat })
+    updateMeasurementPointDepth(depth, patchRouteId, patchIndex)
+    markerId = targetPoint.id || markerId
+  }
   receiverArrayMarker.value = {
-    ...current,
+    ...marker,
+    id: markerId,
     lon: Number(lon.toFixed(6)),
     lat: Number(lat.toFixed(6)),
     depthM: depth,
-    rangeM: Number.isFinite(Number(current.rangeM))
-      ? Number(current.rangeM)
+    rangeM: Number.isFinite(Number(marker.rangeM))
+      ? Number(marker.rangeM)
       : Math.max(0, Number(routeDistanceNm.value) * 1852),
-    bearingDeg: Number.isFinite(Number(current.bearingDeg))
-      ? Number(current.bearingDeg)
+    bearingDeg: Number.isFinite(Number(marker.bearingDeg))
+      ? Number(marker.bearingDeg)
       : (Number(routeBearingDeg.value) || 0),
   }
   signalTransmissionControls.receiverDepthM = depth
@@ -5712,15 +5818,37 @@ async function runSignalTransmission() {
     errorText.value = error?.message || String(error)
     return false
   }
-  // 多测量点：优先提交全部测量点；没有列表时退回当前单个接收点。
-  const receiverList = (measurementPoints.value.length
-    ? measurementPoints.value
+  // 接收端现在是多条测量航线：每条航线按自身航迹运动，后端据此计算双端运动信道。
+  const receiverRouteList = measurementRoutes.value
+    .filter(route => route.points.length)
+    .map(route => ({
+      id: String(route.id),
+      // 测量起始时间：后端据此让接收端 AUV 与发射时间对齐运动。
+      transmit_time: normalizeTransmitTimeString(route.transmitTime) || String(calcParams.value.time || ''),
+      // 每条测量航线自身的接收端航速。
+      speed_kn: Number(route.speedKn) > 0 ? Number(route.speedKn) : fallbackSpeedKn,
+      points: route.points
+        .map(point => ({
+          lon: Number(point.lon),
+          lat: Number(point.lat),
+          depth_m: Math.max(0.01, Number(point.depthM) || receiverDepth),
+        }))
+        .filter(point => Number.isFinite(point.lon) && Number.isFinite(point.lat)),
+    }))
+    .filter(route => route.points.length)
+  const receiverList = (receiverRouteList.length
+    ? receiverRouteList.map(route => ({
+        id: route.id,
+        lon: route.points[0].lon,
+        lat: route.points[0].lat,
+        depth_m: route.points[0].depth_m,
+      }))
     : [{ id: activeMeasurementId.value || 'primary', lon: receiverLon, lat: receiverLat, depthM: receiverDepth }])
     .map(point => ({
       id: String(point.id || ''),
       lon: Number(point.lon),
       lat: Number(point.lat),
-      depth_m: Math.max(0.01, Number(point.depthM) || receiverDepth),
+      depth_m: Math.max(0.01, Number(point.depth_m ?? point.depthM) || receiverDepth),
     }))
     .filter(point => Number.isFinite(point.lon) && Number.isFinite(point.lat))
   const waterDepth = Math.max(1000, maxSourceDepth + 100, receiverDepth + 100)
@@ -5760,6 +5888,7 @@ async function runSignalTransmission() {
   const primaryTransmitTime = normalizeTransmitTimeString(primaryRoute?.transmitTime) || calcParams.value.time
   const signalRequest = {
     channel_mode: 'waypoint',
+    time_varying_channel_model: signalTransmissionControls.timeVaryingChannelModel,
     waypoint_spacing_m: signalArrivalSpacingM.value,
     vessel_speed_kn: fallbackSpeedKn,
     request_id: requestId,
@@ -5797,6 +5926,9 @@ async function runSignalTransmission() {
     receiver_depth_m: receiverDepth,
     // 多测量点：[{ lon, lat, depth_m }]；单点字段仍保留兼容。
     receivers: receiverList,
+    // 多测量航线：接收端沿各自航线运动，后端据此建立发射/接收双端运动信道。
+    receiver_routes: receiverRouteList,
+    receiver_speed_kn: fallbackSpeedKn,
     water_depth_m: waterDepth,
     depression_angle_deg: depression,
     elevation_angle_deg: elevation,
@@ -11204,9 +11336,9 @@ input[type='range']:disabled {
 .terrain-slice-window :deep(.rp-head) { display: none; }.terrain-slice-window :deep(.ray-profile) { border: 0; border-radius: 0; }
 @media(max-height: 780px) { .terrain-profile-window { top: 340px; max-height: calc(100% - 375px); } }
 @media(max-width: 1050px) { .terrain-slice-window { right: 10px; width: min(540px, 66%); }.terrain-profile-window { right: 10px; width: 240px; }.terrain-window-dock-item { min-width: 180px; } }
-.windy-globe-toggle { position: absolute; right: 18px; top: 86px; z-index: 23; height: 28px; padding: 0 11px; color: #8fd8ef; border: 1px solid #2d6d86; border-radius: 5px; background: #071d2ce8; font: 600 10px 'Microsoft YaHei', sans-serif; letter-spacing: 0.4px; cursor: pointer; }
-.windy-globe-toggle.active, .windy-globe-toggle:hover { color: #061922; border-color: #55e4ff; background: #55e4ff; }
-@media(max-width: 720px) { .windy-globe-toggle { right: 8px; top: 74px; } }
+.wind-field-toggle { position: absolute; right: 18px; top: 86px; z-index: 23; height: 28px; padding: 0 11px; color: #8fd8ef; border: 1px solid #2d6d86; border-radius: 5px; background: #071d2ce8; font: 600 10px 'Microsoft YaHei', sans-serif; letter-spacing: 0.4px; cursor: pointer; }
+.wind-field-toggle.active, .wind-field-toggle:hover { color: #061922; border-color: #55e4ff; background: #55e4ff; }
+@media(max-width: 720px) { .wind-field-toggle { right: 8px; top: 74px; } }
 </style>
 
 <style scoped>

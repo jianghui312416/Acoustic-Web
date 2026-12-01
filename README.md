@@ -98,6 +98,47 @@ VITE_API_TIMEOUT_MS=120000
 环境地址不写进组件或提交到仓库。`api/httpClient.js` 处理网络、JSON 和超时，
 `api/soundFieldApi.js` 处理声场门户的 SN、Plugin、ResultCode 和业务错误。
 
+## 数字地球底图（卫星影像）
+
+底图由 `src/config/baseMap.js` 统一解析，全部在 `.env.local` 里改，不需要动代码。
+
+| `VITE_MAP_PROVIDER` | 说明 |
+| --- | --- |
+| `mapbox` | Mapbox Static Tiles，需要 `VITE_MAPBOX_TOKEN` |
+| `maptiler` | MapTiler Maps，需要 `VITE_MAPTILER_KEY`，国内通常比 Mapbox 稳 |
+| `arcgis` | ArcGIS World Imagery，免 Key（默认） |
+| `osm` | OpenStreetMap 标准图 |
+| `custom` | 使用 `VITE_BASE_MAP_URL` 的任意 XYZ 模板，模板里的 `{token}` 会替换成密钥 |
+| `none` | 不加载底图 |
+
+留空时自动判断：Mapbox token > MapTiler key > `VITE_BASE_MAP_URL` > ArcGIS。
+地图都以 `ImageryLayer` 挂到 GeoVis 地球上，WGS84 与声源经纬度直接对齐。
+
+### 换成 Google 地图那样的“卫星 + 地名”效果
+
+1. 在 https://console.mapbox.com/account/access-tokens/ 创建一个公开 token（建议加 URL 限制）。
+2. 在 `.env.local` 中设置：
+
+```dotenv
+VITE_MAP_PROVIDER=mapbox
+VITE_MAPBOX_TOKEN=pk.你的公开token
+VITE_MAPBOX_STYLE=satellite-streets-v12
+VITE_BASE_MAP_MAX_LEVEL=18
+```
+
+3. 重启 `npm run dev`。
+
+- `satellite-streets-v12`：卫星影像叠加国界、道路、地名注记，接近 Google 地图的卫星视图。
+- `satellite-v9`：只要纯卫星影像，不要任何注记。
+- MapTiler 对应 `VITE_MAPTILER_MAP_ID=hybrid`（卫星 + 注记）或 `satellite`（纯卫星）。
+
+注意：
+
+- `VITE_` 变量会被打进前端包，token 属于公开 token，务必在服务商控制台设置 URL 限制，不要放私有 token。
+- 本地瓦片（`public/tiles*`）只有 0–7 级，继续用本地瓦片时保留 `VITE_BASE_MAP_MAX_LEVEL=7`；换成在线卫星要改成 18 或删掉，否则缩放会被卡在 7 级。
+- 高德/腾讯是 GCJ-02 火星坐标，与声源经纬度会有偏移；需要精确对位请用 ArcGIS / Mapbox / MapTiler / 天地图。
+- 天地图这类带 `tk` 参数的 WMTS，可写成 `custom` 模板并用 `{token}` 占位，密钥只放 `.env.local`。
+
 ## 区域地形与声场悬浮窗口
 
 - 第一次点击地形图标自动加载当前声源附近的区域，左下角保留可移动、缩放选框的缩略图；右侧箭头可隐藏或恢复缩略图。
@@ -123,3 +164,39 @@ VITE_API_TIMEOUT_MS=120000
 默认区域宽高约为声场直径的三倍，保留周围地形，不改变计算传播距离或压缩声场坐标。
 地形请求在主图和缩略图之间共用最多 4 个并发连接；失败瓦片自动重试一次，区域仍失败则最多回退两级分辨率。
 较低分辨率会在地形标题中标明。新区域未成功加载时不将新声场叠加到旧区域，避免裁剪后铺满旧选框。
+
+## 全球风场（本机 ERA5）
+
+数字地球右侧原来的 Windy 气象入口已替换为「风场」控制组件。风场是叠加在 GeoVis
+地球上的 GPU 粒子图层，不再嵌入第二个 WebGL 地图，因此不会和数字地球争用
+WebGL 上下文。
+
+- 渲染引擎移植自 [hongfaqiu/cesium-wind-layer](https://github.com/hongfaqiu/cesium-wind-layer)
+  （MIT），放在 `src/modules/wind/engine/`，保留 `WindLayer` 的参数命名；针对
+  GeoVis 1.73 改写了着色器版本、深度遮挡和按需渲染逻辑。
+- 数据直接读取本机 ERA5 10 m 风场 NetCDF（与天气和环境噪声使用同一批
+  `ERA5-10m-*_ws.nc` 文件），取 `u10`/`v10`；按相机可见范围只请求当前
+  bbox（含极区和边缘余量），整球视野用 2°，拉近后自动切到 1°/0.5°/0.25°，
+  不再每次加载整球高分辨率网格。
+- 服务端把区域网格裁剪出来，翻转为「南纬 → 北纬」；整球视图补齐 180° 接缝。
+  相机移动结束后 0.7 s 才重新请求，避免拖动时抖动。
+- 开发环境由 Vite 中间件 `/api/era5/wind` 调用 Python/h5py 读取；`npm run
+  package:dist` 生成的 `serve_dist.py` 同样提供该接口，不需要外网。
+- 面板可切换 ERA5 时次（来自本机文件列表）、粒子数量、动画速度、拖尾长度和
+  色标；网格精度随视野自动变化；图层关闭后停止连续渲染请求。
+
+配置项（`.env.example` 末尾）：
+
+```dotenv
+# 本机 ERA5 10 m 风场目录
+ERA5_WIND_DIR=D:\JD\HYdata
+# 可选：读取 NetCDF 的 Python（需要 h5py/numpy）；留空复用 GEBCO_PYTHON
+# ERA5_PYTHON=D:\Acoustic-Backend\.venv\Scripts\python.exe
+# 前端风场接口，默认同源
+VITE_ERA5_WIND_URL=/api/era5/wind
+```
+
+文件名需匹配 `ERA5-10m-YYYYMMDD_HH_0000_ws.nc`，文件内变量为 `u10`、`v10`。
+`serve_dist.py` 可用 `--era5-dir` 指定其他目录。
+
+地形缩略图里的 Windy 天气层未改动；本次只替换全球视图右侧的 Windy 面板。

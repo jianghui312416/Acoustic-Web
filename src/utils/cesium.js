@@ -9,7 +9,7 @@
  * 复用同一套 API，因此体渲染 / 声线 / 方位指针等无需改动数据渲染逻辑。
  */
 import { installTerrainWorkerCompatibility } from './terrainWorkerCompatibility.js'
-import { baseMapUrlTemplate, baseMapMaxLevel } from '../config/baseMap.js'
+import { resolveBaseMapConfig, baseMapMaxLevel } from '../config/baseMap.js'
 const Cesium = window.GeoVis
 
 // GeoVis 静态资源（Workers/Assets）基路径，与 public/ 下目录对应
@@ -110,19 +110,98 @@ export function createCesiumViewer(container, options = {}) {
   if (options.starSkyBox !== false) installStarSkyBox(e.scene)
   if (options.assignGlobal !== false) window.earth = e
 
-  // 影像底图（默认在线 XYZ 瓦片，可用 options.baseMapUrl 或 VITE_BASE_MAP_URL 覆盖）
-  const baseMapUrl = options.baseMapUrl || baseMapUrlTemplate()
-  if (options.baseMap !== false && baseMapUrl) {
-    try {
-      const provider = new Cesium.UrlTemplateImageryProvider({
-        url: baseMapUrl,
-        tilingScheme: new Cesium.WebMercatorTilingScheme(),
-        minimumLevel: 0,
-        maximumLevel: options.baseMapMaxLevel || baseMapMaxLevel(),
-      })
-      e.imageryLayers.addImageryProvider(provider)
-    } catch (error) {
-      console.warn('[GeoVis] 影像底图加载失败，回退为纯色球体：', error?.message ?? error)
+  // 影像底图：服务商 / 样式 / 密钥都在 config/baseMap.js 中解析，
+  // 通过 .env.local 的 VITE_MAP_PROVIDER、VITE_MAPBOX_TOKEN 等变量切换。
+  const baseMap = options.baseMapUrl
+    ? {
+        layers: [{
+          id: 'options',
+          url: options.baseMapUrl,
+          maximumLevel: options.baseMapMaxLevel || baseMapMaxLevel(),
+          attribution: '',
+        }],
+        warnings: [],
+      }
+    : resolveBaseMapConfig()
+  for (const warning of baseMap.warnings) console.warn('[GeoVis] 底图配置：', warning)
+  if (options.baseMap !== false) {
+    const baseMapLayers = []
+    for (const layer of baseMap.layers) {
+      try {
+        const provider = new Cesium.UrlTemplateImageryProvider({
+          url: layer.url,
+          tilingScheme: new Cesium.WebMercatorTilingScheme(),
+          minimumLevel: layer.minimumLevel ?? 0,
+          maximumLevel: layer.maximumLevel,
+          // 天地图等 WMTS/XYZ 服务用 {s} 轮换 t0~t7 子域名。
+          subdomains: layer.subdomains,
+          // 注记图层是带透明的 PNG，需要让 Cesium 按 alpha 混合。
+          hasAlphaChannel: layer.hasAlphaChannel === true,
+          credit: layer.attribution && Cesium.Credit ? new Cesium.Credit(layer.attribution) : undefined,
+        })
+        const imageryLayer = e.imageryLayers.addImageryProvider(provider)
+        // 天地图注记图层可单独调透明度；底图图层默认 1。
+        if (layer.alpha !== undefined) imageryLayer.alpha = layer.alpha
+        if (layer.role === 'label') imageryLayer.show = true
+        baseMapLayers.push(imageryLayer)
+      } catch (error) {
+        console.warn('[GeoVis] 影像底图加载失败：', error?.message ?? error)
+      }
+    }
+
+    // GeoVis 初始化后可能异步追加一个内置默认影像层（部分环境带“未授权”水印），
+    // 它会压在 .env 配置的底图之上。这里只在启动后的短时间窗口内把配置底图
+    // 重新置顶，之后不再干预，避免影响风场标量图层等后来添加的影像层顺序。
+    const raiseBaseMapLayers = () => {
+      for (const visualLayer of baseMapLayers) {
+        try {
+          e.imageryLayers.raiseToTop(visualLayer)
+        } catch {
+          /* 图层可能已被移除。 */
+        }
+      }
+    }
+    raiseBaseMapLayers()
+    const collection = e.imageryLayers
+    const isConfiguredImagery = (layer) => {
+      const provider = layer?.imageryProvider
+      if (!provider) return false
+      // 配置底图使用 UrlTemplateImageryProvider，风场标量图层使用
+      // SingleTileImageryProvider；两者都保留。
+      if (Cesium.UrlTemplateImageryProvider && provider instanceof Cesium.UrlTemplateImageryProvider) return true
+      if (Cesium.SingleTileImageryProvider && provider instanceof Cesium.SingleTileImageryProvider) return true
+      return Boolean(provider.url || provider._resource?._url || provider._url || provider._resource?.url)
+    }
+    const hideDefaultImagery = () => {
+      if (!collection) return
+      for (let i = 0; i < collection.length; i += 1) {
+        const layer = collection.get(i)
+        if (isConfiguredImagery(layer)) continue
+        // GeoVis 内置默认影像层（通常无 URL，部分环境带“未授权”水印）。
+        // .env 已显式选择底图，直接隐藏它，但保留图层对象，避免破坏
+        // GeoVis 内部对默认影像层的引用导致球体不渲染。
+        try {
+          layer.show = false
+        } catch {
+          /* 图层可能已被移除。 */
+        }
+      }
+    }
+    // 内置层可能在 Earth 构造时或若干帧后异步出现，启动窗口内定期隐藏；
+    // 之后若再出现，下面的 layerAdded 监听会继续隐藏。
+    hideDefaultImagery()
+    const defaultHideTimer = setInterval(hideDefaultImagery, 500)
+    setTimeout(() => clearInterval(defaultHideTimer), 15000)
+    if (collection?.layerAdded?.addEventListener) {
+      const onLayerAdded = (addedLayer) => {
+        if (isConfiguredImagery(addedLayer)) return
+        try {
+          addedLayer.show = false
+        } catch {
+          /* 图层可能已被移除。 */
+        }
+      }
+      collection.layerAdded.addEventListener(onLayerAdded)
     }
   }
   // 瓦片尚未加载或加载失败时，避免球体显示为刺眼的纯白。

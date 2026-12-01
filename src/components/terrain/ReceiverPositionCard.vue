@@ -5,6 +5,18 @@
       <button type="button" aria-label="关闭测量点参数" title="关闭" @click="$emit('close')">×</button>
     </header>
     <div class="fields">
+      <label v-if="showSpeed">
+        <span>航速 (kn)</span>
+        <input
+          :value="speedKn"
+          type="number"
+          min="0.1"
+          max="60"
+          step="0.1"
+          :disabled="disabled"
+          @change="updateNumber('speedKn', $event, 0.1, 60)"
+        />
+      </label>
       <label>
         <span>测量深度 (m)</span>
         <input
@@ -13,6 +25,7 @@
           min="0"
           max="20000"
           step="1"
+          :disabled="disabled"
           @change="updateNumber('depthM', $event, 0, 20000)"
         />
       </label>
@@ -24,6 +37,7 @@
           min="-180"
           max="180"
           step="0.000001"
+          :disabled="disabled"
           @change="updateNumber('lon', $event, -180, 180)"
         />
       </label>
@@ -35,6 +49,7 @@
           min="-90"
           max="90"
           step="0.000001"
+          :disabled="disabled"
           @change="updateNumber('lat', $event, -90, 90)"
         />
       </label>
@@ -48,17 +63,29 @@ import { computed } from 'vue'
 const props = defineProps({
   receiver: { type: Object, required: true },
   position: { type: Object, default: () => ({}) },
+  /** 仅在测量航线第一个点显示航速（作用于整条接收航线）。 */
+  showSpeed: { type: Boolean, default: false },
+  disabled: { type: Boolean, default: false },
 })
 const emit = defineEmits(['close', 'update'])
 
 const lon = computed(() => Number(props.receiver?.lon))
 const lat = computed(() => Number(props.receiver?.lat))
 const depth = computed(() => Math.max(0, Number(props.receiver?.depthM) || 0))
+const speedKn = computed(() => {
+  const value = Number(props.receiver?.speedKn)
+  return Number.isFinite(value) ? value : 20
+})
 
 function updateNumber(key, event, min, max) {
+  if (props.disabled) return
   const number = Number(event.target.value)
   if (!Number.isFinite(number)) {
-    event.target.value = String(key === 'depthM' ? depth.value : key === 'lon' ? lon.value : lat.value)
+    event.target.value = String(
+      key === 'depthM' ? depth.value
+        : key === 'speedKn' ? speedKn.value
+          : key === 'lon' ? lon.value : lat.value,
+    )
     return
   }
   const clamped = Math.min(max, Math.max(min, number))

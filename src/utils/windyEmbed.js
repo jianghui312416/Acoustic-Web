@@ -8,6 +8,26 @@ export const WINDY_OVERLAYS = Object.freeze([
   Object.freeze({ id: 'radar', label: '雷达' }),
 ])
 
+/** Windy embed2 使用 256px 瓦片计算缩放级别。 */
+export const WINDY_TILE_SIZE = 256
+
+/**
+ * 让一段经度范围正好铺满 iframe 的像素宽度所需的 Windy/Leaflet zoom。
+ *
+ * 世界在 zoom z 时宽度为 `tileSize * 2^z` 像素，因此：
+ *   widthPx / spanDeg * 360 = tileSize * 2^z
+ *   z = log2((360 / spanDeg) * (widthPx / tileSize))
+ *
+ * 旧实现只算 `log2(360 / spanDeg)`，相当于假设 iframe 宽 256px；
+ * 实际缩略图 iframe 宽约 650px，Windy 会被缩小约 2.5 倍（显示范围偏大）。
+ */
+export function windyZoomForSpan(spanDeg, widthPx, tileSize = WINDY_TILE_SIZE) {
+  const span = Math.max(1e-6, Number(spanDeg) || 0)
+  const width = Math.max(1, Number(widthPx) || 0)
+  const tile = Math.max(1, Number(tileSize) || WINDY_TILE_SIZE)
+  return Math.log2((360 / span) * (width / tile))
+}
+
 /** 生成 Windy embed2 地址；缩略图和全球视图共用同一套图层。 */
 export function windyForecastParts(value) {
   const match = String(value || '').match(/(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}))?/)

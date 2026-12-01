@@ -87,6 +87,7 @@ import {
   mercatorY,
   moveTerrainBounds,
   normalizeLongitude,
+  offsetTileColumn,
   panThumbView,
   resizeTerrainBounds,
   lonLatToWorldPoint,
@@ -97,7 +98,7 @@ import {
 import { inverseMercatorY } from '@/utils/terrainPreview.js'
 import { aisMonitorState } from '@/modules/ais/aisMonitorStore.js'
 import { baseMapUrlTemplate, baseMapMaxLevel, buildTileUrl } from '@/config/baseMap.js'
-import { WINDY_OVERLAYS, buildWindyEmbedUrl } from '@/utils/windyEmbed.js'
+import { WINDY_OVERLAYS, buildWindyEmbedUrl, windyZoomForSpan } from '@/utils/windyEmbed.js'
 import { currentWeatherNoiseFrame, weatherNoiseState } from '@/modules/weather/weatherNoiseStore.js'
 import WindyLayerLegend from '@/components/weather/WindyLayerLegend.vue'
 
@@ -132,6 +133,11 @@ const windyReady = ref(false)
 const windyOverlay = ref('wind')
 const windySrc = ref('')
 let windyTimer = 0
+// 与 .thumb-windy 的样式保持一致：向上偏移 30px 隐藏 Windy 顶部标识，
+// 底部多留 92px 隐藏时间轴/推广条。iframe 的 map 区域 = 容器高度。
+const WINDY_CHROME_TOP = 30
+const WINDY_CHROME_BOTTOM = 92
+const WINDY_CHROME_HEIGHT = WINDY_CHROME_TOP + WINDY_CHROME_BOTTOM
 const windyActive = computed(() => props.active && windyEnabled.value && windyReady.value)
 /** 与“天气与环境噪声”的预报时间滑杆共用同一帧时间。 */
 const windyForecastTime = computed(() => String(currentWeatherNoiseFrame?.value?.time || ''))
@@ -159,14 +165,21 @@ function windyEmbedUrl() {
   const centerLon = normalizeLongitude(((view.x0 + view.x1) / 2) * 360 - 180 + thumbLonOffset.value)
   const centerLat = inverseMercatorY((view.y0 + view.y1) / 2)
   const spanDeg = Math.max(1e-6, (view.x1 - view.x0) * 360)
-  const zoom = Math.max(2, Math.min(10, Math.log2(360 / spanDeg)))
+  // 按 iframe 实际像素宽度换算 zoom：缩略图宽度会随窗口变化，
+  // 不能再用固定的 650×450，否则 Windy 的显示范围与画布不一致。
+  const rect = mapEl.value?.getBoundingClientRect?.()
+  const width = Math.max(240, Math.round(rect?.width || 650))
+  const mapHeight = Math.max(180, Math.round(rect?.height || width / 2))
+  const zoom = Math.max(2, Math.min(11, windyZoomForSpan(spanDeg, width)))
   return buildWindyEmbedUrl({
     lat: centerLat,
     lon: centerLon,
     zoom,
     overlay: windyOverlay.value,
-    width: 650,
-    height: 450,
+    width,
+    // 请求的 iframe 高度 = 可见 map 高度 + 被裁掉的顶/底 UI，
+    // 这样 Windy 内部地图区域与画布的宽高比一致。
+    height: mapHeight + WINDY_CHROME_HEIGHT,
     forecastTime: windyForecastTime.value,
   })
 }
@@ -491,7 +504,9 @@ function drawTileLayer(ctx, width, height, view) {
   const tileHeight = (1 / tileCount) / spanY * height
   for (let y = firstY; y <= lastY; y += 1) {
     for (let x = firstX; x <= lastX; x += 1) {
-      const wrappedX = ((x % tileCount) + tileCount) % tileCount
+      // 跨日界线时视图整体平移了 180°，瓦片列号要补半张世界图，否则
+      // 180° 附近的选择框会显示 0° 附近（如北非）的陆地图。
+      const wrappedX = offsetTileColumn(x, tileCount, thumbLonOffset.value)
       const key = `${zoom}/${wrappedX}/${y}`
       const image = tileCache.get(key)
       if (!image) {

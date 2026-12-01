@@ -19,3 +19,14 @@ export function apiTimeoutMs() {
   const configured = Number(runtimeEnv().VITE_API_TIMEOUT_MS)
   return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_API_TIMEOUT_MS
 }
+
+/** 本机 ERA5 风场代理地址；默认走同源 /api/era5/wind。 */
+export function era5WindUrl() {
+  return String(runtimeEnv().VITE_ERA5_WIND_URL || '/api/era5/wind').trim() || '/api/era5/wind'
+}
+
+/** 本机 HYCOM 表层海流代理地址；默认走同源 /api/hycom/current。 */
+export function hycomCurrentUrl() {
+  return String(runtimeEnv().VITE_HYCOM_CURRENT_URL || '/api/hycom/current').trim()
+    || '/api/hycom/current'
+}

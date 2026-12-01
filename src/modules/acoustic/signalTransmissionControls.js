@@ -3,6 +3,7 @@ import { reactive } from 'vue'
 export const SIGNAL_TYPES = Object.freeze(['cw', 'lfm', 'fsk', 'bpsk', 'ofdm'])
 export const TRANSMIT_MODES = Object.freeze(['single', 'periodic'])
 export const PULSE_ENVELOPES = Object.freeze(['tukey', 'rect', 'hann', 'hamming', 'gaussian'])
+export const TIME_VARYING_CHANNEL_MODELS = Object.freeze(['waypoint', 'grid_waymark'])
 
 export const signalTransmissionControls = reactive({
   sourceLevelDb: 190,
@@ -22,6 +23,8 @@ export const signalTransmissionControls = reactive({
   /** 默认航速 20 kn，可手动修改；选择 AIS 船舶时以 AIS 航速为准。 */
   vesselSpeedKn: 20,
   propagationModel: 'bellhop',
+  /** 时变信道构建：保留现有 Waypoint，并可选择论文 Grid Waymark。 */
+  timeVaryingChannelModel: 'waypoint',
   /** 到达结构计算间隔（海里）；后端在相邻间隔间插值。 */
   arrivalSpacingNm: 1,
   arrivalBeamCount: 1001,
@@ -142,6 +145,9 @@ export function normalizeSignalTransmissionControls(controls = signalTransmissio
   controls.simulationDurationS = Number.isFinite(duration) ? Math.min(300, Math.max(0.1, duration)) : 30
   // 信号到达结构固定采用 Bellhop arrivals；声场模型由“仿真配置”独立决定。
   controls.propagationModel = 'bellhop'
+  controls.timeVaryingChannelModel = TIME_VARYING_CHANNEL_MODELS.includes(
+    controls.timeVaryingChannelModel,
+  ) ? controls.timeVaryingChannelModel : 'waypoint'
   controls.arrivalBeamCount = Number.isFinite(arrivalBeamCount) ? Math.round(Math.min(100001, Math.max(1, arrivalBeamCount))) : 2001
   // 后端 continuous_transmission 限制 1–18520 m；0.1–10 海里对应这个范围。
   controls.arrivalSpacingNm = Number.isFinite(arrivalSpacingNm)

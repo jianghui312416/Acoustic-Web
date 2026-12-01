@@ -17,7 +17,7 @@
             @change="$emit('select-receiver', $event.target.value)"
           >
             <option v-for="(receiver, index) in receivers" :key="receiver.id || index" :value="receiver.id">
-              接收器 {{ index + 1 }}
+              {{ receiver.label || `接收器 ${index + 1}` }}
             </option>
           </select>
           <button type="button" title="最小化时域波形" aria-label="最小化时域波形" @click="$emit('minimize-waveform')">−</button>
@@ -74,7 +74,7 @@
             @change="$emit('select-receiver', $event.target.value)"
           >
             <option v-for="(receiver, index) in receivers" :key="receiver.id || index" :value="receiver.id">
-              接收器 {{ index + 1 }}
+              {{ receiver.label || `接收器 ${index + 1}` }}
             </option>
           </select>
           <button type="button" title="最小化时频图" aria-label="最小化时频图" @click="$emit('minimize-spectrogram')">−</button>

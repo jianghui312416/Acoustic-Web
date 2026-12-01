@@ -41,17 +41,12 @@ function appendSignalPayload(previous, chunk) {
           psd_db: spec.psd_db.map((row, i) => [...old.psd_db[i], ...row]) }
       : spec
   }
-  const cutoff = Math.max(0, chunk.available_until_s - 300)
-  for (const wave of Object.values(result.waveforms)) {
-    const first = wave.time_s.findIndex(t => t >= cutoff)
-    if (first > 0) { wave.time_s = wave.time_s.slice(first); wave.values = wave.values.slice(first) }
-  }
+  // 保留整段连续结果，供时频图/时域图从头完整回放；不再按 300 s 滚动裁剪，
+  // 否则 available_from_s 会被推到末尾附近，回放只能覆盖最后几个航迹点。
   for (const spec of Object.values(result.spectrograms)) {
-    const first = spec.time_s.findIndex(t => t >= cutoff)
-    if (first > 0) { spec.time_s = spec.time_s.slice(first); spec.psd_db = spec.psd_db.map(row => row.slice(first)) }
     delete spec.dbfs_per_hz
   }
-  result.available_from_s = cutoff
+  result.available_from_s = 0
   return result
 }
 

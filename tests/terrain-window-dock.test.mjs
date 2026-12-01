@@ -68,6 +68,7 @@ test('signal arrival spacing is configurable while the displayed sound field mov
   assert.match(source, /const SIGNAL_ARRIVAL_WAYPOINT_SPACING_M = 1852/)
   assert.match(source, /const signalArrivalSpacingM = computed/)
   assert.match(source, /waypoint_spacing_m: signalArrivalSpacingM\.value/)
+  assert.match(source, /time_varying_channel_model: signalTransmissionControls\.timeVaryingChannelModel/)
   // 多航线播放：所有完成航线各自展开站位，按发射时间排序后逐条进入时间轴。
   assert.match(source, /function buildSignalPlaybackRoutes\(speedKn\)/)
   assert.match(source, /states\.sort\(\(left, right\) => left\.offsetS - right\.offsetS/)

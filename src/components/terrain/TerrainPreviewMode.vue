@@ -76,9 +76,10 @@
       @update-route-signal="updateRouteSignal($event.routeId, $event.patch)"
     />
     <ReceiverPositionCard
-      v-if="receiverEditing && receiver"
-      :receiver="receiver"
+      v-if="receiverEditing && selectedReceiverPoint"
+      :receiver="selectedReceiverPoint"
       :position="receiverCardStyle"
+      :show-speed="receiverSelectedIndex === 0"
       @close="receiverEditing = false"
       @update="onReceiverUpdate"
     />
@@ -155,6 +156,10 @@ import {
   updateTrackPointParams,
   updateTrackPointPosition,
 } from '@/modules/acoustic/trackPointState.js'
+import {
+  finishMeasurementRouteFromDoubleClick,
+  undoLastMeasurementPoint,
+} from '@/modules/acoustic/measurementPointStore.js'
 import { signalTransmissionControls } from '@/modules/acoustic/signalTransmissionControls.js'
 import { simulationControls } from '@/modules/acoustic/simulationControls.js'
 import {
@@ -186,6 +191,8 @@ const props = defineProps({
   receiver: Object,
   /** 全部测量点：[{ id, lon, lat, depthM }]；为空时退回单个 receiver。 */
   receivers: { type: Array, default: () => [] },
+  /** 全部测量航线：[{ id, points: [{ lon, lat, depthM }] }]。 */
+  receiverRoutes: { type: Array, default: () => [] },
   activeReceiverId: { type: String, default: '' },
   receiverPlaced: { type: Boolean, default: false },
   /** 信号传输的声场中心 AUV 模型标记：[{ id, lon, lat, depth, headingDeg }]。 */
@@ -248,6 +255,28 @@ const trackPointCardPoint = computed(() => {
 })
 const receiverEditing = ref(false)
 const receiverAnchor = ref(null)
+const receiverSelectedRouteId = ref('')
+const receiverSelectedIndex = ref(-1)
+/** 当前参数卡对应的测量点：优先使用点选的航线/索引。 */
+const selectedReceiverPoint = computed(() => {
+  const routes = Array.isArray(props.receiverRoutes) ? props.receiverRoutes : []
+  if (routes.length && receiverSelectedRouteId.value) {
+    const route = routes.find(item => String(item.id) === String(receiverSelectedRouteId.value))
+    const point = route?.points?.[receiverSelectedIndex.value]
+    if (point) {
+      return {
+        ...point,
+        routeId: route.id,
+        index: receiverSelectedIndex.value,
+        speedKn: Number(route.speedKn) > 0 ? Number(route.speedKn) : 20,
+      }
+    }
+  }
+  if (props.receiver) {
+    return { ...props.receiver, routeId: '', index: -1 }
+  }
+  return null
+})
 const receiverCardStyle = computed(() => {
   const anchor = receiverAnchor.value
   if (!anchor) return { display: 'none' }
@@ -609,14 +638,19 @@ function draw() {
     source: sceneSource,
     receiver: terrainReceiver.value,
     receivers: props.receivers,
+    receiverRoutes: props.receiverRoutes,
     activeReceiverId: props.activeReceiverId,
     camera: camera.value,
     controls,
     paintTerrain,
     skipPrimaryVolume: primaryRendered,
     skipLayerIds,
-    // AUV 模型精灵加载成功后，信号声场中心由模型代替原来的绿点。
-    showSourceMarkers: !(props.auvMarkers?.length && (auvModel3D.value || auvSprite.value)),
+    // AUV 模型精灵加载成功后，信号声场中心由模型代替原来的绿点；
+    // 接收端 AUV 不是声源，不应因此隐藏声源标记。
+    showSourceMarkers: !(
+      props.auvMarkers?.some(marker => marker?.role !== 'receiver')
+      && (auvModel3D.value || auvSprite.value)
+    ),
     fullResolution: true,
     meshMax: interactionActive ? INTERACTIVE_MESH_SEGMENTS : TERRAIN_MAX_MESH_SEGMENTS,
     rayScene: null,
@@ -728,14 +762,36 @@ function drawTrack() {
     if (projected.length >= 2) {
       ctx.beginPath()
       projected.forEach(({ source }, index) => (index ? ctx.lineTo(source.x, source.y) : ctx.moveTo(source.x, source.y)))
-      ctx.globalAlpha = baseAlpha * 0.28
-      ctx.strokeStyle = color
-      ctx.lineWidth = 7
-      ctx.stroke()
+      // 发射航线与测量航线统一为带方向箭头的虚线。
+      ctx.save()
       ctx.globalAlpha = baseAlpha
       ctx.strokeStyle = color
-      ctx.lineWidth = 2.4
+      ctx.lineWidth = 2.2
+      ctx.setLineDash([8, 5])
       ctx.stroke()
+      ctx.setLineDash([])
+      ctx.fillStyle = color
+      for (let index = 1; index < projected.length; index += 1) {
+        const start = projected[index - 1].source
+        const end = projected[index].source
+        const dx = end.x - start.x
+        const dy = end.y - start.y
+        const length = Math.hypot(dx, dy)
+        if (length < 14) continue
+        const ux = dx / length
+        const uy = dy / length
+        const nx = -uy
+        const ny = ux
+        const x = start.x + dx * 0.58
+        const y = start.y + dy * 0.58
+        ctx.beginPath()
+        ctx.moveTo(x + ux * 7, y + uy * 7)
+        ctx.lineTo(x - ux * 5 + nx * 4, y - uy * 5 + ny * 4)
+        ctx.lineTo(x - ux * 5 - nx * 4, y - uy * 5 - ny * 4)
+        ctx.closePath()
+        ctx.fill()
+      }
+      ctx.restore()
 
       // 距离标注与撤销操作相互独立：只要存在相邻航迹点就常驻显示大圆距离。
       ctx.font = "600 10px 'Microsoft YaHei', sans-serif"
@@ -1214,20 +1270,27 @@ function drawAuvMarkers() {
     const angle = tip && Number.isFinite(tip.x) && Number.isFinite(tip.y)
       ? Math.atan2(tip.y - center.y, tip.x - center.x)
       : 0
-    // 屏幕像素/米：模型实际约 4.5 m 长，缩放到 22–90 px 的标记尺寸。
+    // 屏幕像素/米：模型实际约 4.5 m 长，缩放到可见标记尺寸。
+    // 只用正东方向估算时，侧视若视线接近东西向会把正东投影压成 0，
+    // 导致 AUV 尺寸被钉在最小值、不随滚轮缩放；这里取正东/正北较大值。
     const east = pointAtBearing(lon, lat, 90, 500)
     const eastProjected = project(east.lon, east.lat, -depth)
-    const ppm = eastProjected && Number.isFinite(eastProjected.x)
+    const north = pointAtBearing(lon, lat, 0, 500)
+    const northProjected = project(north.lon, north.lat, -depth)
+    const eastPpm = eastProjected && Number.isFinite(eastProjected.x)
       ? Math.hypot(eastProjected.x - center.x, eastProjected.y - center.y) / 500
       : 0
-    // 按当前缩放的比例尺换算模型像素长度；不再压死在 22–90 px，
-    // 否则放大/缩小地形时 AUV 大小不会跟着变化。
+    const northPpm = northProjected && Number.isFinite(northProjected.x)
+      ? Math.hypot(northProjected.x - center.x, northProjected.y - center.y) / 500
+      : 0
+    const ppm = Math.max(eastPpm, northPpm)
     const lengthPx = clamp(40 * ppm * 8, 20, 4000)
     items.push({
       center,
       angle,
       size: lengthPx / 0.9,
       headingDeg: Number.isFinite(headingDeg) ? headingDeg : 0,
+      role: marker?.role === 'receiver' ? 'receiver' : 'source',
       order: center.order,
     })
   }
@@ -1259,6 +1322,14 @@ function drawAuvMarkers() {
     } else {
       context.rotate(item.angle)
       context.drawImage(sprite, -item.size / 2, -item.size / 2, item.size, item.size)
+    }
+    // 接收端 AUV 加一圈绿色识别环，区别于发射端声源 AUV。
+    if (item.role === 'receiver') {
+      context.strokeStyle = '#41e6c0'
+      context.lineWidth = 1.6
+      context.beginPath()
+      context.arc(0, 0, Math.max(9, item.size * 0.42), 0, Math.PI * 2)
+      context.stroke()
     }
     context.restore()
   }
@@ -1477,7 +1548,33 @@ function focusBounds(next) {
   camera.value = { yaw: 0, pitch: 0.68, zoom: 1, panX: 0, panY: 0 }
   loadTerrain(target)
 }
-defineExpose({ focusBounds })
+/**
+ * 打开测量航线某个航迹点的参数卡；放置新点后由父组件调用，
+ * 与发射航迹“落点即出现参数窗口”的交互保持一致。
+ */
+function openReceiverParam(routeId, index = -1) {
+  const routes = Array.isArray(props.receiverRoutes) ? props.receiverRoutes : []
+  const route = routes.find(item => String(item.id) === String(routeId))
+  const points = route?.points || []
+  if (!points.length) return false
+  const targetIndex = Number.isInteger(Number(index)) && Number(index) >= 0
+    ? Math.min(points.length - 1, Number(index))
+    : points.length - 1
+  const point = points[targetIndex]
+  receiverSelectedRouteId.value = String(route.id)
+  receiverSelectedIndex.value = targetIndex
+  const project = lastScene?.project
+  if (typeof project === 'function') {
+    const projected = project(Number(point?.lon), Number(point?.lat), -Math.max(0, Number(point?.depthM) || 0))
+    if (projected && Number.isFinite(projected.x) && Number.isFinite(projected.y)) {
+      receiverAnchor.value = { x: projected.x, y: projected.y - 12 }
+    }
+  }
+  receiverEditing.value = true
+  scheduleDraw()
+  return true
+}
+defineExpose({ focusBounds, openReceiverParam })
 
 function syncSelectedAisTracking() {
   if (!props.active) return
@@ -1705,13 +1802,25 @@ function pickReceiverMarker(event) {
   const project = lastScene?.project
   const point = canvasPoint(event)
   if (typeof project !== 'function' || !point) return null
-  const list = props.receivers?.length ? props.receivers : (props.receiver ? [props.receiver] : [])
+  const routes = Array.isArray(props.receiverRoutes) ? props.receiverRoutes : []
+  const candidates = []
+  if (routes.length) {
+    routes.forEach(route => {
+      (route?.points || []).forEach((receiver, index) => {
+        candidates.push({ receiver, routeId: String(route.id || ''), index })
+      })
+    })
+  }
+  if (!candidates.length) {
+    const list = props.receivers?.length ? props.receivers : (props.receiver ? [props.receiver] : [])
+    list.forEach(receiver => candidates.push({ receiver, routeId: '', index: -1 }))
+  }
   let best = null
   let bestDistance = Infinity
   // 定位针尖端在 projected，针体在其上方约 20px、宽约 14px。
   // 只命中针体本身，避免在附近空白处拖动屏幕时误抓测量点。
   const halfWidth = 8
-  for (const receiver of list) {
+  for (const { receiver, routeId, index } of candidates) {
     const lon = Number(receiver?.lon)
     const lat = Number(receiver?.lat)
     if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue
@@ -1724,7 +1833,9 @@ function pickReceiverMarker(event) {
     if (distance > bestDistance) continue
     bestDistance = distance
     best = {
-      id: receiver.id || '',
+      id: routeId || receiver.id,
+      routeId,
+      index,
       x: projected.x,
       y: projected.y,
     }
@@ -1734,7 +1845,11 @@ function pickReceiverMarker(event) {
 
 function onReceiverUpdate(patch) {
   if (!patch || typeof patch !== 'object') return
-  emit('receiver-update', patch)
+  emit('receiver-update', {
+    ...patch,
+    routeId: receiverSelectedRouteId.value,
+    index: receiverSelectedIndex.value,
+  })
 }
 
 function onPointerDown(event) {
@@ -1754,28 +1869,36 @@ function onPointerDown(event) {
     if (canvasEl.value) canvasEl.value.style.cursor = 'grabbing'
     return
   }
-  // 打开“测量编辑”时，优先抓住测量点标记进行拖动/参数编辑。
-  if (event.button === 0 && signalTransmissionControls.receiverEditMode
-    && (props.receivers?.length || props.receiver)) {
+  // 点击测量点：打开参数卡；测量编辑打开时同时进入拖动。录入/发射加点时不拦截。
+  if (event.button === 0
+    && !signalTransmissionControls.showReceiver
+    && !trackPointDrawing.value
+    && (props.receiverRoutes?.length || props.receivers?.length || props.receiver)) {
     const hit = pickReceiverMarker(event)
     if (hit) {
       event.preventDefault()
-      canvasEl.value?.setPointerCapture?.(event.pointerId)
+      receiverSelectedRouteId.value = hit.routeId || ''
+      receiverSelectedIndex.value = Number.isInteger(hit.index) ? hit.index : -1
       if (hit.id) emit('receiver-select', hit.id)
       receiverEditing.value = true
       receiverAnchor.value = { x: hit.x, y: hit.y - 12 }
       station.value = null
-      beginInteraction()
-      dragState = {
-        pointerId: event.pointerId,
-        mode: 'receiver',
-        id: hit.id,
-        x: event.clientX,
-        y: event.clientY,
-        startedAt: performance.now(),
-        moved: false,
+      if (signalTransmissionControls.receiverEditMode) {
+        canvasEl.value?.setPointerCapture?.(event.pointerId)
+        beginInteraction()
+        dragState = {
+          pointerId: event.pointerId,
+          mode: 'receiver',
+          id: hit.id,
+          routeId: hit.routeId,
+          index: hit.index,
+          x: event.clientX,
+          y: event.clientY,
+          startedAt: performance.now(),
+          moved: false,
+        }
+        if (canvasEl.value) canvasEl.value.style.cursor = 'grabbing'
       }
-      if (canvasEl.value) canvasEl.value.style.cursor = 'grabbing'
       return
     }
   }
@@ -1865,7 +1988,12 @@ function onPointerMove(event) {
       const rect = canvasEl.value.getBoundingClientRect()
       const picked = pickTerrainPoint(lastScene, event.clientX - rect.left, event.clientY - rect.top)
       if (picked && picked.elevation < 0) {
-        emit('receiver-move', { lon: picked.lon, lat: picked.lat })
+        emit('receiver-move', {
+          lon: picked.lon,
+          lat: picked.lat,
+          routeId: dragState.routeId,
+          index: dragState.index,
+        })
         const depth = Math.max(0, Number(props.receiver?.depthM) || 0)
         const projected = lastScene?.project?.(picked.lon, picked.lat, -depth)
         if (projected && Number.isFinite(projected.x) && Number.isFinite(projected.y)) {
@@ -1930,22 +2058,30 @@ function onPointerUp(event) {
       }
       return
     }
-    // “测量编辑”打开时，右键单击（无论是否点在标记上）撤销最后一个测量位置，
-    // 与航迹点右键撤销保持一致，避免必须精准点中测量点才能删除。
-    if (signalTransmissionControls.receiverEditMode) {
-      const receiverList = Array.isArray(props.receivers) && props.receivers.length
-        ? props.receivers
-        : (props.receiver ? [props.receiver] : [])
-      const lastReceiver = receiverList[receiverList.length - 1] || null
-      if (lastReceiver?.id) {
-        emit('receiver-delete', lastReceiver.id)
+    // 测量航线录入中：右键撤销最后一个测量航迹点。
+    if (signalTransmissionControls.showReceiver) {
+      if (undoLastMeasurementPoint()) {
         receiverEditing.value = false
         receiverAnchor.value = null
         scheduleDraw()
       }
       return
     }
-    // 仅在“航线编辑”打开时，右键单击某个航迹点将其删除。
+    // “测量编辑”打开时，右键单击（无论是否点在标记上）删除当前测量航线的最后一个点。
+    if (signalTransmissionControls.receiverEditMode) {
+      const activeRouteId = props.activeReceiverId
+        || (Array.isArray(props.receiverRoutes) && props.receiverRoutes.at(-1)?.id)
+        || (props.receivers.at(-1)?.id)
+        || ''
+      if (activeRouteId) {
+        emit('receiver-delete', activeRouteId)
+        receiverEditing.value = false
+        receiverAnchor.value = null
+        scheduleDraw()
+      }
+      return
+    }
+    // 仅在“航线编辑”打开时，右键删除航迹点：命中则删该点，否则删除当前航线最后一个点。
     if (signalTransmissionControls.routeEditMode) {
       const hit = pickTrackPointMarker(event)
       if (hit) {
@@ -1953,6 +2089,14 @@ function onPointerUp(event) {
         trackPointAnchor.value = null
         station.value = null
         scheduleDraw()
+      } else {
+        const route = activeTrackRoute()
+        if (route?.points?.length) {
+          removeTrackPointAt(route.id, route.points.length - 1)
+          trackPointAnchor.value = null
+          station.value = null
+          scheduleDraw()
+        }
       }
     }
     return
@@ -2006,12 +2150,21 @@ function onPointerUp(event) {
 function onPointerLeave() { if (!dragState) hover.value = null }
 
 function onTrackDoubleClick(event) {
-  if (!trackPointDrawing.value) return
   event.preventDefault?.()
-  if (finishTrackPointsFromDoubleClick()) {
-    signalTransmissionControls.selectTrackPoints = false
+  if (trackPointDrawing.value) {
+    if (finishTrackPointsFromDoubleClick()) {
+      signalTransmissionControls.selectTrackPoints = false
+    }
+    scheduleDraw()
+    return
   }
-  scheduleDraw()
+  // 测量航线与发射航线一致：双击结束当前接收航迹的落点。
+  if (signalTransmissionControls.showReceiver) {
+    if (finishMeasurementRouteFromDoubleClick()) {
+      signalTransmissionControls.showReceiver = false
+    }
+    scheduleDraw()
+  }
 }
 
 function startGlobeTransition() {
@@ -2216,6 +2369,8 @@ watch(terrainReceiver, () => {
   syncRayAnimation()
 }, { deep: true })
 watch(() => props.receivers, () => scheduleDraw(), { deep: true })
+// 测量航线几何/深度变化（包括非首个航迹点）也需要重绘到实际深度。
+watch(() => props.receiverRoutes, () => scheduleDraw(), { deep: true })
 watch(() => props.activeReceiverId, () => scheduleDraw())
 // 只需要响应图层数组的变化；完整链路每 0.1 s 会生成新的活动声场数组。
 // 不能用 deep，否则会递归遍历每个声场的 TL 体数据，播放时反而造成卡顿。

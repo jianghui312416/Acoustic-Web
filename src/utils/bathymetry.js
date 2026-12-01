@@ -2,12 +2,21 @@ import { computeTerrainStats, mercatorY, normalizeLongitude, normalizeTerrainBou
 
 const localGrids = new Map()
 
+/** 本机 GEBCO 接口；可用 VITE_GEBCO_URL 指向 FastAPI 后端。 */
+const DEFAULT_GEBCO_URL = (() => {
+  try {
+    return import.meta.env?.VITE_GEBCO_URL || '/api/gebco'
+  } catch {
+    return '/api/gebco'
+  }
+})()
+
 export const BATHYMETRY_SOURCES = {
   local: 'local',
   online: 'online',
 }
 
-export function buildLocalGebcoUrl(inputBounds, resolution = 96, baseUrl = '/api/gebco') {
+export function buildLocalGebcoUrl(inputBounds, resolution = 96, baseUrl = DEFAULT_GEBCO_URL) {
   const bounds = normalizeTerrainBounds(inputBounds)
   const params = new URLSearchParams({
     west: String(bounds.west), east: String(bounds.east),

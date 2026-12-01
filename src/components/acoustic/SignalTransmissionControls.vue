@@ -230,13 +230,23 @@
           <b>Bellhop arrivals</b>
         </div>
         <label class="st-select">
+          <span>时变信道模型</span>
+          <select v-model="state.timeVaryingChannelModel" aria-label="时变信道模型" @change="normalize">
+            <option value="waypoint">Waypoint（当前）</option>
+            <option value="grid_waymark">Grid Waymark</option>
+          </select>
+        </label>
+        <label class="st-select">
           <span>计算间隔</span>
           <span class="st-number">
             <input v-model.number="state.arrivalSpacingNm" type="number" min="0.1" max="10" step="0.1" aria-label="到达结构计算间隔" @change="normalize" />
             <em>nmi</em>
           </span>
         </label>
-        <p class="st-track-help">沿每条航线每 {{ spacingLabel }} 海里重算一次到达结构，相邻站位之间由后端连续插值；三维声场使用“仿真配置”选择的模型。</p>
+        <p v-if="state.timeVaryingChannelModel === 'grid_waymark'" class="st-track-help">
+          每 {{ spacingLabel }} 海里预计算一次距离–深度网格，50 m Waymark 汇集相邻网格到达并按射线角修正时延；三维声场仍使用“仿真配置”选择的模型。
+        </p>
+        <p v-else class="st-track-help">沿每条航线每 {{ spacingLabel }} 海里重算一次到达结构，相邻站位之间由后端连续插值；三维声场使用“仿真配置”选择的模型。</p>
         <label class="st-select">
           <span>到达波束数</span>
           <span class="st-number">
@@ -402,8 +412,9 @@
       <span class="st-label">测量航迹放置</span>
     </label>
     <p v-if="state.showReceiver" class="st-track-help">
-      <!-- 在地形上连续点击可布设多个测量点；再次关闭开关结束。 -->
+      测量端按航线布设：在地形上单击添加测量航迹点，右键撤销最后一点，双击结束当前测量航线；可继续单击开始下一条航线。
     </p>
+    <button v-if="!selectedVessel" type="button" class="st-add-route" @click="addMeasurementRoute">＋ 添加测量航线</button>
 
     <label
       class="st-switch"
@@ -414,35 +425,75 @@
       <span class="st-label">测量编辑</span>
     </label>
     <p v-if="state.receiverEditMode" class="st-track-help">
-      <!-- 在地形上拖动测量点调整位置，单击测量点可修改测量深度、经度和纬度。 -->
+      在地形上拖动测量点调整位置，单击测量点可修改测量深度、经度和纬度。
     </p>
 
     <div v-if="measurementPoints.length" class="st-measure-list" aria-label="测量航迹列表">
       <header class="st-track-list-head">
         <span>
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
-          测量航迹
+          测量航线
         </span>
-        <b>{{ measurementPoints.length }} 个</b>
+        <b>{{ measurementPoints.length }} 条</b>
       </header>
-      <table>
-        <thead>
-          <tr><th>编号</th><th>经度</th><th>纬度</th><th>深度</th></tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="(point, index) in measurementPoints"
-            :key="point.id"
-            :class="{ active: point.id === activeMeasurementId }"
-          >
-            <td><i class="st-measure-index"></i>测量 {{ index + 1 }}</td>
-            <td>{{ formatCoordinate(point.lon) }}°</td>
-            <td>{{ formatCoordinate(point.lat) }}°</td>
-            <td>{{ Number(point.depthM).toFixed(1) }} m</td>
-          </tr>
-        </tbody>
-      </table>
+      <ul class="st-route-list">
+        <li
+          v-for="(point, index) in measurementPoints"
+          :key="point.id"
+          :class="{ active: point.id === activeMeasurementId }"
+        >
+          <button type="button" class="st-route-head" @click="toggleMeasurementRoute(point.id)">
+            <span class="st-route-name">
+              <i class="st-route-chevron" :class="{ open: expandedMeasurementRouteId === point.id }" aria-hidden="true"></i>
+              测量 {{ index + 1 }}
+            </span>
+            <span class="st-route-meta">{{ point.pointCount }} 点 · {{ point.finished ? '已完成' : '录入中' }}</span>
+          </button>
+          <div v-if="expandedMeasurementRouteId === point.id" class="st-route-detail">
+            <label class="st-route-time">
+              <span>测量时间</span>
+              <input
+                type="text"
+                inputmode="numeric"
+                placeholder="YYYY-MM-DD HH:mm:ss"
+                title="接收端 AUV 开始沿测量航线运动的时刻"
+                :value="formatDisplayTime(point.transmitTime)"
+                @change="onMeasurementRouteTransmitTime(point, $event)"
+              />
+            </label>
+            <ol>
+              <li
+                v-for="(trackPoint, pointIndex) in point.points"
+                :key="trackPoint.id || pointIndex"
+                class="st-route-point"
+              >
+                <span class="st-point-index">{{ String(pointIndex + 1).padStart(2, '0') }}</span>
+                <span class="st-point-coordinate"><small>经度</small><b>{{ formatCoordinate(trackPoint.lon) }}°</b></span>
+                <span class="st-point-coordinate"><small>纬度</small><b>{{ formatCoordinate(trackPoint.lat) }}°</b></span>
+                <span class="st-point-coordinate"><small>深度</small><b>{{ Number(trackPoint.depthM).toFixed(1) }} m</b></span>
+              </li>
+            </ol>
+            <button
+              type="button"
+              class="st-route-remove"
+              :disabled="!state.receiverEditMode"
+              :title="state.receiverEditMode ? '' : '请先打开“测量编辑”'"
+              @click="removeMeasurementRouteRow(point.id)"
+            >删除该测量航线</button>
+          </div>
+        </li>
+      </ul>
+      <p class="st-track-help">
+        测量点按编号顺序连成接收器移动航迹；每条航线独立计算，切换航线会切换接收处时频图/时域图。
+      </p>
     </div>
+
+    <button
+      v-if="state.showReceiver && measurementPointState.points.length >= 1"
+      type="button"
+      class="st-finish-track"
+      @click="finishMeasurementSelection"
+    >✓ 完成测量航线（{{ measurementPointState.points.length }} 点）</button>
 
   
 
@@ -577,7 +628,17 @@ import {
   trackPointState,
   updateRouteTransmitTime,
 } from '@/modules/acoustic/trackPointState.js'
-import { measurementPointState } from '@/modules/acoustic/measurementPointStore.js'
+import {
+  activeMeasurementRoute,
+  createMeasurementRoute,
+  ensureDrawingMeasurementRoute,
+  finishMeasurementRoute,
+  measurementPointState,
+  measurementRouteRepresentatives,
+  removeMeasurementRoute,
+  selectMeasurementRoute,
+  updateMeasurementRouteTransmitTime,
+} from '@/modules/acoustic/measurementPointStore.js'
 import { estimateJomopansEchoSpectrum } from '@/utils/jomopansEcho.js'
 import {
   PULSE_ENVELOPE_LABELS,
@@ -612,8 +673,9 @@ const vessels = computed(() => {
   if (selected && !items.some(item => item.mmsi === selected.mmsi)) items.unshift(selected)
   return items
 })
-const measurementPoints = computed(() => measurementPointState.points)
+const measurementPoints = computed(() => measurementRouteRepresentatives())
 const activeMeasurementId = computed(() => measurementPointState.activeId)
+const expandedMeasurementRouteId = ref('')
 const trackRoutes = computed(() => trackPointState.routes)
 const finishedRoutes = computed(() => trackPointState.routes.filter(
   route => route.points.length > 0 && route.finished,
@@ -795,11 +857,66 @@ function onSignalFoldToggle(event) {
 }
 
 function onShowReceiverChange() {
-  if (state.showReceiver) state.receiverEditMode = false
+  if (state.showReceiver) {
+    state.receiverEditMode = false
+    ensureDrawingMeasurementRoute()
+  } else {
+    // 关闭开关等同结束当前测量航线的录入。
+    finishMeasurementRoute()
+  }
 }
 
 function onReceiverEditChange() {
-  if (state.receiverEditMode) state.showReceiver = false
+  if (state.receiverEditMode) {
+    state.showReceiver = false
+    finishMeasurementRoute()
+  }
+}
+
+/** 新增一条测量航线：先结束正在录入的当前航线，再新建一条空航线。 */
+function addMeasurementRoute() {
+  if (selectedVessel.value) return
+  const active = activeMeasurementRoute()
+  if (active && !active.finished) {
+    if (!active.points.length) {
+      state.receiverEditMode = false
+      state.showReceiver = true
+      return
+    }
+    finishMeasurementRoute()
+  }
+  createMeasurementRoute()
+  expandedMeasurementRouteId.value = measurementPointState.activeRouteId
+  state.receiverEditMode = false
+  state.showReceiver = true
+}
+
+function toggleMeasurementRoute(routeId) {
+  expandedMeasurementRouteId.value = expandedMeasurementRouteId.value === routeId ? '' : routeId
+  selectMeasurementRoute(routeId)
+}
+
+function finishMeasurementSelection() {
+  if (!finishMeasurementRoute()) return
+  expandedMeasurementRouteId.value = measurementPointState.activeRouteId
+  state.showReceiver = false
+}
+
+function removeMeasurementRouteRow(routeId) {
+  if (!state.receiverEditMode) return
+  if (removeMeasurementRoute(routeId) && expandedMeasurementRouteId.value === routeId) {
+    expandedMeasurementRouteId.value = ''
+  }
+}
+
+function onMeasurementRouteTransmitTime(route, event) {
+  const normalized = normalizeTransmitTimeInput(event.target.value)
+  if (!normalized) {
+    event.target.value = formatTransmitTimeForDisplay(route.transmitTime)
+    return
+  }
+  event.target.value = formatTransmitTimeForDisplay(normalized)
+  updateMeasurementRouteTransmitTime(route.id, normalized)
 }
 
 function normalize() {

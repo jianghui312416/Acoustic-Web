@@ -2,10 +2,137 @@ import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'path'
 import { existsSync } from 'node:fs'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
 import { fileURLToPath } from 'url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const execFileAsync = promisify(execFile)
+
+/**
+ * 开发 / 预览环境的本地 ERA5 风场代理。
+ * 浏览器不能直接读 NetCDF；这里调用 Python/h5py 读取本机 ERA5 10 m 风场，
+ * 返回和风场粒子引擎一致的全球规则网格。
+ */
+function localEra5WindPlugin(era5Dir, pythonExecutable = 'python') {
+  const cache = new Map()
+  const CACHE_TTL = 30 * 60 * 1000
+  const middleware = async (req, res, next) => {
+    if (!req.url?.startsWith('/api/era5/wind')) return next()
+    try {
+      const url = new URL(req.url, 'http://localhost')
+      const time = String(url.searchParams.get('time') || '')
+      const bbox = String(url.searchParams.get('bbox') || '')
+      const resolutionRaw = Number(url.searchParams.get('resolution') || 2)
+      const resolution = Number.isFinite(resolutionRaw)
+        ? Math.max(0.25, Math.min(2, resolutionRaw))
+        : 2
+      const key = `${era5Dir}|${time}|${bbox}|${resolution}`
+      const cached = cache.get(key)
+      if (cached && Date.now() - cached.time < CACHE_TTL) {
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'private, max-age=300',
+        })
+        res.end(cached.body)
+        return
+      }
+      const { stdout } = await execFileAsync(
+        pythonExecutable,
+        [
+          path.join(__dirname, 'scripts', 'era5_wind_server.py'),
+          '--dir', era5Dir,
+          '--time', time,
+          `--bbox=${bbox}`,
+          '--resolution', String(resolution),
+        ],
+        {
+          cwd: __dirname,
+          timeout: 120000,
+          maxBuffer: 64 * 1024 * 1024,
+          windowsHide: true,
+        }
+      )
+      const payload = JSON.parse(stdout)
+      if (payload.error) throw new Error(payload.error)
+      const body = JSON.stringify(payload)
+      cache.set(key, { time: Date.now(), body })
+      while (cache.size > 12) cache.delete(cache.keys().next().value)
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'private, max-age=300',
+      })
+      res.end(body)
+    } catch (error) {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ error: error?.message || String(error) }))
+    }
+  }
+  const configure = (server) => {
+    server.middlewares.use(middleware)
+  }
+  return { name: 'local-era5-wind', configureServer: configure, configurePreviewServer: configure }
+}
+
+function localHycomCurrentPlugin(currentDir, pythonExecutable = 'python') {
+  const cache = new Map()
+  const CACHE_TTL = 30 * 60 * 1000
+  const middleware = async (req, res, next) => {
+    if (!req.url?.startsWith('/api/hycom/current')) return next()
+    try {
+      const url = new URL(req.url, 'http://localhost')
+      const time = String(url.searchParams.get('time') || '')
+      const bbox = String(url.searchParams.get('bbox') || '')
+      const resolutionRaw = Number(url.searchParams.get('resolution') || 2)
+      const resolution = Number.isFinite(resolutionRaw)
+        ? Math.max(0.25, Math.min(2, resolutionRaw))
+        : 2
+      const key = `${currentDir}|${time}|${bbox}|${resolution}`
+      const cached = cache.get(key)
+      if (cached && Date.now() - cached.time < CACHE_TTL) {
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'private, max-age=300',
+        })
+        res.end(cached.body)
+        return
+      }
+      const { stdout } = await execFileAsync(
+        pythonExecutable,
+        [
+          path.join(__dirname, 'scripts', 'hycom_current_server.py'),
+          '--dir', currentDir,
+          '--time', time,
+          `--bbox=${bbox}`,
+          '--resolution', String(resolution),
+        ],
+        {
+          cwd: __dirname,
+          timeout: 180000,
+          maxBuffer: 128 * 1024 * 1024,
+          windowsHide: true,
+        }
+      )
+      const payload = JSON.parse(stdout)
+      if (payload.error) throw new Error(payload.error)
+      const body = JSON.stringify(payload)
+      cache.set(key, { time: Date.now(), body })
+      while (cache.size > 12) cache.delete(cache.keys().next().value)
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'private, max-age=300',
+      })
+      res.end(body)
+    } catch (error) {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ error: error?.message || String(error) }))
+    }
+  }
+  const configure = (server) => {
+    server.middlewares.use(middleware)
+  }
+  return { name: 'local-hycom-current', configureServer: configure, configurePreviewServer: configure }
+}
 
 function localGebcoPlugin(ncPath, pythonExecutable = 'python') {
   let worker = null
@@ -88,7 +215,18 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, __dirname, '')
   const ncPath = env.GEBCO_NC_PATH || 'D:\\JD\\HYdata\\GEBCO_2026_sub_ice.nc'
   return {
-  plugins: [vue(), localGebcoPlugin(ncPath, env.GEBCO_PYTHON || 'python')],
+  plugins: [
+    vue(),
+    localGebcoPlugin(ncPath, env.GEBCO_PYTHON || 'python'),
+    localEra5WindPlugin(
+      env.ERA5_WIND_DIR || 'D:/JD/HYdata',
+      env.ERA5_PYTHON || env.GEBCO_PYTHON || 'python'
+    ),
+    localHycomCurrentPlugin(
+      env.HYCOM_CURRENT_DIR || env.ERA5_WIND_DIR || 'D:/JD/HYdata',
+      env.HYCOM_CURRENT_PYTHON || env.ERA5_PYTHON || env.GEBCO_PYTHON || 'python'
+    ),
+  ],
   resolve: {
     alias: {
       // 让复制过来的代码里的 '@/...' 指向 src/
@@ -109,7 +247,7 @@ export default defineConfig(({ mode }) => {
     watch: {
       // 不监听本地临时构建/缓存/截图目录与代理错误日志，避免这些文件在
       // 构建期间被占用时触发 FSWatcher 的 EBUSY 崩溃（Node 直接退出）。
-      ignored: ['**/.tmp/**', '**/.tmp_vid_frames/**', '**/*.log'],
+      ignored: ['**/.tmp/**', '**/.tmp_vid_frames/**', '**/.tmp_wind/**', '**/.tmp_cwl/**', '**/.tmp_cesium/**', '**/*.log'],
     },
     proxy: {
       // 在线 Terrarium 高程瓦片：开发环境经 Vite 代理，避免 S3 的 CORS/连接重置问题。

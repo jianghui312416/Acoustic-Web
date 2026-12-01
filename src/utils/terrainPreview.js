@@ -180,6 +180,21 @@ export function lonLatToWorldPoint(longitude, latitude) {
   }
 }
 
+/**
+ * 跨日期变更线时，缩略图用「平移半张世界图」显示 180° 附近区域：
+ * 视图坐标被整体平移了 180°，但 XYZ 瓦片的列号仍按真实经度编码。
+ * 这里把视图列 x 转成真实瓦片列，避免在 180° 附近却取到 0° 附近的瓦片。
+ * @param {number} x 视图内的瓦片列（可为负数或超出 tileCount）
+ * @param {number} tileCount 该层级总列数（2^z）
+ * @param {number} lonOffset 0 或 180（与 TerrainPreviewDock 的 thumbLonOffset 一致）
+ */
+export function offsetTileColumn(x, tileCount, lonOffset = 0) {
+  const columns = Math.max(1, Math.round(Number(tileCount) || 1))
+  const shift = Number(lonOffset) ? Math.round(columns / 2) : 0
+  const value = Math.round(Number(x) || 0) + shift
+  return ((value % columns) + columns) % columns
+}
+
 export function worldPointToLonLat(x, y) {
   const nx = clamp(Number(x) || 0, 0, 1)
   const ny = clamp(Number(y) || 0, 0, 1)

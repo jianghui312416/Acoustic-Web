@@ -22,6 +22,7 @@ test('signal transmission defaults include source level, frequencies and navigat
   assert.equal(signalTransmissionControls.navigationDepthM, 150)
   assert.equal(signalTransmissionControls.receiverDepthM, 30)
   assert.equal(signalTransmissionControls.propagationModel, 'bellhop')
+  assert.equal(signalTransmissionControls.timeVaryingChannelModel, 'waypoint')
   assert.equal(signalTransmissionControls.hydrophone, 'BK-8103')
   assert.equal(signalTransmissionControls.adcBits, 24)
   assert.equal(signalTransmissionControls.showSourceTimeFrequency, false)
@@ -106,12 +107,14 @@ test('normalization keeps display window independent from backend sample budget'
     sampleRate: 96000,
     simulationDurationS: 120,
     propagationModel: 'unknown',
+    timeVaryingChannelModel: 'unknown',
     adcBits: 12,
     spectrogramFrequencyScale: 'unknown',
   }
   normalizeSignalTransmissionControls(controls)
   assert.equal(controls.simulationDurationS, 120)
   assert.equal(controls.propagationModel, 'bellhop')
+  assert.equal(controls.timeVaryingChannelModel, 'waypoint')
   assert.equal(controls.adcBits, 24)
   assert.equal(controls.spectrogramFrequencyScale, 'linear')
 })
@@ -160,6 +163,15 @@ test('frequency settings are followed by a source waveform preview for manual an
 
 test('propagation and multipath settings are collapsed by default', () => {
   assert.match(controlsComponent, /<details class="st-advanced">\s*<summary>传播与多途<\/summary>/)
+})
+
+test('propagation and multipath settings expose both time-varying channel models', () => {
+  assert.match(controlsComponent, /v-model="state\.timeVaryingChannelModel"/)
+  assert.match(controlsComponent, /value="waypoint">Waypoint（当前）<\/option>/)
+  assert.match(controlsComponent, /value="grid_waymark">Grid Waymark<\/option>/)
+  const grid = { ...signalTransmissionControls, timeVaryingChannelModel: 'grid_waymark' }
+  normalizeSignalTransmissionControls(grid)
+  assert.equal(grid.timeVaryingChannelModel, 'grid_waymark')
 })
 
 test('arrival structure spacing is configurable in nautical miles', () => {

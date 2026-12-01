@@ -24,7 +24,8 @@ test('AUV_Survey.glb 是可解析的 glTF 2.0 三角网格', async () => {
 
 test('信号传输时在声场中心用 AUV 模型替代声源点', () => {
   assert.match(view, /const signalAuvMarkers = computed/)
-  assert.match(view, /:auv-markers="signalPlaybackMode && signalPlaybackRoutes\.length \? signalAuvMarkers : \[\]"/)
+  assert.match(view, /:auv-markers="allAuvMarkers"/)
+  assert.match(view, /const allAuvMarkers = computed/)
   assert.match(view, /signalPlaybackPrimaryHeadingDeg/)
   assert.match(view, /for \(const state of signalPlaybackRoutes\.value\)/)
   assert.match(view, /signalRoutePositionAtTime\(state, localTime\)/)
@@ -35,7 +36,7 @@ test('信号传输时在声场中心用 AUV 模型替代声源点', () => {
   assert.match(terrain, /loadModelSprite\('\/AUV_Survey\.glb'/)
   assert.match(terrain, /createAuvModel3D\('\/AUV_Survey\.glb'/)
   assert.match(terrain, /function drawAuvMarkers\(\)/)
-  assert.match(terrain, /showSourceMarkers: !\(props\.auvMarkers\?\.length && \(auvModel3D\.value \|\| auvSprite\.value\)\)/)
+  assert.match(terrain, /props\.auvMarkers\?\.some\(marker => marker\?\.role !== 'receiver'\)/)
   assert.match(terrain, /auv-canvas/)
   assert.match(terrain, /context\.drawImage\(sprite/)
   assert.match(terrain, /model3d\.render\(/)
