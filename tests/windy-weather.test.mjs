@@ -89,9 +89,14 @@ test('天气与环境噪声提供缩略图天气层显示开关', () => {
   assert.match(dock, /watch\(windyEnabled, \(enabled\) => \{/)
 })
 
-test('全球视图提供本机 ERA5 风场入口并移除 Windy 气象面板', () => {
+test('全球视图通过环境特征菜单提供本机 ERA5 风场入口并移除 Windy 气象面板', () => {
   assert.match(view, /<GlobalWindField/)
+  assert.match(view, /class="globe-environment-menu"/)
+  assert.match(view, /aria-label="全球视图环境特征菜单"/)
+  assert.match(view, />环境特征<\/span>/)
+  assert.match(view, /<small>全球视图<\/small>/)
   assert.match(view, /wind-field-toggle/)
+  assert.match(view, /ERA5 风 · HYCOM 海流/)
   assert.match(view, /<WindFieldPanel/)
   assert.match(view, /toggleWindFieldPanel/)
   assert.doesNotMatch(view, /WindyWeatherPanel/)

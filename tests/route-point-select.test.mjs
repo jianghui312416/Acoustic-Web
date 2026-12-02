@@ -15,6 +15,10 @@ const signalControls = await readFile(
   new URL('../src/components/acoustic/SignalTransmissionControls.vue', import.meta.url),
   'utf8',
 )
+const trackPointCard = await readFile(
+  new URL('../src/components/terrain/TrackPointCard.vue', import.meta.url),
+  'utf8',
+)
 
 test('展开航线后可直接点选航迹点打开“调整参数”', () => {
   // 航线明细里的每一行都可点击、可用键盘选中，并有选中高亮与提示文案。
@@ -70,4 +74,16 @@ test('点选航线列表里的航迹点会切换到该航线并选中同一点',
 
   resetTrackPoints()
   signalTransmissionControls.selectTrackPoints = false
+})
+
+test('航迹点参数输入使用本地草稿，地形刷新不会覆盖正在编辑的内容', () => {
+  // 卡片位置随地形画布持续刷新，直接用 :value 绑定 props 会在 change 触发前
+  // 把输入内容写回旧值；v-model 草稿应一直保留到用户提交。
+  assert.match(trackPointCard, /const paramDraft = reactive\(\{\}\)/)
+  assert.match(trackPointCard, /const signalDraft = reactive\(\{\}\)/)
+  assert.match(trackPointCard, /v-model="transmitTimeDraft"/)
+  assert.match(trackPointCard, /v-model="paramDraft\.speedKn"/)
+  assert.match(trackPointCard, /v-model="signalDraft\.centerFrequencyHz"/)
+  assert.doesNotMatch(trackPointCard, /<input[^>]+:value="param\('/)
+  assert.doesNotMatch(trackPointCard, /:value="point\.routeSignal\.[^"]+" type="number"/)
 })

@@ -17,7 +17,7 @@
       <label v-if="isRouteStart">
         <span>发射时间</span>
         <input
-          :value="transmitTimeDisplay"
+          v-model="transmitTimeDraft"
           type="text"
           inputmode="numeric"
           placeholder="YYYY-MM-DD HH:mm:ss"
@@ -29,7 +29,7 @@
         <p class="params-section">发射信号（本航线）</p>
         <label>
           <span>发射声源级 (dB)</span>
-          <input :value="point.routeSignal.sourceLevelDb" type="number" step="1" @change="updateSignalNumber('sourceLevelDb', $event, -100, 300)" />
+          <input v-model="signalDraft.sourceLevelDb" type="number" step="1" @change="updateSignalNumber('sourceLevelDb', $event, -100, 300)" />
         </label>
         <label>
           <span>信号类型</span>
@@ -54,53 +54,53 @@
         </label>
         <label>
           <span>中心频率 (Hz)</span>
-          <input :value="point.routeSignal.centerFrequencyHz" type="number" min="1" step="1" @change="updateSignalNumber('centerFrequencyHz', $event, 1, 1000000)" />
+          <input v-model="signalDraft.centerFrequencyHz" type="number" min="1" step="1" @change="updateSignalNumber('centerFrequencyHz', $event, 1, 1000000)" />
         </label>
         <label v-if="point.routeSignal.signalType === 'lfm'">
           <span>信号带宽 (Hz)</span>
-          <input :value="point.routeSignal.bandwidthHz" type="number" min="0" step="1" @change="updateSignalNumber('bandwidthHz', $event, 0, 1000000)" />
+          <input v-model="signalDraft.bandwidthHz" type="number" min="0" step="1" @change="updateSignalNumber('bandwidthHz', $event, 0, 1000000)" />
         </label>
         <label>
           <span>脉宽 (ms)</span>
-          <input :value="point.routeSignal.pulseWidthMs" type="number" min="0.01" step="1" @change="updateSignalNumber('pulseWidthMs', $event, 0.01, 100000)" />
+          <input v-model="signalDraft.pulseWidthMs" type="number" min="0.01" step="1" @change="updateSignalNumber('pulseWidthMs', $event, 0.01, 100000)" />
         </label>
         <label>
           <span>重复周期 (ms)</span>
-          <input :value="point.routeSignal.pulseRepetitionMs" type="number" min="0.01" step="1" @change="updateSignalNumber('pulseRepetitionMs', $event, 0.01, 100000)" />
+          <input v-model="signalDraft.pulseRepetitionMs" type="number" min="0.01" step="1" @change="updateSignalNumber('pulseRepetitionMs', $event, 0.01, 100000)" />
         </label>
         <TrackSignalPreview :signal="point.routeSignal" />
       </template>
       <label>
         <span>航速 (kn)</span>
-        <input :value="param('speedKn')" type="number" min="0.1" max="60" step="0.1" @change="updateNumber('speedKn', $event, 0.1, 60)" />
+        <input v-model="paramDraft.speedKn" type="number" min="0.1" max="60" step="0.1" @change="updateNumber('speedKn', $event, 0.1, 60)" />
       </label>
       <label>
         <span>Src Depth (m)</span>
-        <input :value="param('sourceDepthM')" type="number" min="0" max="20000" step="1" @change="updateNumber('sourceDepthM', $event, 0, 20000)" />
+        <input v-model="paramDraft.sourceDepthM" type="number" min="0" max="20000" step="1" @change="updateNumber('sourceDepthM', $event, 0, 20000)" />
       </label>
       <label>
         <span>距离 (nmi)</span>
-        <input :value="param('rangeNm')" type="number" min="0.1" max="20000" step="0.1" @change="updateNumber('rangeNm', $event, 0.1, 20000)" />
+        <input v-model="paramDraft.rangeNm" type="number" min="0.1" max="20000" step="0.1" @change="updateNumber('rangeNm', $event, 0.1, 20000)" />
       </label>
       <label>
         <span>俯角 (°)</span>
-        <input :value="param('grazingAngleMin')" type="number" min="-90" max="90" step="1" @change="updateNumber('grazingAngleMin', $event, -90, 90)" />
+        <input v-model="paramDraft.grazingAngleMin" type="number" min="-90" max="90" step="1" @change="updateNumber('grazingAngleMin', $event, -90, 90)" />
       </label>
       <label>
         <span>仰角 (°)</span>
-        <input :value="param('grazingAngleMax')" type="number" min="-90" max="90" step="1" @change="updateNumber('grazingAngleMax', $event, -90, 90)" />
+        <input v-model="paramDraft.grazingAngleMax" type="number" min="-90" max="90" step="1" @change="updateNumber('grazingAngleMax', $event, -90, 90)" />
       </label>
       <label>
         <span>声线数</span>
-        <input :value="param('lineCount')" type="number" min="0" max="100000" step="1" @change="updateNumber('lineCount', $event, 0, 100000)" />
+        <input v-model="paramDraft.lineCount" type="number" min="0" max="100000" step="1" @change="updateNumber('lineCount', $event, 0, 100000)" />
       </label>
       <label>
         <span>方位数</span>
-        <input :value="param('sector')" type="number" min="1" max="360" step="1" @change="updateNumber('sector', $event, 1, 360)" />
+        <input v-model="paramDraft.sector" type="number" min="1" max="360" step="1" @change="updateNumber('sector', $event, 1, 360)" />
       </label>
       <label>
         <span>模型</span>
-        <select :value="param('model')" @change="$emit('update-params', { index: point.index, patch: { model: $event.target.value } })">
+        <select :value="params.model" @change="$emit('update-params', { index: point.index, patch: { model: $event.target.value } })">
           <option value="bellhop">射线模型</option>
           <option value="ram">RAM 模型</option>
         </select>
@@ -111,7 +111,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   formatTransmitTimeForDisplay,
   normalizeTransmitTimeInput,
@@ -136,6 +136,23 @@ const routeIndex = computed(() => {
 const isRouteStart = computed(() => props.point.isRouteStart === true || pointIndex.value === 0)
 const transmitTime = computed(() => String(props.point.transmitTime || ''))
 const transmitTimeDisplay = computed(() => formatTransmitTimeForDisplay(transmitTime.value))
+// 地形画布会持续刷新卡片位置。输入框若直接绑定 props 的 :value，刷新会在
+// change/失焦之前把用户正在输入的文本覆盖回旧值；本地草稿用于隔离这类重渲染。
+const transmitTimeDraft = ref('')
+const signalDraft = reactive({})
+const paramDraft = reactive({})
+
+function syncInputDrafts() {
+  transmitTimeDraft.value = transmitTimeDisplay.value
+  Object.assign(signalDraft, props.point.routeSignal || {})
+  Object.assign(paramDraft, props.point.params || {})
+}
+
+watch(
+  () => `${props.point.routeId || ''}:${pointIndex.value}`,
+  syncInputDrafts,
+  { immediate: true },
+)
 const routeLabel = computed(() => (
   routeIndex.value >= 0
     ? `航线 ${routeIndex.value + 1} · 航迹点 ${pointIndex.value + 1}`
@@ -201,16 +218,14 @@ function coord(value, positive, negative) {
   return `${Math.abs(number).toFixed(5)}°${number >= 0 ? positive : negative}`
 }
 
-function param(key) {
-  const value = params.value[key]
-  return value == null ? '' : value
-}
-
 function updateNumber(key, event, min, max) {
   const number = Number(event.target.value)
-  if (!Number.isFinite(number)) return
+  if (!Number.isFinite(number) || event.target.value === '') {
+    paramDraft[key] = params.value[key] ?? ''
+    return
+  }
   const clamped = Math.min(max, Math.max(min, number))
-  event.target.value = String(clamped)
+  paramDraft[key] = clamped
   emit('update-params', { index: props.point.index, patch: { [key]: clamped } })
 }
 
@@ -223,9 +238,12 @@ function updateSignalSelect(key, event) {
 
 function updateSignalNumber(key, event, min, max) {
   const number = Number(event.target.value)
-  if (!Number.isFinite(number)) return
+  if (!Number.isFinite(number) || event.target.value === '') {
+    signalDraft[key] = props.point.routeSignal?.[key] ?? ''
+    return
+  }
   const clamped = Math.min(max, Math.max(min, number))
-  event.target.value = String(clamped)
+  signalDraft[key] = clamped
   emit('update-route-signal', {
     routeId: props.point.routeId || '',
     patch: { [key]: clamped },
@@ -236,10 +254,10 @@ function updateTransmitTime(event) {
   const normalized = normalizeTransmitTimeInput(event.target.value)
   if (!normalized) {
     // 输入无法解析时恢复原值，避免写入非法时间。
-    event.target.value = transmitTimeDisplay.value
+    transmitTimeDraft.value = transmitTimeDisplay.value
     return
   }
-  event.target.value = formatTransmitTimeForDisplay(normalized)
+  transmitTimeDraft.value = formatTransmitTimeForDisplay(normalized)
   emit('update-transmit-time', {
     routeId: props.point.routeId || '',
     value: normalized,

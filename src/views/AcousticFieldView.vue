@@ -27,14 +27,31 @@
 
     <!-- 全球视图本机 ERA5 风场：GPU 粒子图层 + 右侧控制面板。 -->
     <GlobalWindField :viewer="activeViewer" :active="viewMode === 'globe' && !terrainLeaving" />
-    <button
+    <aside
       v-if="viewMode === 'globe' && !terrainLeaving"
-      type="button"
-      class="wind-field-toggle"
-      :class="{ active: windFieldState.enabled }"
-      title="打开本机 ERA5 风场控制"
-      @click="toggleWindFieldPanel"
-    >风场</button>
+      class="globe-environment-menu"
+      aria-label="全球视图环境特征菜单"
+    >
+      <header class="globe-environment-menu-title">
+        <span><i aria-hidden="true"></i>环境特征</span>
+        <small>全球视图</small>
+      </header>
+      <button
+        type="button"
+        class="wind-field-toggle"
+        :class="{ active: windFieldState.panelOpen }"
+        :aria-pressed="windFieldState.panelOpen"
+        title="打开风场与海流控制"
+        @click="toggleWindFieldPanel"
+      >
+        <span class="environment-feature-icon" aria-hidden="true">≋</span>
+        <span class="environment-feature-copy">
+          <b>风场</b>
+          <small>ERA5 风 · HYCOM 海流</small>
+        </span>
+        <i class="environment-feature-status" :class="{ enabled: windFieldState.enabled }" aria-hidden="true"></i>
+      </button>
+    </aside>
     <WindFieldPanel v-if="viewMode === 'globe' && !terrainLeaving" />
 
     <TerrainPreviewMode
@@ -2420,6 +2437,7 @@ function scheduleHistoryLayerDynamicRays(layer, delay = 320) {
 }
 /** 历史声场胶囊「二维传播损失」：打开该次声场的垂直切面。 */
 function showHistoryLayerProfile(id) {
+  clearExactBearingProfile()
   const layer = runHistoryLayers.value.find(item => item.id === id)
   if (!layer) return
   if (!layer.field) {
@@ -2518,7 +2536,17 @@ function toggleTerrainSlice() {
   // 而不是把已打开的切面窗口直接关掉。
   const open = !(alreadyCurrent && terrainSliceOpen.value && terrainProfileOpen.value)
   terrainSliceOpen.value = open; terrainProfileOpen.value = open
-  if (open) void activateDynamicRaysForCurrentAzimuth()
+  if (!open) {
+    clearExactBearingProfile()
+    return
+  }
+  // 按声源到实际接收位置的真实方位计算二维 TL 与动态声线，避免吸附到离散扇区。
+  const source = terrainSource.value
+    || sourcePoint.value
+    || { lon: calcParams.value.coordX, lat: calcParams.value.coordY, depth: calcParams.value.srcDepth }
+  computeExactBearing2dSlice(source, calcParams.value)
+    .then((ok) => { if (!ok) void activateDynamicRaysForCurrentAzimuth() })
+    .catch(() => { void activateDynamicRaysForCurrentAzimuth() })
 }
 function runTerrainField() {
   if (loading.value) return
@@ -3153,6 +3181,34 @@ const allAuvMarkers = computed(() => {
   }
   markers.push(...receiverAuvMarkers.value)
   return markers
+})
+/** 当前接收位置：优先取正在运动的接收 AUV，其次取当前测量点。 */
+const activeReceiverMarkerForBearing = computed(() => {
+  const markers = receiverAuvMarkers.value
+  if (markers.length) {
+    const activeId = String(activeMeasurementId.value || '')
+    return markers.find(marker => String(marker.id) === `rx-auv-${activeId}`) || markers[0]
+  }
+  const marker = receiverArrayMarker.value
+  if (marker && Number.isFinite(Number(marker.lon)) && Number.isFinite(Number(marker.lat))) {
+    return { lon: Number(marker.lon), lat: Number(marker.lat) }
+  }
+  return null
+})
+/** 声源 → 实际接收位置的真实方位（界面方位：正东 0°、逆时针）。 */
+const receiverBearingAzimuth = computed(() => {
+  const receiver = activeReceiverMarkerForBearing.value
+  if (!receiver) return null
+  const source = selectedProfileLayer.value?.source
+    || sourcePoint.value
+    || terrainSource.value
+    || { lon: calcParams.value.coordX, lat: calcParams.value.coordY }
+  const sourceLon = Number(source?.lon)
+  const sourceLat = Number(source?.lat)
+  if (!Number.isFinite(sourceLon) || !Number.isFinite(sourceLat)) return null
+  const bearingCompass = initialBearingDeg({ lon: sourceLon, lat: sourceLat }, receiver)
+  if (!Number.isFinite(bearingCompass)) return null
+  return normalizeAzimuth360(compassBearingToInternalAzimuth(bearingCompass))
 })
 const activeSignalFieldPanels = computed(() => signalPlaybackActiveFields.value
   .filter(field => field.showPanel !== false)
@@ -4212,9 +4268,19 @@ const sliceModeLabel = computed(
  * （0°=正北、顺时针），避免同一方向在二维菜单和三维场景中显示成两个角度。
  */
 const sliceAzimuthDeg = ref(compassBearingToInternalAzimuth(verticalSliceControls.sliceAzimuthDeg))
+/**
+ * 胶囊二维切面按“声源 → 实际接收位置”真实方位单独计算的二维 TLRD。
+ * 优先级高于三维场扇区数据，关闭切面或手动切换方位时清除。
+ */
+const exactBearingProfile = shallowRef(null)
+function clearExactBearingProfile() { exactBearingProfile.value = null }
 
 /* ── 垂直切面 / 动态声线使用的数据（当前结果或选中的历史声场） ── */
-const profileData = computed(() => selectedProfileLayer.value?.field || raySourceData.value)
+const profileData = computed(() => (
+  exactBearingProfile.value?.data
+    || selectedProfileLayer.value?.field
+    || raySourceData.value
+))
 /** 垂直切面颜色范围：普通 TL 与三维声场体共用同一 dB 色标；信号余量模式下使用 SE/Pd 自身的色标范围。 */
 const profileDbRange = computed(() => {
   const params = signalExcessParams.value
@@ -4236,9 +4302,11 @@ const profileDbRange = computed(() => {
 /** 信号余量开启时垂直切面只显示该方位的 SE/Pd，不再叠加动态声线。 */
 const profileRayData = computed(() => {
   if (signalExcessState.enabled) return null
+  if (exactBearingProfile.value) return exactBearingProfile.value.rayData
   return selectedProfileLayer.value ? selectedProfileLayer.value.rayData : staticRayData.value
 })
 const profileAnimated = computed(() => {
+  if (exactBearingProfile.value) return Boolean(exactBearingProfile.value.animated)
   const layer = selectedProfileLayer.value
   const interfaceTag = layer ? layer.rayInterface : calcParams.value.rayInterface
   return interfaceTag === 'dynamic' && verticalSliceControls.dynamicRays
@@ -4249,6 +4317,7 @@ const profileAzimuthDeg = computed(() => (
     : sliceAzimuthDeg.value
 ))
 const profileMaxRadiusM = computed(() => {
+  if (exactBearingProfile.value) return Number(exactBearingProfile.value.maxRadiusM) || 0
   const layer = selectedProfileLayer.value
   if (layer) return (Number(layer.sourceRadiusKm || layer.radiusKm) || 0) * 1000
   return sourceRadiusKm.value * 1000
@@ -4261,18 +4330,24 @@ const profileBottomTypeState = computed(() => (
 ))
 const profileTerrainRayData = computed(() => {
   if (signalExcessState.enabled) return null
-  const layer = selectedProfileLayer.value
+  if (exactBearingProfile.value) return exactBearingProfile.value.rayData
   if (!(verticalSliceControls.dynamicRays || verticalSliceControls.staticRays)) return null
+  const layer = selectedProfileLayer.value
   return layer ? layer.rayData : staticRayData.value
 })
 const profileTerrainRaysVisible = computed(() => (
   earthRaysVisible.value &&
   !signalExcessState.enabled &&
-  (verticalSliceControls.dynamicRays || verticalSliceControls.staticRays) &&
-  (selectedProfileLayer.value ? !!selectedProfileLayer.value.rayData : true)
+  (
+    exactBearingProfile.value
+      ? Boolean(exactBearingProfile.value.rayData) && (verticalSliceControls.dynamicRays || verticalSliceControls.staticRays)
+      : (verticalSliceControls.dynamicRays || verticalSliceControls.staticRays) &&
+        (selectedProfileLayer.value ? !!selectedProfileLayer.value.rayData : true)
+  )
 ))
 const profileTerrainRaysStatic = computed(() => !!verticalSliceControls.staticRays)
 const profileTerrainRaysAnimated = computed(() => {
+  if (exactBearingProfile.value) return Boolean(exactBearingProfile.value.animated)
   const layer = selectedProfileLayer.value
   if (layer) return verticalSliceControls.dynamicRays && layer.rayInterface === 'dynamic'
   return !!verticalSliceControls.dynamicRays
@@ -4283,10 +4358,18 @@ const profileSoundProfile = computed(() => (
   selectedProfileLayer.value?.field?.soundProfile || terrainField.value?.soundProfile || null
 ))
 const profileSourceLon = computed(() => Number(
-  selectedProfileLayer.value?.source?.lon ?? sourcePoint.value?.lon ?? terrainSource.value?.lon ?? calcParams.value.coordX
+  exactBearingProfile.value?.sourceLon
+    ?? selectedProfileLayer.value?.source?.lon
+    ?? sourcePoint.value?.lon
+    ?? terrainSource.value?.lon
+    ?? calcParams.value.coordX
 ))
 const profileSourceLat = computed(() => Number(
-  selectedProfileLayer.value?.source?.lat ?? sourcePoint.value?.lat ?? terrainSource.value?.lat ?? calcParams.value.coordY
+  exactBearingProfile.value?.sourceLat
+    ?? selectedProfileLayer.value?.source?.lat
+    ?? sourcePoint.value?.lat
+    ?? terrainSource.value?.lat
+    ?? calcParams.value.coordY
 ))
 const profileSeabedDepth = computed(() => {
   const field = selectedProfileLayer.value?.field || terrainField.value
@@ -4351,6 +4434,7 @@ watch(() => terrainSliceOpen.value, (val) => {
     seekRayFlowClock(0)
     nextTick(() => terrainLossChartRef.value?.refreshLayout?.())
   } else {
+    clearExactBearingProfile()
     signalTransmissionControls.sliceReceiverPlacement = false
     terrainSliceMinimized.value = false
     removeTerrainWindowFromDock('slice')
@@ -4387,6 +4471,38 @@ watch(() => terrainProfileOpen.value, (val) => {
 watch(() => profileAzimuthDeg.value, (val) => {
   const v = normalizeAzimuth360(internalAzimuthToCompassBearing(Number(val) || 0))
   if (Math.abs(verticalSliceControls.sliceAzimuthDeg - v) > 1e-6) verticalSliceControls.sliceAzimuthDeg = v
+})
+/**
+ * 方向方位线始终指向实际接收位置：收发相对位置变化时同步更新切面方位/指针。
+ * 这里只更新方位指针对应的时间点，避免接收端每帧移动都触发昂贵的声线重算；
+ * 二维切面在点击时按当时的真实方位单独计算。
+ */
+function syncSliceAzimuthToReceiver() {
+  const target = receiverBearingAzimuth.value
+  if (target == null) return
+  const value = normalizeAzimuth360(Number(target) || 0)
+  const layer = selectedProfileLayer.value
+  let changed = false
+  if (layer && azimuthDeltaDeg(layer.sliceAzimuthDeg, value) >= 1e-6) {
+    layer.sliceAzimuthDeg = value
+    refreshRunHistoryLayers()
+    changed = true
+  }
+  if (azimuthDeltaDeg(sliceAzimuthDeg.value, value) >= 1e-6) {
+    sliceAzimuthDeg.value = value
+    changed = true
+  }
+  verticalSliceControls.sliceAzimuthDeg = normalizeAzimuth360(internalAzimuthToCompassBearing(value))
+  if (!changed) return
+  syncSoundField()
+  viewer?.scene?.requestRender?.()
+}
+watch(receiverBearingAzimuth, () => {
+  if (!verticalSliceControls.east90Indicator) return
+  syncSliceAzimuthToReceiver()
+})
+watch(() => verticalSliceControls.east90Indicator, (on) => {
+  if (on) syncSliceAzimuthToReceiver()
 })
 /* ── 侧边栏「声线播放」控件 → 传播时钟 / 声线显隐 ── */
 watch(() => verticalSliceControls.raySpeed, (value) => setRayFlowSpeed(value), { immediate: true })
@@ -5886,6 +6002,9 @@ async function runSignalTransmission() {
   }))
   const primarySignal = continuousSignalFields(primaryRoute?.signal)
   const primaryTransmitTime = normalizeTransmitTimeString(primaryRoute?.transmitTime) || calcParams.value.time
+  // 环境时次与信号时序解耦：环境始终取“仿真配置”的时间，发射时间只决定各航线
+  // 的起始偏移；这样只改发射时间不会触发 Grid Waymark 网格重建。
+  const environmentTime = normalizeTransmitTimeString(calcParams.value.time) || primaryTransmitTime
   const signalRequest = {
     channel_mode: 'waypoint',
     time_varying_channel_model: signalTransmissionControls.timeVaryingChannelModel,
@@ -5946,7 +6065,7 @@ async function runSignalTransmission() {
     adc_full_scale_v: signalTransmissionControls.adcFullScaleV,
     dataSource: 'HYCOM',
     dataType: 'DT_ENV_SOUND',
-    time: primaryTransmitTime,
+    time: environmentTime,
     timeRes: 0,
   }
   lastSignalRequest = cloneWorkspacePlain(signalRequest)
@@ -6191,7 +6310,7 @@ async function calculateVesselFieldSample(index, generation = vesselPlaybackGene
   )
   const distanceM = greatCircleDistanceM(sample, receiver)
   const bearingDeg = initialBearingDeg(sample, receiver)
-  const rangeNm = Math.max(Number(calcParams.value.range) || 1, distanceM / 1852 * 1.08 + 0.1)
+  const { rangeNm, sector } = routeFieldDisplayParams(primaryState, index)
   // 完整链路按航线中心频率计算声场；普通船舶噪声仿真继续使用参考频率。
   const signalFrequencyHz = Number(vesselPlaybackSignalFrequencyHz.value)
   const frequencyHz = signalPlaybackMode.value && signalFrequencyHz > 0
@@ -6207,7 +6326,7 @@ async function calculateVesselFieldSample(index, generation = vesselPlaybackGene
   }
   const payload = portalParamsFor(sourceParams, {
     range: rangeNm,
-    sector: 24,
+    sector,
   })
   const ice = calcParams.value.regionType === 'ice'
   const model = vesselPlaybackModel.value
@@ -6662,7 +6781,7 @@ async function calculateSignalPlaybackField(state, index, generation = vesselPla
   )
   const distanceM = greatCircleDistanceM(sample, receiver)
   const bearingDeg = initialBearingDeg(sample, receiver)
-  const rangeNm = Math.max(Number(calcParams.value.range) || 1, distanceM / 1852 * 1.08 + 0.1)
+  const { rangeNm, sector } = routeFieldDisplayParams(state, index)
   const referenceHz = Number(state.centerFrequencyHz) > 0
     ? Number(state.centerFrequencyHz)
     : vesselPlaybackReferenceFrequencyHz.value
@@ -6674,7 +6793,7 @@ async function calculateSignalPlaybackField(state, index, generation = vesselPla
     minFreq: referenceHz,
     maxFreq: referenceHz,
   }
-  const payload = portalParamsFor(sourceParams, { range: rangeNm, sector: 24 })
+  const payload = portalParamsFor(sourceParams, { range: rangeNm, sector })
   const ice = calcParams.value.regionType === 'ice'
   const model = vesselPlaybackModel.value
   const response = await analyse3dTLRDByModel(payload, model, ice)
@@ -6732,6 +6851,36 @@ function requestSignalPlaybackField(state, index) {
 function routeSourceDepthM(state, index, fallback = 6) {
   const value = Number(state?.params?.[index]?.sourceDepthM)
   return Number.isFinite(value) ? Math.max(0.01, value) : Math.max(0.01, Number(fallback) || 6)
+}
+
+/**
+ * 播放用三维体只负责展示声源附近的局部声场。完整传输的远端接收链路已经由
+ * Waypoint arrivals 计算完成，不能再把显示半径扩大到接收器距离；高频、百公里、
+ * 24 方位的重复声场会耗时数十分钟并触发前端 10 分钟超时。
+ */
+function routeFieldDisplayParams(state, index) {
+  const pointParams = state?.params?.[index] || {}
+  const pointRange = Number(pointParams.rangeNm)
+  const fallbackRange = Number(calcParams.value.range)
+  const pointSector = Number(pointParams.sector)
+  const fallbackSector = Number(calcParams.value.sector)
+  return {
+    rangeNm: Math.max(
+      0.1,
+      Number.isFinite(pointRange) && pointRange > 0
+        ? pointRange
+        : (Number.isFinite(fallbackRange) && fallbackRange > 0 ? fallbackRange : 10),
+    ),
+    sector: Math.max(
+      1,
+      Math.min(
+        360,
+        Math.round(Number.isFinite(pointSector) && pointSector > 0
+          ? pointSector
+          : (Number.isFinite(fallbackSector) && fallbackSector > 0 ? fallbackSector : 4)),
+      ),
+    ),
+  }
 }
 
 /** 两个航迹点之间按累计时间插值出实际船位；声场使用上一航迹点的纹理。 */
@@ -6883,7 +7032,98 @@ function runActiveSignalField(panel) {
   if (panel?.layerId) runRunHistoryLayer(panel.layerId)
 }
 
-function showActiveSignalFieldProfile(panel) {
+/**
+ * 按“声源 → 实际接收位置”的真实方位计算二维传播损失与动态声线，
+ * 不再把方位吸附到三维体的离散扇区。结果走当前二维切面显示路径。
+ */
+async function computeExactBearing2dSlice(source, params = null) {
+  const receiver = activeReceiverMarkerForBearing.value
+  if (!receiver) return false
+  const sourceLon = Number(source?.lon)
+  const sourceLat = Number(source?.lat)
+  const receiverLon = Number(receiver?.lon)
+  const receiverLat = Number(receiver?.lat)
+  if (![sourceLon, sourceLat, receiverLon, receiverLat].every(Number.isFinite)) return false
+  const bearingCompass = initialBearingDeg({ lon: sourceLon, lat: sourceLat }, { lon: receiverLon, lat: receiverLat })
+  if (!Number.isFinite(bearingCompass)) return false
+  const internalAzimuth = normalizeAzimuth360(compassBearingToInternalAzimuth(bearingCompass))
+  const distanceM = greatCircleDistanceM({ lon: sourceLon, lat: sourceLat }, { lon: receiverLon, lat: receiverLat })
+  const rangeNm = Math.max(0.1, (distanceM / 1852) * 1.08)
+  const baseParams = params || calcParams.value
+  const sourceDepth = Number(source?.depth ?? source?.depthM ?? baseParams.srcDepth ?? calcParams.value.srcDepth)
+  const payload = portalParamsFor(baseParams, {
+    coordX: sourceLon,
+    coordY: sourceLat,
+    srcDepth: Number.isFinite(sourceDepth) ? sourceDepth : Number(calcParams.value.srcDepth),
+    range: rangeNm,
+    azimuth: bearingCompass,
+    lineCount: Number(baseParams.lineCount) || Number(calcParams.value.lineCount) || 10,
+    rtimeRes: 0,
+  })
+  const ice = String(baseParams.regionType || calcParams.value.regionType) === 'ice'
+  const model = String(baseParams.model || calcParams.value.model || 'bellhop').toLowerCase()
+  const tlJson = await analyse2dTLRDByModel(payload, model, ice)
+  let rayJson = null
+  if (isRayModel.value) {
+    const rayPayload = { ...payload }
+    await attachRayTerrainProfile(
+      rayPayload,
+      { ...baseParams, coordX: sourceLon, coordY: sourceLat },
+      bearingCompass,
+      rangeNm,
+    )
+    rayJson = ice ? await analyseIce2dDynamicRTRD(rayPayload) : await analyse2dDynamicRTRD(rayPayload)
+  }
+  // 单独保存真实方位的二维剖面，不覆盖三维场的 raySourceData / 历史层 field，
+  // 避免破坏三维体渲染；切面图表优先使用这份精确数据。
+  exactBearingProfile.value = {
+    data: adapt2dTlResponse(tlJson, bearingCompass),
+    rayData: rayJson,
+    animated: Boolean(rayJson) && verticalSliceControls.dynamicRays,
+    azimuth: internalAzimuth,
+    sourceLon,
+    sourceLat,
+    maxRadiusM: rangeNm * 1852,
+  }
+  sourcePoint.value = { lon: sourceLon, lat: sourceLat, depth_m: payload.srcDepth }
+  sourceRadiusKm.value = rangeNm * 1.852
+  const activeLayer = selectedProfileLayer.value
+  if (activeLayer) {
+    activeLayer.sliceAzimuthDeg = internalAzimuth
+    refreshRunHistoryLayers()
+  } else {
+    sliceAzimuthDeg.value = internalAzimuth
+  }
+  verticalSliceControls.dynamicRays = true
+  earthRaysVisible.value = true
+  dynamicRaysActivated.value = true
+  terrainSliceOpen.value = true
+  terrainProfileOpen.value = true
+  terrainSliceMinimized.value = false
+  terrainProfileMinimized.value = false
+  chartRefreshToken.value += 1
+  nextTick(() => {
+    terrainLossChartRef.value?.refreshLayout?.()
+    chartRefreshToken.value += 1
+  })
+  viewer?.scene?.requestRender?.()
+  return true
+}
+
+async function showActiveSignalFieldProfile(panel) {
+  const layer = panel?.layerId
+    ? runHistoryLayers.value.find(item => item.id === panel.layerId)
+    : null
+  const source = panel?.source || layer?.source || null
+  if (source) {
+    // 选中该声场体，让方向方位线跟随这个胶囊的声源，而不是当前运行的声源。
+    if (panel?.layerId) selectedProfileLayerId.value = panel.layerId
+    try {
+      if (await computeExactBearing2dSlice(source, layer?.params)) return
+    } catch (error) {
+      console.warn('[声场胶囊二维切面] 实际方位计算失败，回退三维切面：', error?.message ?? error)
+    }
+  }
   if (panel?.layerId) showHistoryLayerProfile(panel.layerId)
 }
 
@@ -7016,8 +7256,10 @@ async function startSignalRouteFieldPlayback(result) {
   calcParams.value.srcDepth = signalProfile.sourceDepthM
   runtimeError.value = ''
   ensureVesselPlaybackClock()
-  setVesselPlaybackPlaying(true)
+  // 首个局部声场完成前不要启动播放时钟；否则多航线更新会同时预取其它航线，
+  // 多个高频 3D 门户任务互相争抢 Bellhop 进程，单个请求更容易超过 10 分钟。
   await activateVesselRouteSample(0)
+  if (!vesselPlaybackError.value) setVesselPlaybackPlaying(true)
   updateSignalPlaybackFields(0)
   // 其余航线先预取起点声场，保证按发射时间出现时能立即显示。
   for (const state of states) {
@@ -8280,6 +8522,7 @@ function stepPointerAzimuth(dir) {
 
 /** 声线轨迹组件下拉切换方位：同步 3D 指针与切面 */
 function onProfileAzimuthChange(deg) {
+  clearExactBearingProfile()
   const v = Number(deg)
   if (!Number.isFinite(v)) return
   const layer = selectedProfileLayer.value
@@ -8302,6 +8545,7 @@ function onProfileAzimuthChange(deg) {
  * 关闭时按普通切换方位处理，刷新剖面与声线。
  */
 function onTerrainArrowAzimuth(deg) {
+  clearExactBearingProfile()
   const v = normalizeAzimuth360(Number(deg) || 0)
   const layer = selectedProfileLayer.value
   if (layer) {
@@ -8955,7 +9199,10 @@ function nearestAvailableAzimuth(value) {
  */
 /** 按方位读取缓存的声线响应（三维动态声线优先）。 */
 function getCachedRayResponse(azimuthDeg, interfaceTag = calcParams.value.rayInterface) {
-  const matched = nearestAvailableAzimuth(azimuthDeg)
+  // 三维射线接口按离散扇区缓存；二维射线接口按真实方位缓存，避免吸附到扇区。
+  const matched = use3dRays.value
+    ? nearestAvailableAzimuth(azimuthDeg)
+    : normalizeAzimuth360(Number(azimuthDeg) || 0)
   const key = matched.toFixed(4)
   if (use3dRays.value) {
     const bucket = ray3dByAzimuth[interfaceTag === 'static' ? 'static' : 'dynamic']
@@ -9029,7 +9276,7 @@ async function ensureRayDataForAzimuth(azimuthDeg) {
     }
     return result
   }
-  const matchedAzimuth = nearestAvailableAzimuth(azimuthDeg)
+  const matchedAzimuth = normalizeAzimuth360(Number(azimuthDeg) || 0)
   const key = `${matchedAzimuth.toFixed(4)}:${calcParams.value.rayInterface}`
   if (rayDataByAzimuth.has(key)) {
     const cached = rayDataByAzimuth.get(key)
@@ -9093,7 +9340,9 @@ function scheduleRayDataForAzimuth(azimuthDeg, delay = 320) {
   if (!(dynamicRaysActivated.value || verticalSliceControls.staticRays)) return
   if (!isRayModel.value || analysisMode.value !== '3d' || !raySourceData.value || !availableAzimuths.value.length) return
   clearTimeout(rayLoadTimer)
-  const matched = nearestAvailableAzimuth(azimuthDeg)
+  const matched = use3dRays.value
+    ? nearestAvailableAzimuth(azimuthDeg)
+    : normalizeAzimuth360(Number(azimuthDeg) || 0)
   const cached = getCachedRayResponse(matched)
   // 切换到未计算方位时先清空旧声线，避免等待接口期间把上一方位误标成当前方位。
   staticRayData.value = cached ?? null
@@ -11336,9 +11585,20 @@ input[type='range']:disabled {
 .terrain-slice-window :deep(.rp-head) { display: none; }.terrain-slice-window :deep(.ray-profile) { border: 0; border-radius: 0; }
 @media(max-height: 780px) { .terrain-profile-window { top: 340px; max-height: calc(100% - 375px); } }
 @media(max-width: 1050px) { .terrain-slice-window { right: 10px; width: min(540px, 66%); }.terrain-profile-window { right: 10px; width: 240px; }.terrain-window-dock-item { min-width: 180px; } }
-.wind-field-toggle { position: absolute; right: 18px; top: 86px; z-index: 23; height: 28px; padding: 0 11px; color: #8fd8ef; border: 1px solid #2d6d86; border-radius: 5px; background: #071d2ce8; font: 600 10px 'Microsoft YaHei', sans-serif; letter-spacing: 0.4px; cursor: pointer; }
-.wind-field-toggle.active, .wind-field-toggle:hover { color: #061922; border-color: #55e4ff; background: #55e4ff; }
-@media(max-width: 720px) { .wind-field-toggle { right: 8px; top: 74px; } }
+.globe-environment-menu { position: absolute; right: 18px; top: 82px; z-index: 23; box-sizing: border-box; width: 208px; overflow: hidden; color: #c9eefc; border: 1px solid rgba(46,113,139,.9); border-radius: 8px; background: rgba(5,24,38,.94); box-shadow: 0 12px 30px rgba(0,11,24,.52); font-family: 'Microsoft YaHei',sans-serif; backdrop-filter: blur(6px); }
+.globe-environment-menu-title { display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 10px; border-bottom: 1px solid rgba(33,72,92,.9); background: linear-gradient(90deg,rgba(17,79,103,.52),rgba(7,29,44,.38)); }
+.globe-environment-menu-title span { display: flex; align-items: center; gap: 7px; color: #d4f4ff; font-size: 11px; font-weight: 600; letter-spacing: .8px; }
+.globe-environment-menu-title span i { width: 7px; height: 7px; border-radius: 50%; background: #55e4ff; box-shadow: 0 0 8px rgba(85,228,255,.85); }
+.globe-environment-menu-title small { color: #638fa4; font: 8px ui-monospace,monospace; letter-spacing: .5px; }
+.wind-field-toggle { width: calc(100% - 12px); min-height: 48px; display: flex; align-items: center; gap: 8px; margin: 6px; padding: 6px 8px; color: #9ccbdd; border: 1px solid transparent; border-radius: 6px; background: rgba(8,35,52,.72); text-align: left; cursor: pointer; transition: border-color .16s,background .16s,color .16s; }
+.wind-field-toggle:hover,.wind-field-toggle.active { color: #e7fbff; border-color: rgba(85,228,255,.7); background: rgba(18,75,96,.82); }
+.environment-feature-icon { display: grid; place-items: center; width: 27px; height: 27px; flex: none; color: #55e4ff; border: 1px solid rgba(85,228,255,.35); border-radius: 6px; background: rgba(9,58,77,.7); font: 20px/1 serif; }
+.environment-feature-copy { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.environment-feature-copy b { color: inherit; font-size: 11px; font-weight: 600; letter-spacing: .4px; }
+.environment-feature-copy small { overflow: hidden; color: #678fa2; font-size: 8px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.environment-feature-status { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #496776; box-shadow: 0 0 0 2px rgba(73,103,118,.15); }
+.environment-feature-status.enabled { background: #4ff0b7; box-shadow: 0 0 8px rgba(79,240,183,.8); }
+@media(max-width: 720px) { .globe-environment-menu { right: 8px; top: 70px; width: 190px; } }
 </style>
 
 <style scoped>

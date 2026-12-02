@@ -184,11 +184,11 @@ function refresh() {
 .wind-field-panel {
   position: absolute;
   right: 18px;
-  top: 120px;
+  top: 176px;
   z-index: 24;
   width: 286px;
   max-width: calc(100% - 36px);
-  max-height: calc(100% - 136px);
+  max-height: calc(100% - 192px);
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: #2e718b transparent;
@@ -265,6 +265,6 @@ function refresh() {
 .wind-field-panel footer { margin-top: 6px; padding-top: 5px; border-top: 1px solid #16384a; color: #5d8ba0; font-size: 9px; }
 @keyframes wf-pulse { 50% { opacity: 0.35; } }
 @media (max-width: 720px) {
-  .wind-field-panel { right: 8px; top: 108px; width: calc(100% - 16px); }
+  .wind-field-panel { right: 8px; top: 164px; width: calc(100% - 16px); max-height: calc(100% - 180px); }
 }
 </style>

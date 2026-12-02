@@ -290,6 +290,25 @@ test('完整链路播放不再逐站位自动请求二维动态声线', () => {
   assert.doesNotMatch(view, /dynamicRaysActivated\.value = true\s*\n\s*scheduleRayDataForAzimuth/)
 })
 
+test('完整链路播放的三维显示场使用航迹点局部范围，不扩张到远端接收器', () => {
+  assert.match(view, /function routeFieldDisplayParams\(state, index\)/)
+  assert.match(view, /const \{ rangeNm, sector \} = routeFieldDisplayParams\(primaryState, index\)/)
+  assert.match(view, /const \{ rangeNm, sector \} = routeFieldDisplayParams\(state, index\)/)
+  assert.match(view, /const pointRange = Number\(pointParams\.rangeNm\)/)
+  assert.match(view, /const pointSector = Number\(pointParams\.sector\)/)
+  assert.doesNotMatch(view, /distanceM \/ 1852 \* 1\.08 \+ 0\.1/)
+})
+
+test('多航线播放先完成主航线首个显示场，再启动时钟和其它航线预取', () => {
+  const start = view.indexOf('async function startSignalRouteFieldPlayback(result)')
+  const activate = view.indexOf('await activateVesselRouteSample(0)', start)
+  const play = view.indexOf('setVesselPlaybackPlaying(true)', activate)
+  const update = view.indexOf('updateSignalPlaybackFields(0)', play)
+  assert.ok(start >= 0 && activate > start)
+  assert.ok(play > activate)
+  assert.ok(update > play)
+})
+
 test('未选择 AIS 时航速输入可修改并写回控制状态', () => {
   assert.match(signalControls, /v-else\s*\n\s*v-model\.number="state\.vesselSpeedKn"/)
   assert.match(signalControls, /aria-label="船舶航速"/)
