@@ -103,6 +103,7 @@
         <select :value="params.model" @change="$emit('update-params', { index: point.index, patch: { model: $event.target.value } })">
           <option value="bellhop">射线模型</option>
           <option value="ram">RAM 模型</option>
+          <option value="kraken">Kraken 模型</option>
         </select>
       </label>
     </div>

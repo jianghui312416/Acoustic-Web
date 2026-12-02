@@ -82,6 +82,15 @@ function buildPortalRequest(sn, plugin, requestPayload) {
 
 /** 可重试的后端临时文件占用错误（WinError 32 / 文件被占用） */
 const PORTAL_RETRYABLE = /WinError\s*32|另一个程序正在使用此文件|being used by another process/i
+const ENVIRONMENT_FEATURE_PLUGINS = new Set([
+  'GetEnvDataStation', 'GetEnvDataRoute', 'GetEnvDataRegion',
+  'AnalyseArcticMixedLayer', 'AnalyseSoundLayer', 'AnalyseWaveguide',
+  'AnalyseOceanFront', 'AnalysePetEddy',
+])
+
+function portalOperationLabel(plugin) {
+  return ENVIRONMENT_FEATURE_PLUGINS.has(String(plugin || '')) ? '环境特征查询' : '声场计算'
+}
 
 /**
  * 发起一次门户同步计算，成功返回完整门户响应（含 Data.Units[].Response），失败抛错。
@@ -90,6 +99,7 @@ const PORTAL_RETRYABLE = /WinError\s*32|另一个程序正在使用此文件|bei
  * 因此这里返回整包，保证与历史静态数据 response_Analyse3DTLRD-001.json / response_Analyse2DRTRD.json 结构一致。
  */
 async function callPortalOnce(sn, plugin, requestPayload) {
+  const operationLabel = portalOperationLabel(plugin)
   const { response: res, data: wrapped } = await postJson(
     portalApiUrl(),
     buildPortalRequest(sn, plugin, requestPayload),
@@ -108,8 +118,8 @@ async function callPortalOnce(sn, plugin, requestPayload) {
   if (!res.ok) {
     // 带上插件名，便于在浏览器只看到 POST 500 时定位是哪一个门户任务失败。
     const reason = message
-      ? `声场计算失败：${message}`
-      : `声场计算失败：${plugin} 接口 HTTP ${res.status}`
+      ? `${operationLabel}失败：${message}`
+      : `${operationLabel}失败：${plugin} 接口 HTTP ${res.status}`
     const error = new Error(reason)
     error.status = res.status
     error.plugin = plugin
@@ -119,7 +129,7 @@ async function callPortalOnce(sn, plugin, requestPayload) {
   }
 
   if (!unit || Number(unit.ResultCode) !== 0) {
-    const error = new Error(message ? `声场计算失败：${message}` : '声场计算失败（未知错误）')
+    const error = new Error(message ? `${operationLabel}失败：${message}` : `${operationLabel}失败（未知错误）`)
     error.plugin = plugin
     error.sn = sn
     throw error
@@ -146,7 +156,7 @@ async function callPortal(sn, plugin, requestPayload) {
       await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]))
     }
   }
-  throw lastError ?? new Error('声场计算失败（未知错误）')
+  throw lastError ?? new Error(`${portalOperationLabel(plugin)}失败（未知错误）`)
 }
 
 function withCommonParams(params) {
@@ -428,6 +438,31 @@ export function getEnvDataRoute(params) {
 /** 单站环境查询，SN 与后端 registry.py 一致。 */
 export function getEnvDataStation(params) {
   return callPortal(22, 'GetEnvDataStation', params)
+}
+
+/** 海表混合层：接口同时接受单点或区域边界参数。 */
+export function analyseArcticMixedLayer(params) {
+  return callPortal(16, 'AnalyseArcticMixedLayer', params)
+}
+
+/** 声跃层：后端协议为单点查询；区域查询由调用方拆分为多个单点请求。 */
+export function analyseSoundLayer(params) {
+  return callPortal(16, 'AnalyseSoundLayer', params)
+}
+
+/** 单点波导特征分析。 */
+export function analyseWaveguide(params) {
+  return callPortal(16, 'AnalyseWaveguide', params)
+}
+
+/** 区域海洋表层锋分析（产品名称沿用后端 AnalyseOceanFront）。 */
+export function analyseOceanFront(params) {
+  return callPortal(145, 'AnalyseOceanFront', params)
+}
+
+/** 区域中尺度涡识别与轨迹产品。 */
+export function analyseMesoscaleEddy(params) {
+  return callPortal(145, 'AnalysePetEddy', params)
 }
 
 export function getDataTypeMetaInfo() {

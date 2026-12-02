@@ -234,6 +234,7 @@ export function drawTerrainScene(canvas, grid, {
   rayScene = null,
   raySource = null,
   directionLine = null,
+  directionLines = [],
   receiver = null,
   receivers = [],
   receiverRoutes = [],
@@ -559,11 +560,14 @@ export function drawTerrainScene(canvas, grid, {
     }
     if (fieldLayer.primary) rayProjector = projectPolar
 
-    // 裁剪体：仅对方向方位线所在的声场体裁掉半个体，并在切边补出 TL 竖直切面。
+    // 裁剪体：每个声场体都沿自己的方向方位线裁掉半个体，并在切边补出 TL 竖直切面。
     const directionTargetId = directionLine?.layerId
     const isDirectionLayer = directionTargetId ? fieldLayer.id === directionTargetId : fieldLayer.primary
-    const clipAzimuthDeg = Number(directionLine?.azimuthDeg)
-    const clipAngle = controls.clipBody === true && isDirectionLayer && Number.isFinite(clipAzimuthDeg)
+    const layerDirectionLine = Array.isArray(directionLines)
+      ? directionLines.find(line => String(line?.layerId || line?.routeId || '') === String(fieldLayer.id))
+      : null
+    const clipAzimuthDeg = Number(layerDirectionLine?.azimuthDeg ?? directionLine?.azimuthDeg)
+    const clipAngle = controls.clipBody === true && Number.isFinite(clipAzimuthDeg)
       ? clipAzimuthDeg * Math.PI / 180
       : null
     const isRemovedAngle = (angle) => {
@@ -958,56 +962,19 @@ export function drawTerrainScene(canvas, grid, {
       }
       ctx.restore()
     }
-    // 方向方位线跟随当前选中的声场体；未指定时仍落在首个（当前）声场体上。
+    // 方向方位线由 AUV 叠加层统一绘制（支持多个声场各自一条）；这里只记录
+    // 当前活动声场的箭头端点，供拖拽命中与角度反解使用，避免重复绘制。
     if (isDirectionLayer && directionLine?.visible !== false) {
-      const directionAzimuth = Number(directionLine?.azimuthDeg)
-      const maxRadius = Math.max(...distance.map(Number).filter(Number.isFinite), 0)
+      const directionAzimuth = Number(layerDirectionLine?.azimuthDeg ?? directionLine?.azimuthDeg)
+      const maxRadius = Number(layerDirectionLine?.radiusM)
+        || Math.max(...distance.map(Number).filter(Number.isFinite), 0)
       if (Number.isFinite(directionAzimuth) && maxRadius > 0) {
         const directionAngle = directionAzimuth * Math.PI / 180
         const start = projectPolar(directionAngle, 0, 0)
         const end = projectPolar(directionAngle, maxRadius, 0)
-        if ([start.x, start.y, end.x, end.y].every(Number.isFinite)) {
+        if ([start?.x, start?.y, end?.x, end?.y].every(Number.isFinite)) {
           directionArrow = { start, tip: end, azimuthDeg: directionAzimuth, maxRadius }
           directionProjector = projectPolar
-          const dx = end.x - start.x
-          const dy = end.y - start.y
-          const length = Math.hypot(dx, dy)
-          const compass = ((90 - directionAzimuth) % 360 + 360) % 360
-          ctx.save()
-          ctx.strokeStyle = '#ff2d95'
-          ctx.fillStyle = '#ff2d95'
-          ctx.shadowColor = 'rgba(255,45,149,.9)'
-          ctx.shadowBlur = 7
-          ctx.lineWidth = 2.5
-          ctx.beginPath()
-          ctx.moveTo(start.x, start.y)
-          ctx.lineTo(end.x, end.y)
-          ctx.stroke()
-          if (length > 1) {
-            const ux = dx / length
-            const uy = dy / length
-            const nx = -uy
-            const ny = ux
-            ctx.beginPath()
-            ctx.moveTo(end.x, end.y)
-            ctx.lineTo(end.x - ux * 12 + nx * 5, end.y - uy * 12 + ny * 5)
-            ctx.lineTo(end.x - ux * 12 - nx * 5, end.y - uy * 12 - ny * 5)
-            ctx.closePath()
-            ctx.fill()
-          }
-          ctx.shadowBlur = 0
-          ctx.font = '600 12px sans-serif'
-          ctx.textAlign = 'center'
-          ctx.textBaseline = 'bottom'
-          const labelX = start.x + dx * .62
-          const labelY = start.y + dy * .62 - 7
-          const label = `${Math.round(compass)}°`
-          const labelWidth = ctx.measureText(label).width + 10
-          ctx.fillStyle = 'rgba(74,11,46,.86)'
-          ctx.fillRect(labelX - labelWidth / 2, labelY - 15, labelWidth, 18)
-          ctx.fillStyle = '#ffd6e4'
-          ctx.fillText(label, labelX, labelY)
-          ctx.restore()
         }
       }
     }

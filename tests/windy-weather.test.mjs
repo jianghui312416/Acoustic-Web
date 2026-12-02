@@ -10,6 +10,9 @@ const dock = await readFile(
 const view = await readFile(
   new URL('../src/views/AcousticFieldView.vue', import.meta.url), 'utf8',
 )
+const globeEnvironmentMenus = await readFile(
+  new URL('../src/components/environment/GlobeEnvironmentMenus.vue', import.meta.url), 'utf8',
+)
 const terrain = await readFile(
   new URL('../src/components/terrain/TerrainPreviewMode.vue', import.meta.url), 'utf8',
 )
@@ -91,16 +94,53 @@ test('天气与环境噪声提供缩略图天气层显示开关', () => {
 
 test('全球视图通过环境特征菜单提供本机 ERA5 风场入口并移除 Windy 气象面板', () => {
   assert.match(view, /<GlobalWindField/)
-  assert.match(view, /class="globe-environment-menu"/)
-  assert.match(view, /aria-label="全球视图环境特征菜单"/)
-  assert.match(view, />环境特征<\/span>/)
-  assert.match(view, /<small>全球视图<\/small>/)
-  assert.match(view, /wind-field-toggle/)
-  assert.match(view, /ERA5 风 · HYCOM 海流/)
+  assert.match(view, /<GlobeEnvironmentMenus/)
+  assert.match(globeEnvironmentMenus, /aria-label="全球视图动效显示菜单"/)
+  assert.match(globeEnvironmentMenus, /title="动效显示"/)
+  assert.match(globeEnvironmentMenus, /aria-label="全球视图环境特征菜单"/)
+  assert.match(globeEnvironmentMenus, /ERA5 风 · HYCOM 海流/)
   assert.match(view, /<WindFieldPanel/)
-  assert.match(view, /toggleWindFieldPanel/)
+  assert.match(globeEnvironmentMenus, /toggleWindFieldPanel/)
   assert.doesNotMatch(view, /WindyWeatherPanel/)
   assert.doesNotMatch(view, /windy-globe-toggle/)
+})
+
+test('环境特征菜单按后端协议提供各查询范围与参数入口', () => {
+  for (const label of ['环境查询', '海表混合层', '声跃层', '波导特征', '海洋峰', '中尺度涡']) {
+    assert.match(globeEnvironmentMenus, new RegExp(`label: '${label}'`))
+  }
+  assert.match(globeEnvironmentMenus, /modes: \['point', 'route', 'region'\]/)
+  assert.match(globeEnvironmentMenus, /id: 'mixed-layer'[\s\S]*?modes: \['point', 'region'\]/)
+  assert.match(globeEnvironmentMenus, /id: 'sound-layer'[\s\S]*?modes: \['point', 'region'\]/)
+  assert.match(globeEnvironmentMenus, /id: 'ocean-front'[\s\S]*?modes: \['region'\]/)
+  assert.match(globeEnvironmentMenus, /id: 'eddy'[\s\S]*?modes: \['region'\]/)
+  assert.match(globeEnvironmentMenus, /GetEnvDataStation/)
+  assert.match(globeEnvironmentMenus, /AnalyseArcticMixedLayer/)
+  assert.match(globeEnvironmentMenus, /AnalyseSoundLayer/)
+  assert.match(globeEnvironmentMenus, /AnalyseWaveguide/)
+  assert.match(globeEnvironmentMenus, /AnalyseOceanFront/)
+  assert.match(globeEnvironmentMenus, /AnalysePetEddy/)
+  assert.match(globeEnvironmentMenus, /鼠标框选范围/)
+  assert.match(globeEnvironmentMenus, /ScreenSpaceEventType\.LEFT_CLICK/)
+  assert.doesNotMatch(globeEnvironmentMenus, /ScreenSpaceEventType\.LEFT_DOWN/)
+  assert.match(globeEnvironmentMenus, /buildOceanFrontImage/)
+  assert.match(globeEnvironmentMenus, /payload\?\.frontAxes/)
+  assert.match(globeEnvironmentMenus, /海洋锋轴线/)
+  assert.match(globeEnvironmentMenus, /fromCssColorString\('#000000'\)/)
+  assert.match(globeEnvironmentMenus, /rectangle\.bottomLeftX, rectangle\.bottomLeftY, rectangle\.topRightX, rectangle\.topRightY/)
+  assert.match(globeEnvironmentMenus, /buildSeaLevelAnomalyImage/)
+  assert.match(globeEnvironmentMenus, /SingleTileImageryProvider/)
+  assert.match(globeEnvironmentMenus, /PolylineDashMaterialProperty/)
+  assert.match(globeEnvironmentMenus, /fromDegreesArrayHeights/)
+  assert.match(globeEnvironmentMenus, /clampToGround: false/)
+  assert.match(globeEnvironmentMenus, /responseJsonForDisplay/)
+  assert.match(globeEnvironmentMenus, /已省略/)
+  assert.match(globeEnvironmentMenus, /payload\?\.eddies\?\.cyclonic, '#2495ff', '冷涡'/)
+  assert.match(globeEnvironmentMenus, /payload\?\.eddies\?\.anticyclonic, '#ff4545', '暖涡'/)
+  assert.match(view, /<GlobeEnvironmentMenus[\s\S]*?:viewer="activeViewer"/)
+  assert.match(view, /滚轮放大框选区域/)
+  assert.match(view, /v-model="globeZoomSelectionEnabled"/)
+  assert.match(view, /<TerrainGlobeSelector[\s\S]*?:active="globeZoomSelectionEnabled && viewMode === 'globe' && !terrainLeaving"/)
 })
 
 test('航迹点圆点缩小到 3.6px', () => {

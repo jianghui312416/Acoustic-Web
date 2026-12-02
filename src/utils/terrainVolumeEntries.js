@@ -20,8 +20,10 @@
  * @param {Array<object>} [options.layers] 历史声场图层，元素含 { id, texture, visible }
  * @param {string} [options.activeLayerId] 方向方位线 / 剖切所属声场 id；'current' 表示当前声场
  * @param {boolean} [options.clipBody] 是否开启体裁剪
+ * @param {number} [options.clipAzimuthDeg] 缺省裁剪方位（内部角，正东 0°、逆时针）
+ * @param {Map<string, number>} [options.clipAzimuthById] 各声场体自己的裁剪方位
  * @returns {{
- *   entries: Array<{ id: string, volume: object, clip: boolean }>,
+ *   entries: Array<{ id: string, volume: object, clip: boolean, clipAzimuthDeg: number }>,
  *   dedupedLayerIds: Array<string>,
  *   primaryOwnerId: string|null,
  *   sharedLayerId: string|null,
@@ -33,7 +35,15 @@ export function planTerrainVolumeEntries({
   layers = [],
   activeLayerId = 'current',
   clipBody = false,
+  clipAzimuthDeg = 0,
+  clipAzimuthById = null,
 } = {}) {
+  const resolveClipAzimuth = (id) => {
+    const fallback = Number.isFinite(Number(clipAzimuthDeg)) ? Number(clipAzimuthDeg) : 0
+    if (!clipAzimuthById || typeof clipAzimuthById.get !== 'function') return fallback
+    const value = clipAzimuthById.get(String(id))
+    return Number.isFinite(Number(value)) ? Number(value) : fallback
+  }
   const entries = []
   // 体纹理 → 在 GPU 队列中代表该纹理的条目 id。
   const volumeOwners = new Map()
@@ -54,7 +64,9 @@ export function planTerrainVolumeEntries({
       volume: currentVolume,
       // 播放中当前声场可以在两个航迹点之间平移，而体纹理仍复用同一个 GPU 资源。
       source: currentSource || null,
-      clip: clipBody && activeLayerId === 'current',
+      // 裁剪体是全局开关，所有声场体都沿各自方向线裁剪。
+      clip: clipBody,
+      clipAzimuthDeg: resolveClipAzimuth('current'),
     })
   }
   for (const layer of visibleLayers) {
@@ -69,8 +81,11 @@ export function planTerrainVolumeEntries({
       volume: layer.texture,
       // 多航线/航段播放时，历史层也可以带独立的实时声源位置。
       source: layer.source || null,
-      // 共用纹理的历史层就是当前声场的代表，activeLayerId 为 'current' 时也要裁剪。
-      clip: clipBody && (layer.id === activeLayerId || (representsCurrent && activeLayerId === 'current')),
+      // 每个可见声场体都按自己的方向线裁剪；共用纹理的历史层代表当前声场时同样裁剪。
+      clip: clipBody,
+      clipAzimuthDeg: resolveClipAzimuth(
+        representsCurrent && activeLayerId === 'current' ? 'current' : layer.id
+      ),
     })
   }
   return {

@@ -3,7 +3,8 @@
 <script setup>
 import { ref, watch, onMounted, onActivated, onDeactivated, onBeforeUnmount } from 'vue'
 import { sampleRayMotion } from '@/utils/rayFlow.js'
-import { rayFlowClockElapsedMs } from '@/utils/rayFlowClock.js'
+import { rayFlowTimelinePositionMs } from '@/utils/rayFlowClock.js'
+import { verticalSliceControls } from '@/modules/acoustic/verticalSliceControls.js'
 import { clipRayPathsByProfile } from '@/sdk/ncFieldModel.js'
 
 const props = defineProps({
@@ -41,7 +42,9 @@ function paint() {
   if (!props.visible || !props.flow) return
   const viewport = props.viewport()
   if (!viewport) return
-  const elapsed = rayFlowClockElapsedMs()
+  // 所有二维切面读取同一条标准时间轴。不能按各自 flow.durationMs 取模，
+  // 否则不同传播距离的窗口会分别显示 0.53 s、0.23 s，且新窗口像是从头播放。
+  const elapsed = rayFlowTimelinePositionMs(verticalSliceControls.rayTimelineMs)
   ctx.save()
   ctx.beginPath()
   ctx.rect(...viewport.rect)
@@ -130,8 +133,7 @@ function paint() {
   ctx.restore()
 
   if (props.showTime) {
-    const duration = Math.max(1, Number(props.flow?.durationMs) || 1)
-    const seconds = (((elapsed % duration) + duration) % duration) / 1000
+    const seconds = elapsed / 1000
     const text = `t ~ ${seconds.toFixed(2)} s`
     ctx.save()
     ctx.font = '600 10px ui-monospace, SFMono-Regular, Consolas, monospace'

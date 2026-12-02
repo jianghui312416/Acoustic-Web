@@ -194,8 +194,9 @@ test('recomputation keeps the original field active and history fields GPU-rende
   assert.match(source, /texture: layer\.texture \|\| null/)
   // 再次计算后未选中其它声场时，活动声场保持为刚归档的原声场。
   assert.match(source, /if \(!selectedProfileLayerId\.value\) \{\s*selectedProfileLayerId\.value = id/)
-  // 当前面板的二维切面按钮在查看其它声场时切到当前声场并打开。
-  assert.match(source, /const alreadyCurrent = !selectedProfileLayerId\.value/)
+  // 当前面板的二维切面与历史声场切面并存，不再覆盖正在查看的其它声场。
+  assert.match(source, /const fieldId = signalPlaybackMode\.value[\s\S]*?`current:\$\{currentJobId\.value \|\| CURRENT_RUN_PANEL_ID\}`/)
+  assert.match(source, /updateSignalSliceWindow\(fieldId,/)
   // 地形 GPU 渲染接收当前 + 历史多体，并跳过已由 GPU 绘制的 Canvas 面片。
   assert.match(terrain, /planTerrainVolumeEntries\(\{/)
   assert.match(terrain, /resolveTerrainVolumeSkips\(\{/)

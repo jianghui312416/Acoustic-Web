@@ -17,7 +17,7 @@ const fragment = source.slice(
   source.indexOf('const VOLUME_UNIFORM_NAMES'),
 )
 const renderVolume = source.slice(
-  source.indexOf('renderVolume(grid, volume, controls, view, clip = null, source = null) {'),
+  source.indexOf('renderVolume(grid, volume, controls, view, clip = null, source = null, clipAzimuthDeg = null) {'),
   source.indexOf('render(grid, camera, controls = {}, volume = null) {'),
 )
 

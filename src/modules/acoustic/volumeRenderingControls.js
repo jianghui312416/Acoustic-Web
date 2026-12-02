@@ -101,7 +101,7 @@ export const volumeRenderingControls = reactive({
   terrainShadows: false,
   volumeVisible: true,
   /** 整体不透明度：0 = 完全不可见，1 = 完整显示。 */
-  opacity: 1,
+  opacity: 0.3,
   /** 体密度：放大沿视线累计的光学密度，默认 3×。 */
   density: 3,
   /** 细节对比度：围绕色带中点拉开 TL 色彩差异，默认 2×。 */

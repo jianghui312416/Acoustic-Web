@@ -981,7 +981,7 @@ export class TerrainWebGLRenderer {
     this.volumeGeometryKey = 'fullscreen'
   }
 
-  renderVolume(grid, volume, controls, view, clip = null, source = null) {
+  renderVolume(grid, volume, controls, view, clip = null, source = null, clipAzimuthDeg = null) {
     const gl = this.gl
     if (!this.volumeProgram || !volume) return false
     // TerrainPreviewMode computes alphaScale with the same 0..1 normalizer used
@@ -1003,8 +1003,7 @@ export class TerrainWebGLRenderer {
     this.ensureVolumeGeometry()
     if (!this.volumeGeometry) return false
 
-    // Only the active field (the one carrying the direction line) is clipped
-    // when the body is cut in half; other visible fields stay whole.
+    // 每个声场体都沿自己的方向线裁剪：优先使用条目自身的裁剪方位。
     const clipVolume = clip === null ? controls?.clipGpuVolume === true : clip === true
 
     const meta = volume.wedgeMeta ?? {}
@@ -1072,7 +1071,12 @@ export class TerrainWebGLRenderer {
     gl.uniform2f(u.uScreenMax, sxMax + 2, syMax + 2)
     gl.uniform1f(u.uSMin, sMin)
     gl.uniform1f(u.uSMax, sMax)
-    const stepCount = terrainVolumeMarchStepCount(volume)
+    // 交互期间减半采样步数：拖动方向线 / 切面时体渲染仍是主要开销，
+    // 多声场会做多次全屏光线步进，降采样可显著恢复帧率，松手后恢复全质量。
+    const fullStepCount = terrainVolumeMarchStepCount(volume)
+    const stepCount = controls?.volumeInteraction === true
+      ? Math.max(8, Math.round(fullStepCount * 0.5))
+      : fullStepCount
     gl.uniform1f(u.uSteps, stepCount)
     gl.uniform4f(u.uGeo, centerLon, centerLat, view.span, view.cosLat)
     gl.uniform4f(u.uTerrain, b.west, b.east, b.south, b.north)
@@ -1100,7 +1104,9 @@ export class TerrainWebGLRenderer {
     const contrast = clamp(Number(controls?.contrast) || 2, 0.5, 3)
     const edgeSharpness = clamp(Number(controls?.edgeSharpness) || 1, 0.5, 4)
     gl.uniform4f(u.uAlpha, opacity, density, contrast, edgeSharpness)
-    const internalAzimuth = Number(controls?.clipAzimuthDeg)
+    const internalAzimuth = Number.isFinite(Number(clipAzimuthDeg))
+      ? Number(clipAzimuthDeg)
+      : Number(controls?.clipAzimuthDeg)
     const compassAzimuth = Number.isFinite(internalAzimuth)
       ? ((90 - internalAzimuth) % 360 + 360) % 360
       : 0
@@ -1328,6 +1334,7 @@ export class TerrainWebGLRenderer {
         view,
         entry.clip === undefined ? null : entry.clip === true,
         entry.source || null,
+        entry.clipAzimuthDeg,
       )) {
         this.volumeActive = true
         if (entry.id != null) this.renderedVolumeIds.push(entry.id)

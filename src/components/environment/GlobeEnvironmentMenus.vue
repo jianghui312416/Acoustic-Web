@@ -1,0 +1,740 @@
+<template>
+  <div class="globe-feature-menus" aria-label="全球视图右侧功能菜单">
+    <aside class="globe-feature-menu motion-menu" aria-label="全球视图动效显示菜单">
+      <MenuHeader title="动效显示" subtitle="全球视图" />
+      <button
+        type="button"
+        class="feature-button"
+        :class="{ active: windFieldState.panelOpen }"
+        :aria-pressed="windFieldState.panelOpen"
+        title="打开风场与海流控制"
+        @click="toggleMotionPanel"
+      >
+        <span class="feature-icon" aria-hidden="true">≋</span>
+        <span class="feature-copy"><b>风场</b><small>ERA5 风 · HYCOM 海流</small></span>
+        <i class="feature-status" :class="{ enabled: windFieldState.enabled }" aria-hidden="true"></i>
+      </button>
+    </aside>
+
+    <aside class="globe-feature-menu environment-menu" aria-label="全球视图环境特征菜单">
+      <MenuHeader title="环境特征" subtitle="分析查询" />
+      <button
+        v-for="feature in FEATURES"
+        :key="feature.id"
+        type="button"
+        class="feature-button environment-feature"
+        :class="{ active: activeFeatureId === feature.id }"
+        @click="openFeature(feature.id)"
+      >
+        <span class="feature-icon" aria-hidden="true">{{ feature.icon }}</span>
+        <span class="feature-copy">
+          <b>{{ feature.label }}</b>
+          <small>{{ feature.description }}</small>
+          <span class="mode-badges">
+            <em v-for="mode in feature.modes" :key="mode">{{ MODE_LABELS[mode] }}</em>
+          </span>
+        </span>
+        <span class="feature-arrow" aria-hidden="true">›</span>
+      </button>
+    </aside>
+  </div>
+
+  <section v-if="activeFeature" class="feature-parameter-panel" role="dialog" :aria-label="`${activeFeature.label}参数`">
+    <header>
+      <span><i aria-hidden="true">{{ activeFeature.icon }}</i>{{ activeFeature.label }}</span>
+      <button type="button" aria-label="关闭环境特征参数" @click="closePanel">×</button>
+    </header>
+
+    <div class="feature-panel-body">
+      <p class="protocol-hint">{{ activeFeature.protocol }}</p>
+      <nav v-if="activeFeature.modes.length > 1" class="mode-tabs" aria-label="查询范围">
+        <button
+          v-for="mode in activeFeature.modes"
+          :key="mode"
+          type="button"
+          :class="{ active: activeMode === mode }"
+          @click="activeMode = mode"
+        >{{ MODE_LABELS[mode] }}</button>
+      </nav>
+
+      <div v-if="activeMode === 'point' || activeMode === 'region'" class="map-pick-bar">
+        <button type="button" :class="{ active: mapPickActive }" @click="toggleMapPick">
+          <span aria-hidden="true">{{ activeMode === 'region' ? '▱' : '⌖' }}</span>
+          {{ mapPickActive ? '取消地图选取' : activeMode === 'region' ? '鼠标框选范围' : '在地球上取点' }}
+        </button>
+        <small>{{ mapPickActive ? mapPickHint : '也可以直接输入下方经纬度' }}</small>
+      </div>
+
+      <div class="parameter-grid">
+        <label><span>数据源</span><input v-model="form.dataSource" disabled /></label>
+        <label><span>数据时间</span><input v-model="form.time" type="datetime-local" step="1" /></label>
+
+        <template v-if="activeFeature.id === 'environment'">
+          <label><span>数据类型</span>
+            <select v-model="form.dataType">
+              <option value="DT_ENV_SOUND">声速</option>
+              <option value="DT_ENV_TEMP">温度</option>
+              <option value="DT_ENV_SALT">盐度</option>
+              <option value="DT_ENV_DENS">密度</option>
+              <option value="DT_ENV_CURRENT">海流</option>
+            </select>
+          </label>
+          <label><span>时间偏移</span><input value="0" disabled /><small>timeRes，协议固定为 0</small></label>
+        </template>
+
+        <template v-if="activeMode === 'point'">
+          <label><span>经度 coordX</span><input v-model.number="form.coordX" type="number" min="-180" max="180" step="0.01" /></label>
+          <label><span>纬度 coordY</span><input v-model.number="form.coordY" type="number" min="-90" max="90" step="0.01" /></label>
+        </template>
+
+        <template v-else-if="activeMode === 'route'">
+          <label class="full"><span>航线点 points</span><textarea v-model="form.routeText" rows="5" placeholder="每行一个点：经度, 纬度\n116.0, 16.0\n117.0, 17.0"></textarea><small>至少两个点，按顺序生成 [{ x, y }]</small></label>
+        </template>
+
+        <template v-else>
+          <label><span>左下经度</span><input v-model.number="form.bottomLeftX" type="number" min="-180" max="180" step="0.01" /></label>
+          <label><span>左下纬度</span><input v-model.number="form.bottomLeftY" type="number" min="-90" max="90" step="0.01" /></label>
+          <label><span>右上经度</span><input v-model.number="form.topRightX" type="number" min="-180" max="180" step="0.01" /></label>
+          <label><span>右上纬度</span><input v-model.number="form.topRightY" type="number" min="-90" max="90" step="0.01" /></label>
+          <label v-if="activeFeature.id === 'environment'"><span>查询深度 z (m)</span><input v-model.number="form.z" type="number" min="0" step="1" /></label>
+        </template>
+
+        <template v-if="activeFeature.id === 'mixed-layer'">
+          <label><span>分析深度 (m)</span><input v-model.number="form.analysisDepth" type="number" min="1" step="1" /></label>
+          <label><span>密度阈值</span><input v-model.number="form.densityThreshold" type="number" min="0.001" step="0.01" /></label>
+        </template>
+
+        <template v-if="activeFeature.id === 'waveguide'">
+          <label><span>声源深度 (m)</span><input v-model.number="form.srcDepth" type="number" min="1" step="1" /></label>
+          <label><span>频率下限 (Hz)</span><input v-model.number="form.minFreq" type="number" min="1" step="1" /></label>
+          <label><span>频率上限 (Hz)</span><input v-model.number="form.maxFreq" type="number" min="1" step="1" /></label>
+          <label><span>最小发射角 (°)</span><input v-model.number="form.minDegree" type="number" min="-90" max="90" step="1" /></label>
+          <label><span>最大发射角 (°)</span><input v-model.number="form.maxDegree" type="number" min="-90" max="90" step="1" /></label>
+          <label><span>扫描频率下限</span><input v-model.number="form.minScanFreq" type="number" min="0.1" step="0.1" /></label>
+          <label><span>扫描频率上限</span><input v-model.number="form.maxScanFreq" type="number" min="0.1" step="0.1" /></label>
+        </template>
+
+        <label v-if="activeFeature.id === 'ocean-front'"><span>分析要素</span>
+          <select v-model="form.frontDataType">
+            <option value="DT_ENV_TEMP">温度锋</option>
+            <option value="DT_ENV_SALT">盐度锋</option>
+            <option value="DT_ENV_DENS">密度锋</option>
+          </select>
+        </label>
+        <label v-if="activeFeature.id === 'eddy'"><span>连续天数</span><input v-model.number="form.dayCount" type="number" min="1" max="366" step="1" /></label>
+      </div>
+
+      <p v-if="activeFeature.id === 'sound-layer' && activeMode === 'region'" class="mode-note">区域声跃层将拆分为最多 5 × 5 个 AnalyseSoundLayer 单点协议请求。</p>
+      <p v-if="errorText" class="submit-message error">{{ errorText }}</p>
+      <p v-else-if="resultSummary" class="submit-message success">{{ resultSummary }}</p>
+      <details v-if="resultJson" class="result-details"><summary>查看接口响应</summary><pre>{{ resultJson }}</pre></details>
+    </div>
+
+    <footer>
+      <span>{{ activeFeature.endpoint }}</span>
+      <button type="button" class="cancel" @click="closePanel">取消</button>
+      <button type="button" class="submit" :disabled="submitting" @click="submitFeature">{{ submitting ? '查询中…' : '开始查询' }}</button>
+    </footer>
+  </section>
+
+  <aside v-if="oceanFrontLegend" class="ocean-front-legend" :class="{ 'with-eddy-legend': mesoscaleEddyLegend }" aria-label="海洋锋强度图例">
+    <header><span>海洋锋强度</span><button type="button" title="移除海洋锋图层" @click="clearOceanFrontLayer">×</button></header>
+    <div class="ocean-front-gradient"></div>
+    <p><span>{{ oceanFrontLegend.min.toFixed(4) }}</span><span>强度 / km</span><span>{{ oceanFrontLegend.max.toFixed(4) }}</span></p>
+    <div class="ocean-front-axis-key"><i></i><span>锋轴线</span><em>{{ oceanFrontLegend.axisCount }} 条</em></div>
+  </aside>
+
+  <aside v-if="mesoscaleEddyLegend" class="mesoscale-eddy-legend" aria-label="中尺度涡图例">
+    <header><span>海面高度异常</span><button type="button" title="移除中尺度涡图层" @click="clearMesoscaleEddyLayer">×</button></header>
+    <div class="mesoscale-eddy-gradient"></div>
+    <p class="eddy-scale"><span>{{ (-mesoscaleEddyLegend.amplitude).toFixed(3) }}</span><span>0 m</span><span>+{{ mesoscaleEddyLegend.amplitude.toFixed(3) }}</span></p>
+    <div class="eddy-types"><span><i class="cold"></i>冷涡</span><span><i class="warm"></i>暖涡</span><time v-if="mesoscaleEddyLegend.time">{{ mesoscaleEddyLegend.time }}</time></div>
+  </aside>
+</template>
+
+<script setup>
+import { computed, defineComponent, h, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { Cesium } from '@/utils/cesium.js'
+import { buildOceanFrontImage } from '@/utils/oceanFrontOverlay.js'
+import { buildSeaLevelAnomalyImage } from '@/utils/mesoscaleEddyOverlay.js'
+import {
+  analyseArcticMixedLayer,
+  analyseMesoscaleEddy,
+  analyseOceanFront,
+  analyseSoundLayer,
+  analyseWaveguide,
+  getEnvDataRegion,
+  getEnvDataRoute,
+  getEnvDataStation,
+} from '@/api/soundFieldApi.js'
+import { toggleWindFieldPanel, windFieldState } from '@/modules/wind/windFieldStore.js'
+
+const props = defineProps({
+  viewer: { type: Object, default: null },
+})
+
+const MenuHeader = defineComponent({
+  props: { title: String, subtitle: String },
+  setup(props) {
+    return () => h('header', { class: 'feature-menu-title' }, [
+      h('span', [h('i', { 'aria-hidden': 'true' }), props.title]),
+      h('small', props.subtitle),
+    ])
+  },
+})
+
+const MODE_LABELS = Object.freeze({ point: '单点', route: '航线', region: '区域' })
+const FEATURES = Object.freeze([
+  { id: 'environment', label: '环境查询', icon: '⌖', description: '温盐声速等环境场', modes: ['point', 'route', 'region'], endpoint: 'GetEnvDataStation / Route / Region', protocol: '按环境数据接口协议查询指定数据类型；区域查询需提供深度 z。' },
+  { id: 'mixed-layer', label: '海表混合层', icon: '≋', description: '混合层深度与均值', modes: ['point', 'region'], endpoint: 'AnalyseArcticMixedLayer · SN 16', protocol: '密度阈值法提取海表混合层，默认分析至 200 m。' },
+  { id: 'sound-layer', label: '声跃层', icon: '↯', description: '声速梯度跃层识别', modes: ['point', 'region'], endpoint: 'AnalyseSoundLayer · SN 16', protocol: '后端接口为单点协议；区域模式由前端生成规则网格并逐点调用。' },
+  { id: 'waveguide', label: '波导特征', icon: '⌁', description: '声道轴与截止频率', modes: ['point'], endpoint: 'AnalyseWaveguide · SN 16', protocol: '分析指定位置的声道轴、波导截止频率及有效模态。' },
+  { id: 'ocean-front', label: '海洋峰', icon: '∿', description: '海洋表层锋区域分析', modes: ['region'], endpoint: 'AnalyseOceanFront · SN 145', protocol: '后端 AnalyseOceanFront：查询区域经纬跨度均不得小于 0.5°。' },
+  { id: 'eddy', label: '中尺度涡', icon: '◉', description: '涡旋识别与轨迹', modes: ['region'], endpoint: 'AnalysePetEddy · SN 145', protocol: '查询区域经纬跨度均不得小于 1°，连续天数为 1–366。' },
+])
+
+const activeFeatureId = ref('')
+const activeMode = ref('point')
+const submitting = ref(false)
+const errorText = ref('')
+const resultSummary = ref('')
+const resultJson = ref('')
+const mapPickActive = ref(false)
+const mapPickHint = computed(() => activeMode.value === 'region'
+  ? '单击起点，移动鼠标调整矩形，再单击一次确定'
+  : '在地球海面单击一个位置')
+const oceanFrontLegend = ref(null)
+const mesoscaleEddyLegend = ref(null)
+const activeFeature = computed(() => FEATURES.find(item => item.id === activeFeatureId.value) || null)
+let mapHandler = null
+let mapSelectionEntity = null
+let dragStart = null
+let dragCurrent = null
+let selectedBounds = null
+let oceanFrontLayer = null
+let oceanFrontLayerToken = 0
+let oceanFrontAxisEntities = []
+let mesoscaleEddyLayer = null
+let mesoscaleEddyLayerToken = 0
+let mesoscaleEddyContourEntities = []
+
+const form = reactive({
+  dataSource: 'HYCOM', dataType: 'DT_ENV_SOUND', time: '2025-01-02T12:00:00',
+  coordX: 116, coordY: 16, routeText: '116.0, 16.0\n117.0, 17.0',
+  bottomLeftX: 115, bottomLeftY: 15, topRightX: 117, topRightY: 17, z: 0,
+  analysisDepth: 200, densityThreshold: 0.1,
+  srcDepth: 150, minFreq: 100, maxFreq: 100, minDegree: -20, maxDegree: 20,
+  minScanFreq: 5, maxScanFreq: 150, frontDataType: 'DT_ENV_TEMP', dayCount: 1,
+})
+
+function liveViewer() {
+  const current = props.viewer
+  return current && !current.isDestroyed?.() ? current : null
+}
+
+function pickGlobe(position) {
+  const current = liveViewer()
+  if (!current || !position) return null
+  const ellipsoid = current.scene?.globe?.ellipsoid || Cesium.Ellipsoid.WGS84
+  const cartesian = current.camera?.pickEllipsoid?.(position, ellipsoid)
+  if (!cartesian) return null
+  const cartographic = ellipsoid.cartesianToCartographic(cartesian)
+  return {
+    lon: Cesium.Math.toDegrees(cartographic.longitude),
+    lat: Cesium.Math.toDegrees(cartographic.latitude),
+  }
+}
+
+function removeMapSelection() {
+  const current = liveViewer()
+  if (current && mapSelectionEntity) current.entities?.remove?.(mapSelectionEntity)
+  mapSelectionEntity = null
+  selectedBounds = null
+}
+
+function stopMapPick({ keepSelection = true } = {}) {
+  mapHandler?.destroy?.()
+  mapHandler = null
+  const current = liveViewer()
+  if (current?.canvas?.style) current.canvas.style.cursor = ''
+  dragStart = null
+  dragCurrent = null
+  mapPickActive.value = false
+  if (!keepSelection) removeMapSelection()
+}
+
+function selectionDegrees() {
+  if (!dragStart || !dragCurrent) return selectedBounds
+  return {
+    west: Math.min(dragStart.lon, dragCurrent.lon),
+    south: Math.min(dragStart.lat, dragCurrent.lat),
+    east: Math.max(dragStart.lon, dragCurrent.lon),
+    north: Math.max(dragStart.lat, dragCurrent.lat),
+  }
+}
+
+function ensureSelectionEntity() {
+  const current = liveViewer()
+  if (!current || mapSelectionEntity) return
+  mapSelectionEntity = current.entities.add({
+    name: '环境特征手动框选',
+    rectangle: {
+      coordinates: new Cesium.CallbackProperty(() => {
+        const bounds = selectionDegrees()
+        return bounds ? Cesium.Rectangle.fromDegrees(bounds.west, bounds.south, bounds.east, bounds.north) : undefined
+      }, false),
+      material: Cesium.Color.fromCssColorString('#20d8f4').withAlpha(0.16),
+      outline: true,
+      outlineColor: Cesium.Color.fromCssColorString('#63ecff').withAlpha(0.95),
+      height: 20,
+    },
+  })
+}
+
+function applySelectedBounds() {
+  const bounds = selectionDegrees()
+  if (!bounds) return
+  selectedBounds = { ...bounds }
+  form.bottomLeftX = Number(bounds.west.toFixed(4))
+  form.bottomLeftY = Number(bounds.south.toFixed(4))
+  form.topRightX = Number(bounds.east.toFixed(4))
+  form.topRightY = Number(bounds.north.toFixed(4))
+  if (activeFeatureId.value === 'ocean-front'
+    && (bounds.east - bounds.west < 0.5 || bounds.north - bounds.south < 0.5)) {
+    errorText.value = '海洋锋查询区域的经纬跨度均须不小于 0.5°，请重新框选。'
+  } else {
+    errorText.value = ''
+  }
+}
+
+function startMapPick() {
+  const current = liveViewer()
+  if (!current || !Cesium.ScreenSpaceEventHandler) {
+    errorText.value = '数字地球尚未准备好，暂时无法地图选取。'
+    return
+  }
+  stopMapPick({ keepSelection: false })
+  mapPickActive.value = true
+  current.canvas.style.cursor = 'crosshair'
+  mapHandler = new Cesium.ScreenSpaceEventHandler(current.canvas)
+  if (activeMode.value === 'point') {
+    mapHandler.setInputAction((event) => {
+      const point = pickGlobe(event.position)
+      if (!point) return
+      form.coordX = Number(point.lon.toFixed(4))
+      form.coordY = Number(point.lat.toFixed(4))
+      stopMapPick({ keepSelection: false })
+    }, Cesium.ScreenSpaceEventType.LEFT_CLICK)
+    return
+  }
+  mapHandler.setInputAction((event) => {
+    if (!dragStart) return
+    const point = pickGlobe(event.endPosition)
+    if (!point) return
+    dragCurrent = point
+    current.scene.requestRender?.()
+  }, Cesium.ScreenSpaceEventType.MOUSE_MOVE)
+  mapHandler.setInputAction((event) => {
+    const point = pickGlobe(event.position)
+    if (!point) return
+    if (!dragStart) {
+      dragStart = point
+      dragCurrent = point
+      selectedBounds = null
+      ensureSelectionEntity()
+      current.scene.requestRender?.()
+      return
+    }
+    dragCurrent = point
+    applySelectedBounds()
+    stopMapPick({ keepSelection: true })
+    current.scene.requestRender?.()
+  }, Cesium.ScreenSpaceEventType.LEFT_CLICK)
+}
+
+function toggleMapPick() {
+  if (mapPickActive.value) stopMapPick({ keepSelection: true })
+  else startMapPick()
+}
+
+function clearOceanFrontLayer() {
+  oceanFrontLayerToken += 1
+  const current = liveViewer()
+  if (current && oceanFrontLayer) current.imageryLayers?.remove?.(oceanFrontLayer, true)
+  if (current) oceanFrontAxisEntities.forEach(entity => current.entities?.remove?.(entity))
+  oceanFrontLayer = null
+  oceanFrontAxisEntities = []
+  oceanFrontLegend.value = null
+  current?.scene?.requestRender?.()
+}
+
+function drawOceanFrontAxes(current, axes) {
+  for (const [index, axis] of Array.from(axes || []).entries()) {
+    const longitude = Array.from(axis?.longitude || [], Number)
+    const latitude = Array.from(axis?.latitude || [], Number)
+    const coordinates = []
+    for (let point = 0; point < Math.min(longitude.length, latitude.length); point++) {
+      if (Number.isFinite(longitude[point]) && Number.isFinite(latitude[point])) {
+        coordinates.push(longitude[point], latitude[point], 1500)
+      }
+    }
+    if (coordinates.length < 6) continue
+    oceanFrontAxisEntities.push(current.entities.add({
+      name: `海洋锋轴线 ${axis?.lineId || index + 1}`,
+      description: `长度 ${Number(axis?.lengthKm || 0).toFixed(1)} km`,
+      polyline: {
+        positions: Cesium.Cartesian3.fromDegreesArrayHeights(coordinates),
+        width: 2.5,
+        clampToGround: false,
+        arcType: Cesium.ArcType.RHUMB,
+        material: Cesium.Color.fromCssColorString('#000000').withAlpha(0.98),
+      },
+    }))
+  }
+}
+
+function renderOceanFrontLayer(payload) {
+  const current = liveViewer()
+  if (!current) throw new Error('数字地球尚未准备好，无法绘制海洋锋。')
+  const image = buildOceanFrontImage(payload)
+  // 与中尺度涡一致：贴图范围使用响应网格的真实经纬度范围，而不是用户框选范围。
+  // 框选区域包含陆地时，后端网格可能只覆盖有效海域或与框选范围存在偏移，
+  // 若强行拉伸到框选矩形，会把海洋数据错位覆盖到陆地上。
+  const rectangle = {
+    bottomLeftX: image.west,
+    bottomLeftY: image.south,
+    topRightX: image.east,
+    topRightY: image.north,
+  }
+  clearOceanFrontLayer()
+  const token = oceanFrontLayerToken
+  const provider = new Cesium.SingleTileImageryProvider({
+    url: image.url,
+    tileWidth: image.cols,
+    tileHeight: image.rows,
+    rectangle: Cesium.Rectangle.fromDegrees(
+      rectangle.bottomLeftX, rectangle.bottomLeftY, rectangle.topRightX, rectangle.topRightY,
+    ),
+    credit: '海洋锋强度伪彩图',
+  })
+  const attach = () => {
+    if (token !== oceanFrontLayerToken || !liveViewer()) return
+    oceanFrontLayer = current.imageryLayers.addImageryProvider(provider)
+    oceanFrontLayer.alpha = 0.82
+    drawOceanFrontAxes(current, payload?.frontAxes)
+    oceanFrontLegend.value = {
+      min: image.min,
+      max: image.max,
+      axisCount: oceanFrontAxisEntities.length,
+    }
+    restoreGlobeInteraction(current)
+    current.scene.requestRender?.()
+  }
+  if (provider.ready === true) attach()
+  else if (provider.readyPromise?.then) provider.readyPromise.then(attach, error => {
+    errorText.value = `海洋锋贴图加载失败：${error?.message || error}`
+  })
+  else attach()
+}
+
+function clearMesoscaleEddyLayer() {
+  mesoscaleEddyLayerToken += 1
+  const current = liveViewer()
+  if (current && mesoscaleEddyLayer) current.imageryLayers?.remove?.(mesoscaleEddyLayer, true)
+  if (current) mesoscaleEddyContourEntities.forEach(entity => current.entities?.remove?.(entity))
+  mesoscaleEddyLayer = null
+  mesoscaleEddyContourEntities = []
+  mesoscaleEddyLegend.value = null
+  current?.scene?.requestRender?.()
+}
+
+function restoreGlobeInteraction(current) {
+  const controller = current?.scene?.screenSpaceCameraController
+  if (!controller) return
+  controller.enableInputs = true
+  controller.enableZoom = true
+  controller.enableRotate = true
+  controller.enableTilt = true
+  controller.enableLook = true
+  controller.enableTranslate = true
+}
+
+function drawEddyContours(current, product, color, name) {
+  const material = new Cesium.PolylineDashMaterialProperty({
+    color: Cesium.Color.fromCssColorString(color).withAlpha(0.96),
+    dashLength: 14,
+  })
+  for (const [index, contour] of Array.from(product?.contour || []).entries()) {
+    const longitude = Array.from(contour?.longitude || [], Number)
+    const latitude = Array.from(contour?.latitude || [], Number)
+    const coordinates = []
+    for (let point = 0; point < Math.min(longitude.length, latitude.length); point++) {
+      if (Number.isFinite(longitude[point]) && Number.isFinite(latitude[point])) {
+        // 稍微抬离椭球表面，避免使用昂贵的 GroundPolyline 贴地重建。
+        coordinates.push(longitude[point], latitude[point], 1200)
+      }
+    }
+    if (coordinates.length < 9) continue
+    const entity = current.entities.add({
+      name: `${name} ${index + 1}`,
+      polyline: {
+        positions: Cesium.Cartesian3.fromDegreesArrayHeights(coordinates),
+        width: 3,
+        clampToGround: false,
+        arcType: Cesium.ArcType.RHUMB,
+        material,
+      },
+    })
+    mesoscaleEddyContourEntities.push(entity)
+  }
+}
+
+function renderMesoscaleEddyLayer(payload) {
+  const current = liveViewer()
+  if (!current) throw new Error('数字地球尚未准备好，无法绘制中尺度涡。')
+  const image = buildSeaLevelAnomalyImage(payload)
+  clearMesoscaleEddyLayer()
+  const token = mesoscaleEddyLayerToken
+  const provider = new Cesium.SingleTileImageryProvider({
+    url: image.url,
+    tileWidth: image.cols,
+    tileHeight: image.rows,
+    rectangle: Cesium.Rectangle.fromDegrees(image.west, image.south, image.east, image.north),
+    credit: '海面高度异常伪彩图',
+  })
+  const attach = () => {
+    if (token !== mesoscaleEddyLayerToken || !liveViewer()) return
+    mesoscaleEddyLayer = current.imageryLayers.addImageryProvider(provider)
+    mesoscaleEddyLayer.alpha = 0.78
+    drawEddyContours(current, payload?.eddies?.cyclonic, '#2495ff', '冷涡')
+    drawEddyContours(current, payload?.eddies?.anticyclonic, '#ff4545', '暖涡')
+    mesoscaleEddyLegend.value = { amplitude: image.amplitude, time: image.time }
+    restoreGlobeInteraction(current)
+    current.scene.requestRender?.()
+  }
+  if (provider.ready === true) attach()
+  else if (provider.readyPromise?.then) provider.readyPromise.then(attach, error => {
+    errorText.value = `中尺度涡贴图加载失败：${error?.message || error}`
+  })
+  else attach()
+}
+
+function openFeature(id) {
+  const feature = FEATURES.find(item => item.id === id)
+  if (!feature) return
+  if (windFieldState.panelOpen) toggleWindFieldPanel()
+  activeFeatureId.value = id
+  activeMode.value = feature.modes[0]
+}
+function toggleMotionPanel() {
+  closePanel()
+  toggleWindFieldPanel()
+}
+function closePanel() {
+  stopMapPick({ keepSelection: false })
+  activeFeatureId.value = ''
+}
+watch([activeFeatureId, activeMode], () => {
+  stopMapPick({ keepSelection: false })
+  errorText.value = ''
+  resultSummary.value = ''
+  resultJson.value = ''
+})
+watch(() => props.viewer, () => {
+  stopMapPick({ keepSelection: false })
+  clearOceanFrontLayer()
+  clearMesoscaleEddyLayer()
+})
+
+function apiTime() { return String(form.time || '').replace('T', ' ') }
+function boundsPayload() {
+  const payload = {
+    bottomLeftX: Number(form.bottomLeftX), bottomLeftY: Number(form.bottomLeftY),
+    topRightX: Number(form.topRightX), topRightY: Number(form.topRightY),
+  }
+  if (!(payload.bottomLeftX < payload.topRightX) || !(payload.bottomLeftY < payload.topRightY)) {
+    throw new Error('区域范围必须满足左下角经纬度小于右上角。')
+  }
+  return payload
+}
+function pointPayload() { return { coordX: Number(form.coordX), coordY: Number(form.coordY) } }
+function basePayload() { return { dataSource: form.dataSource, time: apiTime() } }
+function routePoints() {
+  const points = form.routeText.split(/\r?\n/).filter(Boolean).map((line, index) => {
+    const [x, y] = line.split(/[,，\s]+/).filter(Boolean).map(Number)
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`航线第 ${index + 1} 行格式不正确。`)
+    return { x, y }
+  })
+  if (points.length < 2) throw new Error('航线至少需要两个有效点。')
+  return points
+}
+function unwrap(response) { return response?.Data?.Units?.[0]?.Response ?? response }
+function responseJsonForDisplay(data) {
+  if (!data?.seaLevelAnomaly) return JSON.stringify(data, null, 2)
+  const grid = data.seaLevelAnomaly
+  const validCount = Array.from(grid.valuesM || []).reduce(
+    (count, value) => count + (value != null && Number.isFinite(Number(value)) ? 1 : 0), 0,
+  )
+  return JSON.stringify({
+    ...data,
+    seaLevelAnomaly: {
+      ...grid,
+      valuesM: `[已省略 ${Array.from(grid.valuesM || []).length} 个网格值；有效值 ${validCount} 个，绘图仍使用完整数组]`,
+    },
+  }, null, 2)
+}
+
+async function submitEnvironment() {
+  const common = { ...basePayload(), dataType: form.dataType, timeRes: 0 }
+  if (activeMode.value === 'point') {
+    return getEnvDataStation({ ...common, ...pointPayload(), isReconstruct: false, rdataSource: form.dataSource, rtime: apiTime(), rtimeRes: 0 })
+  }
+  if (activeMode.value === 'route') return getEnvDataRoute({ ...common, points: routePoints() })
+  return getEnvDataRegion({ ...common, ...boundsPayload(), z: Number(form.z) })
+}
+function regionGrid(maxAxis = 5) {
+  const bounds = boundsPayload()
+  const points = []
+  for (let row = 0; row < maxAxis; row++) for (let col = 0; col < maxAxis; col++) {
+    points.push({
+      coordX: bounds.bottomLeftX + (bounds.topRightX - bounds.bottomLeftX) * col / (maxAxis - 1),
+      coordY: bounds.bottomLeftY + (bounds.topRightY - bounds.bottomLeftY) * row / (maxAxis - 1),
+    })
+  }
+  return points
+}
+async function submitSoundLayer() {
+  const common = basePayload()
+  if (activeMode.value === 'point') return analyseSoundLayer({ ...common, ...pointPayload() })
+  const samples = []
+  const points = regionGrid()
+  for (let index = 0; index < points.length; index += 5) {
+    const batch = await Promise.all(points.slice(index, index + 5).map(point => (
+      analyseSoundLayer({ ...common, ...point })
+    )))
+    samples.push(...batch)
+  }
+  return { mode: 'region', rows: 5, cols: 5, samples: samples.map(unwrap) }
+}
+async function dispatchFeature() {
+  const common = basePayload()
+  if (activeFeatureId.value === 'environment') return submitEnvironment()
+  if (activeFeatureId.value === 'mixed-layer') return analyseArcticMixedLayer({
+    ...common, ...(activeMode.value === 'point' ? pointPayload() : boundsPayload()),
+    analysisDepth: Number(form.analysisDepth), densityThreshold: Number(form.densityThreshold),
+  })
+  if (activeFeatureId.value === 'sound-layer') return submitSoundLayer()
+  if (activeFeatureId.value === 'waveguide') return analyseWaveguide({
+    ...common, ...pointPayload(), srcDepth: Number(form.srcDepth), minFreq: Number(form.minFreq), maxFreq: Number(form.maxFreq),
+    minDegree: Number(form.minDegree), maxDegree: Number(form.maxDegree), minScanFreq: Number(form.minScanFreq), maxScanFreq: Number(form.maxScanFreq),
+  })
+  if (activeFeatureId.value === 'ocean-front') return analyseOceanFront({ ...common, ...boundsPayload(), dataType: form.frontDataType })
+  if (activeFeatureId.value === 'eddy') return analyseMesoscaleEddy({ ...common, ...boundsPayload(), dayCount: Number(form.dayCount) })
+  throw new Error('未选择环境特征。')
+}
+async function submitFeature() {
+  // 无论参数来自框选还是手工输入，查询开始后都释放临时鼠标处理器。
+  stopMapPick({ keepSelection: true })
+  submitting.value = true
+  errorText.value = ''
+  resultSummary.value = ''
+  resultJson.value = ''
+  try {
+    const submittedFeatureId = activeFeatureId.value
+    const submittedFeature = activeFeature.value
+    const response = await dispatchFeature()
+    const data = unwrap(response)
+    if (submittedFeatureId === 'ocean-front') renderOceanFrontLayer(data)
+    if (submittedFeatureId === 'eddy') renderMesoscaleEddyLayer(data)
+    resultSummary.value = `${submittedFeature?.label || '环境特征'}查询完成。`
+    resultJson.value = responseJsonForDisplay(data)
+  } catch (error) {
+    errorText.value = error?.message || '环境特征查询失败。'
+  } finally {
+    submitting.value = false
+  }
+}
+
+onBeforeUnmount(() => {
+  stopMapPick({ keepSelection: false })
+  clearOceanFrontLayer()
+  clearMesoscaleEddyLayer()
+})
+</script>
+
+<style scoped>
+.globe-feature-menus { position: absolute; right: 18px; top: 82px; z-index: 23; width: 220px; display: grid; gap: 8px; color: #c9eefc; font-family: 'Microsoft YaHei', sans-serif; }
+.globe-feature-menu { overflow: hidden; border: 1px solid rgba(46,113,139,.9); border-radius: 8px; background: rgba(5,24,38,.94); box-shadow: 0 12px 30px rgba(0,11,24,.52); backdrop-filter: blur(6px); }
+.feature-menu-title { display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 10px; border-bottom: 1px solid rgba(33,72,92,.9); background: linear-gradient(90deg,rgba(17,79,103,.52),rgba(7,29,44,.38)); }
+.feature-menu-title span { display: flex; align-items: center; gap: 7px; color: #d4f4ff; font-size: 11px; font-weight: 600; letter-spacing: .8px; }
+.feature-menu-title span i { width: 7px; height: 7px; border-radius: 50%; background: #55e4ff; box-shadow: 0 0 8px rgba(85,228,255,.85); }
+.feature-menu-title small { color: #638fa4; font: 8px ui-monospace,monospace; letter-spacing: .5px; }
+.feature-button { width: calc(100% - 12px); min-height: 48px; display: flex; align-items: center; gap: 8px; margin: 6px; padding: 6px 8px; color: #9ccbdd; border: 1px solid transparent; border-radius: 6px; background: rgba(8,35,52,.72); text-align: left; cursor: pointer; transition: border-color .16s,background .16s,color .16s; }
+.feature-button:hover,.feature-button.active { color: #e7fbff; border-color: rgba(85,228,255,.7); background: rgba(18,75,96,.82); }
+.environment-feature { min-height: 54px; margin-block: 4px; }
+.feature-icon { display: grid; place-items: center; width: 27px; height: 27px; flex: none; color: #55e4ff; border: 1px solid rgba(85,228,255,.35); border-radius: 6px; background: rgba(9,58,77,.7); font: 18px/1 serif; }
+.feature-copy { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.feature-copy b { color: inherit; font-size: 11px; font-weight: 600; letter-spacing: .4px; }
+.feature-copy small { overflow: hidden; color: #678fa2; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.mode-badges { display: flex; gap: 3px; margin-top: 2px; }
+.mode-badges em { padding: 1px 4px; color: #72b9ce; border: 1px solid rgba(74,154,181,.3); border-radius: 3px; font: normal 7px sans-serif; }
+.feature-arrow { color: #4f8ba2; font-size: 18px; }
+.feature-status { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #496776; }
+.feature-status.enabled { background: #4ff0b7; box-shadow: 0 0 8px rgba(79,240,183,.8); }
+.feature-parameter-panel { position: absolute; right: 250px; top: 82px; z-index: 25; width: 336px; max-height: calc(100% - 110px); display: flex; flex-direction: column; overflow: hidden; color: #bde2ef; border: 1px solid rgba(69,150,181,.62); border-radius: 6px; background: rgba(8,29,42,.96); box-shadow: 0 14px 38px rgba(0,8,18,.58); font-family: 'Microsoft YaHei',sans-serif; backdrop-filter: blur(8px); }
+.feature-parameter-panel > header { min-height: 38px; display: flex; align-items: center; justify-content: space-between; padding-left: 13px; color: #dceff6; border-bottom: 1px solid rgba(69,150,181,.28); background: linear-gradient(90deg,rgba(31,83,104,.92),rgba(12,43,58,.94)); }
+.feature-parameter-panel > header span { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; }
+.feature-parameter-panel > header i { color: #55e4ff; font: normal 18px serif; }
+.feature-parameter-panel > header button { width: 38px; height: 38px; border: 0; color: #80a9ba; background: transparent; cursor: pointer; font-size: 22px; }
+.feature-panel-body { min-height: 0; padding: 12px 14px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #245f73 #061a28; }
+.protocol-hint,.mode-note { margin: 0 0 10px; color: #6f9bac; font-size: 9px; line-height: 1.55; }
+.mode-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin-bottom: 12px; padding: 3px; border-radius: 5px; background: #071d2c; }
+.mode-tabs button { height: 25px; color: #6f9bac; border: 0; border-radius: 4px; background: transparent; cursor: pointer; font-size: 10px; }
+.mode-tabs button.active { color: #e3faff; background: #155873; box-shadow: inset 0 0 0 1px #2b86a5; }
+.map-pick-bar { display: grid; gap: 5px; margin-bottom: 11px; padding: 8px; border: 1px solid rgba(67,154,183,.25); border-radius: 4px; background: rgba(5,25,37,.58); }
+.map-pick-bar button { height: 29px; color: #a9d3df; border: 1px solid rgba(95,158,184,.42); border-radius: 3px; background: rgba(104,144,165,.18); cursor: pointer; font-size: 11px; }
+.map-pick-bar button:hover,.map-pick-bar button.active { color: #e6fbff; border-color: #2fc4f1; background: rgba(28,112,139,.46); box-shadow: 0 0 0 2px rgba(47,196,241,.1); }
+.map-pick-bar small { color: #668d9d; font-size: 9px; text-align: center; }
+.parameter-grid { display: grid; grid-template-columns: 1fr; gap: 7px; }
+.parameter-grid label { min-width: 0; display: grid; grid-template-columns: 106px minmax(0,1fr); align-items: center; gap: 8px; min-height: 31px; color: #b5cfdb; font-size: 11px; }
+.parameter-grid label.full { grid-column: auto; grid-template-columns: 1fr; }
+.parameter-grid input,.parameter-grid select,.parameter-grid textarea { box-sizing: border-box; width: 100%; min-height: 28px; padding: 4px 7px; color: #dceff6; border: 1px solid rgba(95,158,184,.32); border-radius: 3px; outline: none; background: rgba(104,144,165,.22); font: 11px ui-monospace,monospace; }
+.parameter-grid textarea { resize: vertical; line-height: 1.55; }
+.parameter-grid input:focus,.parameter-grid select:focus,.parameter-grid textarea:focus { border-color: #45cbe4; box-shadow: 0 0 0 2px rgba(69,203,228,.12); }
+.parameter-grid input:disabled { color: #6d91a0; background: #0b2635; }
+.parameter-grid label small { grid-column: 2; color: #527889; font-size: 8px; }
+.submit-message { margin: 11px 0 0; padding: 7px 9px; border-radius: 4px; font-size: 9px; }
+.submit-message.error { color: #ff9ca9; border: 1px solid #8e4050; background: rgba(91,25,38,.42); }
+.submit-message.success { color: #78efc1; border: 1px solid #257b65; background: rgba(17,76,62,.35); }
+.result-details { margin-top: 8px; color: #72a9bc; font-size: 9px; }
+.result-details pre { max-height: 190px; overflow: auto; padding: 8px; color: #a6d7e6; border: 1px solid #214b5e; border-radius: 4px; background: #041722; font: 8px/1.45 ui-monospace,monospace; white-space: pre-wrap; }
+.feature-parameter-panel > footer { min-height: 43px; display: flex; align-items: center; gap: 7px; padding: 0 10px; border-top: 1px solid #214d60; background: #071e2d; }
+.feature-parameter-panel > footer span { min-width: 0; flex: 1; overflow: hidden; color: #50798a; font: 8px ui-monospace,monospace; text-overflow: ellipsis; white-space: nowrap; }
+.feature-parameter-panel > footer button { height: 27px; padding: 0 12px; border-radius: 4px; cursor: pointer; font-size: 10px; }
+.feature-parameter-panel > footer .cancel { color: #82a9b8; border: 1px solid #31586a; background: transparent; }
+.feature-parameter-panel > footer .submit { color: #e9fcff; border: 1px solid #35b9d2; background: #12647e; }
+.feature-parameter-panel > footer .submit:disabled { cursor: wait; opacity: .55; }
+.ocean-front-legend { position: absolute; right: 250px; bottom: 42px; z-index: 24; box-sizing: border-box; width: 300px; padding: 8px 10px; color: #b9dce8; border: 1px solid rgba(56,133,158,.72); border-radius: 6px; background: rgba(5,24,38,.93); box-shadow: 0 8px 24px rgba(0,8,18,.5); font-family: 'Microsoft YaHei',sans-serif; }
+.ocean-front-legend header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 10px; }
+.ocean-front-legend header button { width: 20px; height: 20px; color: #779eae; border: 0; background: transparent; cursor: pointer; font-size: 16px; }
+.ocean-front-gradient { height: 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 2px; background: linear-gradient(90deg,#30123b,#433ea7,#287ddc,#1abcb4,#5cde61,#cadd35,#faa12c,#e24923,#7a0403); }
+.ocean-front-legend p { display: flex; justify-content: space-between; margin: 4px 0 0; color: #789ead; font: 8px ui-monospace,monospace; }
+.ocean-front-axis-key { display: flex; align-items: center; gap: 6px; margin-top: 7px; color: #9ebdca; font-size: 9px; }
+.ocean-front-axis-key i { width: 28px; height: 0; border-top: 2px solid #000; box-shadow: 0 0 0 1px rgba(255,255,255,.18); }
+.ocean-front-axis-key em { margin-left: auto; color: #668f9f; font: normal 8px ui-monospace,monospace; }
+.ocean-front-legend.with-eddy-legend { bottom: 132px; }
+.mesoscale-eddy-legend { position: absolute; right: 250px; bottom: 42px; z-index: 24; box-sizing: border-box; width: 300px; padding: 8px 10px; color: #b9dce8; border: 1px solid rgba(56,133,158,.72); border-radius: 6px; background: rgba(5,24,38,.93); box-shadow: 0 8px 24px rgba(0,8,18,.5); font-family: 'Microsoft YaHei',sans-serif; }
+.mesoscale-eddy-legend header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 10px; }
+.mesoscale-eddy-legend header button { width: 20px; height: 20px; color: #779eae; border: 0; background: transparent; cursor: pointer; font-size: 16px; }
+.mesoscale-eddy-gradient { height: 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 2px; background: linear-gradient(90deg,#14349c,#226fd2,#6fb1e8,#ebf4f7,#f4a98b,#d34c3e,#800026); }
+.mesoscale-eddy-legend .eddy-scale { display: flex; justify-content: space-between; margin: 4px 0 7px; color: #789ead; font: 8px ui-monospace,monospace; }
+.eddy-types { display: flex; align-items: center; gap: 14px; color: #8fb5c3; font-size: 9px; }
+.eddy-types span { display: inline-flex; align-items: center; gap: 5px; }
+.eddy-types i { width: 25px; height: 0; border-top: 2px dashed; }
+.eddy-types i.cold { border-color: #2495ff; }
+.eddy-types i.warm { border-color: #ff4545; }
+.eddy-types time { min-width: 0; margin-left: auto; overflow: hidden; color: #5f899a; font: 8px ui-monospace,monospace; text-overflow: ellipsis; white-space: nowrap; }
+@media(max-height: 760px) { .environment-feature { min-height: 45px; padding-block: 4px; }.feature-copy small { display: none; }.globe-feature-menus { gap: 5px; }.feature-parameter-panel { max-height: calc(100% - 95px); } }
+@media(max-width: 850px) { .globe-feature-menus { right: 8px; top: 70px; width: 190px; }.feature-parameter-panel { right: 206px; top: 70px; width: min(336px, calc(100% - 222px)); }.ocean-front-legend,.mesoscale-eddy-legend { right: 206px; } }
+@media(max-width: 600px) { .feature-parameter-panel { right: 8px; width: calc(100% - 16px); }.parameter-grid { grid-template-columns: 1fr; }.parameter-grid label.full { grid-column: auto; } }
+</style>

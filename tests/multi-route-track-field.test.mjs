@@ -37,6 +37,12 @@ const playbackPanel = await readFile(
 const terrain = await readFile(
   new URL('../src/components/terrain/TerrainPreviewMode.vue', import.meta.url), 'utf8',
 )
+const runPanel = await readFile(
+  new URL('../src/components/terrain/AcousticRunPanel.vue', import.meta.url), 'utf8',
+)
+const rayOverlay = await readFile(
+  new URL('../src/components/RayFlowOverlay.vue', import.meta.url), 'utf8',
+)
 
 test('航线声场计算前会收尾所有已落点航线', () => {
   signalTransmissionControls.selectTrackPoints = true
@@ -182,6 +188,13 @@ test('多航线按发射时间依次显示多个移动声场', () => {
   assert.match(terrain, /textureSource: Object/)
   assert.match(terrain, /currentSource: props\.textureSource \|\| null/)
   assert.match(terrain, /watch\(\(\) => \[props\.textureSource\?\.lon, props\.textureSource\?\.lat\]/)
+  // 未到发射时刻的航线不提前显示 AUV；跨过时刻且起始场未就绪时严格卡在偏移点。
+  assert.match(view, /const localTime = globalTime - Number\(state\.offsetS \|\| 0\)\s*\n\s*if \(localTime < -1e-6\) continue/)
+  assert.match(view, /pendingStarts[\s\S]*?next = Math\.min\(\.\.\.pendingStarts\)/)
+  assert.match(view, /function blockSignalPlaybackForField\(state, index\)/)
+  assert.match(view, /signalPlaybackBlockingFieldKeys\.add\(key\)/)
+  assert.match(view, /if \(signalPlaybackBlockingFieldKeys\.size\) return/)
+  assert.match(view, /if \(!signalPlaybackBlockingFieldKeys\.size && !vesselPlaybackError\.value\)/)
 })
 
 test('多声场各自显示一个声场胶囊', () => {
@@ -189,6 +202,9 @@ test('多声场各自显示一个声场胶囊', () => {
   assert.match(view, /<AcousticRunPanel v-for="panel in activeSignalFieldPanels"/)
   assert.match(view, /readonly ready historical/)
   assert.match(view, /:actions-enabled="Boolean\(panel\.layerId\)"/)
+  assert.match(view, /:slice-enabled="Boolean\(panel\.field && panel\.source\)"/)
+  assert.match(view, /:ray-busy="panel\.rayBusy" :slice-open="panel\.sliceOpen"/)
+  assert.match(runPanel, /!ready \|\| rayBusy \|\| !sliceEnabled/)
   assert.match(view, /@minimize="minimizeActiveSignalField\(panel\.id\)"/)
   assert.match(view, /@restore="restoreActiveSignalField\(panel\.id\)"/)
   assert.match(view, /:dock-index="runPanelDockIndex\(panel\.id\)"/)
@@ -197,6 +213,54 @@ test('多声场各自显示一个声场胶囊', () => {
   assert.match(view, /hiddenSignalPlaybackRouteIds/)
   // 胶囊位置跟随各自的实时声源中心。
   assert.match(view, /const baseAnchor = terrainJobAnchors\.value\[field\.id\]/)
+})
+
+test('多航线各自显示方向方位线并可计算真实方位二维切面与动态声线', () => {
+  assert.match(view, /const signalPlaybackDirectionLines = computed/)
+  assert.match(view, /:direction-lines="fieldSliceDirectionLines"/)
+  // 每个声场体都拥有方向线，不再依赖是否打开过二维切面窗口。
+  assert.match(view, /const visibleFieldDirectionLayers = computed\(/)
+  assert.match(view, /for \(const layer of visibleFieldDirectionLayers\.value\)/)
+  assert.match(view, /activeSignalSliceRouteId/)
+  assert.match(view, /loadExactBearing2dSlice\(source, layer\?\.params \|\| panel\?\.params\)/)
+  assert.match(view, /sourceDepthM: payload\.srcDepth/)
+  assert.match(view, /:ray-source="profileRaySource"/)
+  assert.match(terrain, /directionLines: \{ type: Array, default: \(\) => \[\] \}/)
+  assert.match(terrain, /function drawSignalDirectionLines\(context\)/)
+})
+
+test('普通、历史和航线声场可以同时保留各自的二维传播损失与动态声线窗口', () => {
+  assert.match(view, /const signalSliceWindows = shallowRef\(\[\]\)/)
+  assert.match(view, /<SignalFieldSliceWindow[\s\S]*?v-for="\(window, index\) in visibleSignalSliceWindows"/)
+  assert.match(view, /openOrCreateSignalSliceWindow\(fieldId,[\s\S]*?kind: signalPlaybackMode\.value \? 'route' : 'current'/)
+  assert.match(view, /openOrCreateSignalSliceWindow\(windowId,[\s\S]*?kind: 'history'/)
+  assert.match(view, /openOrCreateSignalSliceWindow\(routeId,[\s\S]*?kind: 'route'/)
+  assert.match(view, /signalSliceRouteId\(id\)[\s\S]*?window\.minimized/)
+  assert.match(view, /const fieldSliceDirectionLines = computed\([\s\S]*?for \(const layer of visibleFieldDirectionLayers\.value\)/)
+  assert.match(view, /label: layer\.time \|\| '时间未记录'/)
+  assert.match(view, /label: terrainRunTime\.value \|\| '时间未记录'/)
+  assert.match(view, /label: panel\?\.time \|\| '时间未记录'/)
+  assert.doesNotMatch(view, /label: `声场 \$\{currentJobId\.value/)
+})
+
+test('同一声场重复点击只恢复原切面窗口且体声线按声场渲染', () => {
+  assert.match(view, /function openOrCreateSignalSliceWindow\(fieldId, patch\)/)
+  assert.match(view, /find\(window => window\.fieldId === ownerId\)/)
+  assert.match(view, /if \(!current\) return createSignalSliceWindow\(ownerId, \{ hidden: false, \.\.\.patch \}\)/)
+  assert.match(view, /filter\(window => window\.id !== current\.id\),[\s\S]*?next,/)
+  assert.match(view, /removeTerrainWindowFromDock\(signalSliceWindowId\(current\.id\)\)/)
+  assert.match(view, /const existingProfile = \[\.\.\.signalSliceWindows\.value\]\.reverse\(\)\s*\.find\(window => window\.fieldId === fieldId\)\?\.profile/)
+  assert.match(view, /:ray-layers="fieldTerrainRayLayers"/)
+  assert.match(view, /const fieldTerrainRayLayers = computed/)
+  assert.match(terrain, /rayLayers: \{ type: Array, default: \(\) => \[\] \}/)
+  assert.match(terrain, /for \(const rayLayer of terrainRayLayers\.value\)/)
+  assert.match(terrain, /pointAtBearing\(sourceLon, sourceLat, bearingDeg, distanceM\)/)
+})
+
+test('所有垂直切面的动态声线共享同一播放时间', () => {
+  assert.match(rayOverlay, /rayFlowTimelinePositionMs\(verticalSliceControls\.rayTimelineMs\)/)
+  assert.match(rayOverlay, /const seconds = elapsed \/ 1000/)
+  assert.doesNotMatch(rayOverlay, /elapsed % duration/)
 })
 
 test('中心频率真正作为发射信号频率，而不是旧的 84/126 双频', () => {
@@ -278,7 +342,7 @@ test('整条航线已预计算声场时不再新增实时声场胶囊或补算',
   assert.match(view, /showPanel: !state\.precomputed/)
   assert.match(view, /\.filter\(field => field\.showPanel !== false\)/)
   assert.match(view, /if \(state\?\.precomputed\) return Promise\.resolve\(null\)/)
-  assert.match(view, /if \(!state\.precomputed\) void requestSignalPlaybackField/)
+  assert.match(view, /if \(!state\.precomputed\) blockSignalPlaybackForField\(state, position\.index\)/)
   assert.match(view, /if \(state\.precomputed\) return/)
 })
 

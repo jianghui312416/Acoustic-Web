@@ -128,7 +128,8 @@ import {
 } from '@/modules/acoustic/volumeRenderingControls.js'
 import { parseAnalyse2DRtrd } from '@/sdk'
 import { resolveRayFlow, sampleRayMotion } from '@/utils/rayFlow.js'
-import { rayFlowClockElapsedMs } from '@/utils/rayFlowClock.js'
+import { rayFlowTimelinePositionMs } from '@/utils/rayFlowClock.js'
+import { verticalSliceControls } from '@/modules/acoustic/verticalSliceControls.js'
 import {
   loadRegionalNoiseForecast, loadRegionalOceanCurrent, loadRegionalWeatherForecast,
   noiseProbeState, setNoiseProbePicking,
@@ -199,6 +200,8 @@ const props = defineProps({
   auvMarkers: { type: Array, default: () => [] },
   radiusKm: { type: Number, default: 100 / 6 },
   rayData: { type: Object, default: null },
+  /** 每个声场体自己的动态声线：[{ id, data, source, azimuthDeg, accent }]。 */
+  rayLayers: { type: Array, default: () => [] },
   /** 动态声线对应的声源；为空时沿用主声场的声源。 */
   raySource: { type: Object, default: null },
   rayAzimuthDeg: { type: Number, default: 0 },
@@ -210,6 +213,8 @@ const props = defineProps({
   directionLineVisible: { type: Boolean, default: false },
   /** 方向方位线所属声场体 id；为空时画在首个（当前）声场体上。 */
   directionLineLayerId: { type: String, default: '' },
+  /** 多航线信号传输的方向方位线；每条航线独立显示。 */
+  directionLines: { type: Array, default: () => [] },
   /** 裁剪体：隐藏方位方向线箭头所指方向的半个体，露出切面。 */
   clipBody: { type: Boolean, default: false },
   /** 信号余量渲染参数（含 NL、SE/Pd 与目标深度区间）；为空表示按普通 TL 渲染。 */
@@ -427,7 +432,7 @@ const AIS_MOTION_FRAME_MS = 33
 /** 方位方向线箭头拖拽状态 */
 let arrowDrag = null
 let arrowEmitRaf = 0
-let pendingArrowDeg = null
+let pendingArrow = null
 const ARROW_HIT_RADIUS = 18
 let globeTransitionRaf = 0
 let savedTerrainCamera = null
@@ -445,7 +450,7 @@ const EXAGGERATION_HANDLE_OFFSET = 64
 /** AIS 船位始终贴在海面基准，不跟随海底地形、吃水或船体高度。 */
 const AIS_SEA_SURFACE_ELEVATION_M = 0
 const leavingForGlobe = ref(false)
-const terrainRayFlow = shallowRef(null)
+const terrainRayLayers = shallowRef([])
 const overlayClockStart = performance.now()
 const weatherOverlayOn = computed(() => weatherOverlayActive(weatherNoiseState))
 const regionalNoiseOverlayOn = computed(() => regionalNoiseOverlayActive(weatherNoiseState))
@@ -519,9 +524,11 @@ function sceneControls() {
     alphaScale: opacityControlToAlphaScale(visualControls.opacity),
     colorStops: activeVolumeColorStops(visualControls.colormap),
     clipBody: props.clipBody === true,
-    // GPU 纹理只对应当前声场；历史声场仍由 Canvas 按 layerId 单独裁剪。
-    clipGpuVolume: props.clipBody === true && (!props.directionLineLayerId || props.directionLineLayerId === 'current'),
+    // 裁剪体是全局开关：当前声场与所有历史声场都沿各自方向线裁掉半个体。
+    clipGpuVolume: props.clipBody === true,
     clipAzimuthDeg: props.rayAzimuthDeg,
+    // 交互（拖动方向线 / 切面）期间降低体渲染采样步数，多声场时显著减轻 GPU 压力。
+    volumeInteraction: interactionActive,
     lightAzimuthDeg: moonLight.value.azimuthDeg,
     lightAltitudeDeg: moonLight.value.altitudeDeg,
   }
@@ -600,6 +607,13 @@ function draw() {
   // Canvas 面片后出现块状/硬边，并与当前声场保持一致的透明度与海底贴合。
   const activeLayerId = props.directionLineLayerId || 'current'
   const clipBody = props.clipBody === true
+  // 每个声场体的方向线方位（内部角）：裁剪时各自沿自己的方位裁掉半个体。
+  const clipAzimuthById = new Map()
+  for (const line of (Array.isArray(props.directionLines) ? props.directionLines : [])) {
+    const id = String(line?.layerId || line?.routeId || line?.id || '')
+    const azimuth = Number(line?.azimuthDeg)
+    if (id && Number.isFinite(azimuth)) clipAzimuthById.set(id, azimuth)
+  }
   // 当前声场与历史层可能共用同一次解码出的纹理（完整传输链路复用航迹点声场）。
   // 规划函数保证同一体纹理只进入 GPU 队列一次，并给出 Canvas 必须跳过的历史层；
   // 否则重复纹理会被 Canvas 面片再画一遍，表现为航迹点声场退回 Canvas 渲染。
@@ -614,6 +628,8 @@ function draw() {
     layers: props.fields,
     activeLayerId,
     clipBody,
+    clipAzimuthDeg: props.rayAzimuthDeg,
+    clipAzimuthById,
   })
   if (terrainGl) {
     try {
@@ -660,6 +676,8 @@ function draw() {
       azimuthDeg: props.rayAzimuthDeg,
       layerId: props.directionLineLayerId,
     },
+    // 所有声场体各自的方向线；用于按声场体裁剪并提供多体方位线。
+    directionLines: props.directionLines,
   })
   updateExaggerationHandle()
   labelScene.value = lastScene
@@ -1118,101 +1136,96 @@ function drawRays() {
   const ctx = canvas.getContext('2d')
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, width, height)
-  const projector = lastScene?.projectPolar
-  if (!props.raysVisible || !terrainRayFlow.value || typeof projector !== 'function') return
-
-  const rayAngle = (Number(props.rayAzimuthDeg) || 0) * Math.PI / 180
+  if (!props.raysVisible || !terrainRayLayers.value.length) return
 
   ctx.save()
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
-
-  const project = (point) => {
-    const p = projector(rayAngle, Number(point?.[0]) || 0, Number(point?.[1]) || 0)
-    return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null
-  }
-  const projectList = (points) => points.map(project).filter(Boolean)
   const stroke = (pts) => {
     ctx.beginPath()
     pts.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))
     ctx.stroke()
   }
-
-  // 先绘制完整静态声线（动态开启时作为底图一起显示）。
-  if (props.raysStatic) {
-    const alpha = props.raysAnimated ? 0.42 : 0.72
-    for (const track of terrainRayFlow.value.tracks ?? []) {
-      const pts = projectList(track.points)
-      if (pts.length < 2) continue
-      ctx.strokeStyle = `rgba(235,248,255,${alpha})`
-      ctx.lineWidth = props.raysAnimated ? 1.1 : 1.3
-      stroke(pts)
-    }
-    if (!props.raysAnimated) {
-      ctx.restore()
-      return
-    }
-  }
-
-  const motions = sampleRayMotion(terrainRayFlow.value, rayFlowClockElapsedMs())
-  if (!motions.length) {
-    ctx.restore()
-    return
-  }
-
-  for (const motion of motions) {
-    // 1) 淡显完整已走路径（保留已走过的声线）。
-    if (Array.isArray(motion.path) && motion.path.length > 1) {
-      const pts = projectList(motion.path)
-      if (pts.length > 1) {
-        ctx.strokeStyle = 'rgba(255,255,255,0.22)'
-        ctx.lineWidth = 1.2
-        stroke(pts)
+  const elapsed = rayFlowTimelinePositionMs(verticalSliceControls.rayTimelineMs)
+  for (const rayLayer of terrainRayLayers.value) {
+    const sourceLon = Number(rayLayer.source?.lon)
+    const sourceLat = Number(rayLayer.source?.lat)
+    const azimuthDeg = Number(rayLayer.azimuthDeg) || 0
+    const project = (point) => {
+      const distanceM = Number(point?.[0]) || 0
+      const depthM = Number(point?.[1]) || 0
+      let p = null
+      if (Number.isFinite(sourceLon) && Number.isFinite(sourceLat) && typeof lastScene?.project === 'function') {
+        const bearingDeg = ((90 - azimuthDeg) % 360 + 360) % 360
+        const target = pointAtBearing(sourceLon, sourceLat, bearingDeg, distanceM)
+        p = lastScene.project(target.lon, target.lat, -depthM)
+      } else if (typeof lastScene?.projectPolar === 'function') {
+        p = lastScene.projectPolar(azimuthDeg * Math.PI / 180, distanceM, depthM)
       }
+      return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null
     }
-    // 2) 头部多层拖尾（无发光，仅分层，与「拖尾发光 0%」一致）。
-    const tail = motion.tail
-    if (Array.isArray(tail) && tail.length > 1) {
-      const tailPoints = tail.map(n => n.point)
-      const layers = [
-        { width: 2, alpha: 0.12, frac: 1.0 },
-        { width: 1, alpha: 0.42, frac: 0.55 },
-        { width: 1.65, alpha: 0.96, frac: 0.23 },
-      ]
-      for (const layer of layers) {
-        const startIdx = Math.max(0, tailPoints.length - 1 - Math.round((tailPoints.length - 1) * layer.frac))
-        const sub = tailPoints.slice(startIdx)
-        if (sub.length < 2) continue
-        const pts = projectList(sub)
+    const projectList = (points) => points.map(project).filter(Boolean)
+
+    if (props.raysStatic) {
+      const alpha = props.raysAnimated ? 0.42 : 0.72
+      for (const track of rayLayer.flow.tracks ?? []) {
+        const pts = projectList(track.points)
         if (pts.length < 2) continue
-        const tailP = pts[0]
-        const headP = pts[pts.length - 1]
-        const gradient = ctx.createLinearGradient(tailP.x, tailP.y, headP.x, headP.y)
-        gradient.addColorStop(0, 'rgba(255,255,255,0)')
-        gradient.addColorStop(1, `rgba(255,255,255,${layer.alpha.toFixed(3)})`)
-        ctx.strokeStyle = gradient
-        ctx.lineWidth = layer.width
+        ctx.strokeStyle = `rgba(235,248,255,${alpha})`
+        ctx.lineWidth = props.raysAnimated ? 1.1 : 1.3
         stroke(pts)
       }
+      if (!props.raysAnimated) continue
     }
-    // 3) 传播前沿头点。
-    const head = motion.head
-    if (head) {
-      const hp = project(head)
-      if (hp) {
-        const radius = 3
-        const radial = ctx.createRadialGradient(hp.x, hp.y, 0, hp.x, hp.y, radius * 5)
-        radial.addColorStop(0, 'rgba(255,255,255,0.9)')
-        radial.addColorStop(0.28, 'rgba(200,240,255,0.5)')
-        radial.addColorStop(1, 'rgba(200,240,255,0)')
-        ctx.fillStyle = radial
-        ctx.beginPath()
-        ctx.arc(hp.x, hp.y, radius * 5, 0, Math.PI * 2)
-        ctx.fill()
-        ctx.fillStyle = 'rgba(255,255,255,0.96)'
-        ctx.beginPath()
-        ctx.arc(hp.x, hp.y, Math.max(1.3, radius * 0.4), 0, Math.PI * 2)
-        ctx.fill()
+
+    for (const motion of sampleRayMotion(rayLayer.flow, elapsed)) {
+      if (Array.isArray(motion.path) && motion.path.length > 1) {
+        const pts = projectList(motion.path)
+        if (pts.length > 1) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.22)'
+          ctx.lineWidth = 1.2
+          stroke(pts)
+        }
+      }
+      const tail = motion.tail
+      if (Array.isArray(tail) && tail.length > 1) {
+        const tailPoints = tail.map(n => n.point)
+        const layers = [
+          { width: 2, alpha: 0.12, frac: 1.0 },
+          { width: 1, alpha: 0.42, frac: 0.55 },
+          { width: 1.65, alpha: 0.96, frac: 0.23 },
+        ]
+        for (const layer of layers) {
+          const startIdx = Math.max(0, tailPoints.length - 1 - Math.round((tailPoints.length - 1) * layer.frac))
+          const pts = projectList(tailPoints.slice(startIdx))
+          if (pts.length < 2) continue
+          const tailP = pts[0]
+          const headP = pts[pts.length - 1]
+          const gradient = ctx.createLinearGradient(tailP.x, tailP.y, headP.x, headP.y)
+          gradient.addColorStop(0, 'rgba(255,255,255,0)')
+          gradient.addColorStop(1, `rgba(255,255,255,${layer.alpha.toFixed(3)})`)
+          ctx.strokeStyle = gradient
+          ctx.lineWidth = layer.width
+          stroke(pts)
+        }
+      }
+      if (motion.head) {
+        const hp = project(motion.head)
+        if (hp) {
+          const radius = 3
+          const radial = ctx.createRadialGradient(hp.x, hp.y, 0, hp.x, hp.y, radius * 5)
+          radial.addColorStop(0, 'rgba(255,255,255,0.9)')
+          radial.addColorStop(0.28, 'rgba(200,240,255,0.5)')
+          radial.addColorStop(1, 'rgba(200,240,255,0)')
+          ctx.fillStyle = radial
+          ctx.beginPath()
+          ctx.arc(hp.x, hp.y, radius * 5, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.fillStyle = 'rgba(255,255,255,0.96)'
+          ctx.beginPath()
+          ctx.arc(hp.x, hp.y, Math.max(1.3, radius * 0.4), 0, Math.PI * 2)
+          ctx.fill()
+        }
       }
     }
   }
@@ -1251,6 +1264,7 @@ function drawAuvMarkers() {
   if (!context) return
   context.setTransform(dpr, 0, 0, dpr, 0, 0)
   context.clearRect(0, 0, rect.width, rect.height)
+  drawSignalDirectionLines(context)
   const sprite = auvSprite.value
   const model3d = auvModel3D.value
   const markers = props.auvMarkers || []
@@ -1335,6 +1349,79 @@ function drawAuvMarkers() {
   }
 }
 
+/** 在 AUV 覆盖层绘制每条活动发射航线各自的“声源 → 接收端”方向方位线。 */
+function drawSignalDirectionLines(context) {
+  const project = lastScene?.project
+  const lines = Array.isArray(props.directionLines) ? props.directionLines : []
+  if (lastScene) lastScene.directionArrows = []
+  if (!props.directionLineVisible) return
+  if (typeof project !== 'function' || !lines.length) return
+  const arrows = []
+  const makeProjector = (sourceLon, sourceLat) => (angleRad, distanceM) => {
+    const bearing = ((90 - (angleRad * 180 / Math.PI)) % 360 + 360) % 360
+    const target = pointAtBearing(sourceLon, sourceLat, bearing, distanceM)
+    return project(target.lon, target.lat, 0)
+  }
+  for (const line of lines) {
+    const sourceLon = Number(line?.source?.lon)
+    const sourceLat = Number(line?.source?.lat)
+    const bearingDeg = Number(line?.bearingDeg)
+    const radiusM = Math.max(1, Number(line?.radiusM) || 0)
+    if (![sourceLon, sourceLat, bearingDeg, radiusM].every(Number.isFinite)) continue
+    const start = project(sourceLon, sourceLat, 0)
+    const target = pointAtBearing(sourceLon, sourceLat, bearingDeg, radiusM)
+    const end = project(target.lon, target.lat, 0)
+    if (![start?.x, start?.y, end?.x, end?.y].every(Number.isFinite)) continue
+    const dx = end.x - start.x
+    const dy = end.y - start.y
+    const length = Math.hypot(dx, dy)
+    if (!(length > 1)) continue
+    // 记录每条声场体自己的箭头几何，供命中判定与拖动时只更新对应声场。
+    arrows.push({
+      layerId: String(line.layerId || line.routeId || line.id || ''),
+      start,
+      tip: end,
+      bearingDeg,
+      radiusM,
+      sourceLon,
+      sourceLat,
+      projector: makeProjector(sourceLon, sourceLat),
+    })
+    const ux = dx / length
+    const uy = dy / length
+    const nx = -uy
+    const ny = ux
+    const color = String(line.accent || '#ff2d95')
+    context.save()
+    context.strokeStyle = color
+    context.fillStyle = color
+    context.shadowColor = color
+    context.shadowBlur = line.active ? 8 : 4
+    context.globalAlpha = line.active ? 1 : 0.82
+    context.lineWidth = line.active ? 2.7 : 1.8
+    context.beginPath()
+    context.moveTo(start.x, start.y)
+    context.lineTo(end.x, end.y)
+    context.stroke()
+    context.beginPath()
+    context.moveTo(end.x, end.y)
+    context.lineTo(end.x - ux * 12 + nx * 5, end.y - uy * 12 + ny * 5)
+    context.lineTo(end.x - ux * 12 - nx * 5, end.y - uy * 12 - ny * 5)
+    context.closePath()
+    context.fill()
+    const label = String(line.label || '')
+    if (label) {
+      context.shadowBlur = 0
+      context.font = '600 9px "Microsoft YaHei", sans-serif'
+      context.textAlign = 'center'
+      context.textBaseline = 'bottom'
+      context.fillText(label, start.x + dx * 0.72, start.y + dy * 0.72 - 4)
+    }
+    context.restore()
+  }
+  if (lastScene) lastScene.directionArrows = arrows
+}
+
 function loadAuvModelSprite() {
   if (auvSpriteLoading || auvModel3D.value || auvSprite.value) return
   auvSpriteLoading = true
@@ -1390,7 +1477,7 @@ function stopRayAnimation() {
 }
 
 function raysAnimating() {
-  return props.raysVisible && !!terrainRayFlow.value && props.raysAnimated
+  return props.raysVisible && terrainRayLayers.value.length > 0 && props.raysAnimated
 }
 function weatherDynamic() {
   return weatherOverlayOn.value && weatherNoiseState.overlayDynamic
@@ -1449,10 +1536,14 @@ function syncRayAnimation() {
 }
 
 function rebuildRayFlow() {
-  const parsed = props.rayData ? parseAnalyse2DRtrd(props.rayData) : null
-  terrainRayFlow.value = props.rayData
-    ? resolveRayFlow(props.rayData, parsed?.rays ?? [])
-    : null
+  const inputs = Array.isArray(props.rayLayers) && props.rayLayers.length
+    ? props.rayLayers
+    : (props.rayData ? [{ id: 'current', data: props.rayData, source: props.raySource, azimuthDeg: props.rayAzimuthDeg }] : [])
+  terrainRayLayers.value = inputs.map((layer) => {
+    const parsed = layer?.data ? parseAnalyse2DRtrd(layer.data) : null
+    const flow = layer?.data ? resolveRayFlow(layer.data, parsed?.rays ?? []) : null
+    return flow ? { ...layer, flow } : null
+  }).filter(Boolean)
   syncRayAnimation()
 }
 
@@ -1710,42 +1801,68 @@ function arrowTipPoint(azimuthDeg) {
   return point && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : null
 }
 
-function isNearArrow(event) {
-  if (!props.directionLineVisible) return false
-  const point = canvasPoint(event)
-  if (!point) return false
-  const arrow = lastScene?.directionArrow
-  const tip = arrow?.tip || arrowTipPoint(props.rayAzimuthDeg)
-  if (!tip) return false
-  if (Math.hypot(point.x - tip.x, point.y - tip.y) <= ARROW_HIT_RADIUS) return true
-  // 箭头端未命中时，允许抓住方向线本身拖动。
-  const start = arrow?.start
-  if (!start) return false
-  const dx = tip.x - start.x
-  const dy = tip.y - start.y
-  const lengthSq = dx * dx + dy * dy
-  if (lengthSq <= 1e-6) return false
-  const t = clamp(((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSq, 0, 1)
-  return Math.hypot(point.x - (start.x + dx * t), point.y - (start.y + dy * t)) <= ARROW_HIT_RADIUS
+/** 点到某条方向线的距离（端点或线段），返回命中的箭头几何。 */
+function hitDirectionArrow(point) {
+  const arrows = Array.isArray(lastScene?.directionArrows) && lastScene.directionArrows.length
+    ? lastScene.directionArrows
+    : (lastScene?.directionArrow
+      ? [{
+          layerId: String(props.directionLineLayerId || 'current'),
+          ...lastScene.directionArrow,
+          projector: lastScene.directionProjector || lastScene.projectPolar,
+        }]
+      : [])
+  let best = null
+  let bestDistance = Infinity
+  for (const arrow of arrows) {
+    const tip = arrow?.tip
+    const start = arrow?.start
+    if (!tip || !start) continue
+    let distance = Math.hypot(point.x - tip.x, point.y - tip.y)
+    const dx = tip.x - start.x
+    const dy = tip.y - start.y
+    const lengthSq = dx * dx + dy * dy
+    if (lengthSq > 1e-6) {
+      const t = clamp(((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSq, 0, 1)
+      distance = Math.min(distance, Math.hypot(point.x - (start.x + dx * t), point.y - (start.y + dy * t)))
+    }
+    if (distance <= ARROW_HIT_RADIUS && distance < bestDistance) {
+      bestDistance = distance
+      best = arrow
+    }
+  }
+  return best
 }
 
-function emitArrowAzimuth(deg) {
-  pendingArrowDeg = ((Number(deg) % 360) + 360) % 360
+function isNearArrow(event) {
+  if (!props.directionLineVisible) return null
+  const point = canvasPoint(event)
+  if (!point) return null
+  return hitDirectionArrow(point)
+}
+
+function emitArrowAzimuth(deg, layerId = '') {
+  pendingArrow = {
+    deg: ((Number(deg) % 360) + 360) % 360,
+    layerId: String(layerId || ''),
+  }
   if (arrowEmitRaf) return
   arrowEmitRaf = requestAnimationFrame(() => {
     arrowEmitRaf = 0
-    const value = pendingArrowDeg
-    pendingArrowDeg = null
-    if (value != null) emit('arrow-azimuth', value)
+    const value = pendingArrow
+    pendingArrow = null
+    if (value) emit('arrow-azimuth', value.deg, value.layerId)
   })
 }
 
-function updateArrowFromPointer(event) {
-  const projector = lastScene?.directionProjector || lastScene?.projectPolar
-  const maxRadius = lastScene?.directionArrow?.maxRadius || directionMaxRadius()
+function updateArrowFromPointer(event, layerId = '') {
+  const arrows = Array.isArray(lastScene?.directionArrows) ? lastScene.directionArrows : []
+  const arrow = arrows.find(item => String(item.layerId) === String(layerId)) || null
+  const projector = arrow?.projector || lastScene?.directionProjector || lastScene?.projectPolar
+  const maxRadius = Number(arrow?.radiusM) || lastScene?.directionArrow?.maxRadius || directionMaxRadius()
   const point = canvasPoint(event)
   if (typeof projector !== 'function' || !(maxRadius > 0) || !point) return
-  let bestDeg = (((Number(props.rayAzimuthDeg) || 0) % 360) + 360) % 360
+  let bestDeg = (((Number(arrow?.bearingDeg ?? props.rayAzimuthDeg) || 0) % 360) + 360) % 360
   let bestDistance = Infinity
   // 数值反解：沿箭头圆周采样投影点，取离鼠标最近的角度（透视/旋转下仍准确）。
   for (let deg = 0; deg < 360; deg += 1) {
@@ -1757,7 +1874,7 @@ function updateArrowFromPointer(event) {
       bestDeg = deg
     }
   }
-  emitArrowAzimuth(bestDeg)
+  emitArrowAzimuth(bestDeg, layerId)
 }
 
 function pickAisMarker(event) {
@@ -1862,10 +1979,13 @@ function onPointerDown(event) {
     return
   }
   // 命中方向方位线箭头时优先进入旋转，而不是平移/旋转相机。
-  if (event.button === 0 && isNearArrow(event)) {
+  const arrowHit = event.button === 0 ? isNearArrow(event) : null
+  if (arrowHit) {
     event.preventDefault()
     canvasEl.value?.setPointerCapture?.(event.pointerId)
-    arrowDrag = { pointerId: event.pointerId }
+    arrowDrag = { pointerId: event.pointerId, layerId: arrowHit.layerId }
+    // 拖动方位线时降低网格 / 体渲染采样，松手后再恢复全分辨率。
+    beginInteraction()
     if (canvasEl.value) canvasEl.value.style.cursor = 'grabbing'
     return
   }
@@ -1959,7 +2079,7 @@ function pickHover(event) {
 function onPointerMove(event) {
   if (arrowDrag?.pointerId === event.pointerId) {
     event.preventDefault()
-    updateArrowFromPointer(event)
+    updateArrowFromPointer(event, arrowDrag.layerId)
     return
   }
   if (dragState?.pointerId === event.pointerId) {
@@ -2018,6 +2138,7 @@ function onPointerMove(event) {
 function onPointerUp(event) {
   if (arrowDrag?.pointerId === event.pointerId) {
     arrowDrag = null
+    settleInteraction()
     try { canvasEl.value?.releasePointerCapture?.(event.pointerId) } catch {}
     if (canvasEl.value) canvasEl.value.style.cursor = ''
     return
@@ -2383,11 +2504,22 @@ watch(() => props.auvMarkers?.length || 0, (count) => {
 // 当前声场在航段之间平移时不重新加载地形/纹理，只重绘一帧。
 watch(() => [props.textureSource?.lon, props.textureSource?.lat], () => scheduleDraw())
 watch(() => props.rayData, rebuildRayFlow)
+watch(() => props.rayLayers, rebuildRayFlow)
 watch(
   () => [props.time, props.initialCenter?.lon, props.initialCenter?.lat, props.source?.lon, props.source?.lat],
   () => scheduleDraw()
 )
-watch(() => [props.rayAzimuthDeg, props.raysVisible, props.raysStatic, props.raysAnimated, props.directionLineVisible, props.directionLineLayerId, props.clipBody], () => {
+watch(() => [props.raysVisible, props.raysStatic, props.raysAnimated], () => {
+  scheduleDraw()
+  syncRayAnimation()
+})
+// 拖动方向方位线 / 垂直切面方位时，只有裁剪体需要重新做 GPU 光线步进；
+// 未裁剪时整幅场景（以及每个声场体的体渲染）都不变，只需重绘方向线叠加层。
+watch(() => [props.rayAzimuthDeg, props.directionLineVisible, props.directionLineLayerId, props.directionLines, props.clipBody], () => {
+  if (!props.clipBody && lastScene?.project) {
+    drawAuvMarkers()
+    return
+  }
   scheduleDraw()
   syncRayAnimation()
 })

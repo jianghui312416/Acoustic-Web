@@ -3,8 +3,9 @@ import { normalizeCoordFormat } from '@/utils/coordinateFormat.js'
 
 /** 声场计算模型下拉选项（与声场计算参数使用同一组模型标识）。 */
 export const SIMULATION_MODELS = Object.freeze([
-  Object.freeze({ id: 'bellhop', label: '射线模型' }),
-  Object.freeze({ id: 'ram', label: 'PE 模型' }),
+  Object.freeze({ id: 'bellhop', label: '射线模型（Bellhop）' }),
+  Object.freeze({ id: 'ram', label: 'PE 模型（RAM）' }),
+  Object.freeze({ id: 'kraken', label: '简正波模型（Kraken）' }),
 ])
 
 /** 噪声模型：当前只有 Wenz 噪声谱模型。 */
@@ -25,7 +26,7 @@ export const MODEL_3D_OPTIONS = Object.freeze([])
  * AcousticFieldView 会把这些字段与 calcParams 双向同步。
  *
  * 字段语义：
- *  - model            声场计算模型（bellhop / ram）
+ *  - model            声场计算模型（bellhop / ram / kraken）
  *  - noiseModel       噪声模型（当前仅 wenz）
  *  - targetModel      目标模型（当前仅 jomopans_echo）
  *  - model3d          3D 模型（暂时为空）
