@@ -11,6 +11,7 @@ import {
   contourLineWidth,
   terrainSegments,
   TERRAIN_MAX_MESH_SEGMENTS,
+  TERRAIN_COLOR_SCHEMES,
   hillshade,
   terrainShadowMask,
   terrainShadowFactor,
@@ -54,6 +55,26 @@ test('continuous elevation colors still span water and land ramps', () => {
   assert.deepEqual(terrainColorAt(0, -2000, 1000), WATER_COLOR_STOPS[0][1])
   assert.deepEqual(terrainColorAt(1000, -2000, 1000), LAND_COLOR_STOPS.at(-1)[1])
   assert.deepEqual(terrainColorAt(-2000, -2000, 1000), WATER_COLOR_STOPS.at(-1)[1])
+})
+
+test('terrain palette uses stepped cyan-to-blue water and green-to-gray land', () => {
+  const shallow = WATER_COLOR_STOPS[0][1]
+  const deep = WATER_COLOR_STOPS.at(-1)[1]
+  assert.ok(shallow[1] > shallow[2] - 20 && shallow[2] > shallow[0] * 5)
+  assert.ok(deep[2] > deep[1] && deep[1] > deep[0] * 5)
+  assert.ok(new Set(WATER_COLOR_STOPS.map(([, color]) => color.join(','))).size >= 7)
+  const lowLand = LAND_COLOR_STOPS[0][1]
+  const highLand = LAND_COLOR_STOPS.at(-1)[1]
+  assert.ok(lowLand[1] > lowLand[0] && lowLand[1] > lowLand[2])
+  assert.ok(Math.max(...highLand) - Math.min(...highLand) <= 5)
+  assert.ok(Math.min(...highLand) >= 240)
+})
+
+test('terrain palette selector retains the new and original color schemes', () => {
+  assert.deepEqual(TERRAIN_COLOR_SCHEMES.map(scheme => scheme.id), ['chart', 'natural'])
+  assert.deepEqual(terrainColorAt(0, -2000, 1000, { colorScheme: 'chart' }), [20, 222, 225])
+  assert.deepEqual(terrainColorAt(0, -2000, 1000, { colorScheme: 'natural' }), [58, 132, 116])
+  assert.deepEqual(terrainColorAt(1000, -2000, 1000, { colorScheme: 'natural' }), [240, 240, 228])
 })
 
 test('screen-space height gradient matches an analytic plane slope', () => {

@@ -15,8 +15,28 @@ export const terrainLighting = Object.freeze({
   maxLight: 1.32,
 })
 
-// 由浅到深的水深色带：越深越接近近黑的青绿，浅水仍与陆地绿色区分。
-export const WATER_COLOR_STOPS = Object.freeze([
+const CHART_WATER_COLOR_STOPS = Object.freeze([
+  [0, [20, 222, 225]],
+  [0.08, [16, 207, 220]],
+  [0.22, [13, 183, 212]],
+  [0.4, [10, 153, 202]],
+  [0.58, [8, 122, 187]],
+  [0.76, [7, 94, 168]],
+  [1, [6, 67, 139]],
+])
+
+const CHART_LAND_COLOR_STOPS = Object.freeze([
+  // 参考图在沿岸低地保留灰绿色，高程上升后快速过渡到中性灰白山地。
+  [0, [132, 148, 104]],
+  [0.1, [156, 169, 124]],
+  [0.24, [187, 193, 161]],
+  [0.42, [213, 215, 203]],
+  [0.62, [229, 229, 224]],
+  [0.82, [239, 239, 236]],
+  [1, [246, 246, 243]],
+])
+
+const NATURAL_WATER_COLOR_STOPS = Object.freeze([
   [0, [58, 132, 116]],
   [0.12, [44, 116, 104]],
   [0.28, [30, 96, 92]],
@@ -24,12 +44,9 @@ export const WATER_COLOR_STOPS = Object.freeze([
   [0.66, [14, 58, 64]],
   [0.84, [10, 42, 50]],
   [1, [6, 28, 36]],
-  // [0, [31, 111, 120]],
-  // [1, [31, 111, 120]],
 ])
 
-// 高程分层设色（hypsometric tint）：低地绿、丘陵黄绿、山地赭黄、峰顶灰白。
-export const LAND_COLOR_STOPS = Object.freeze([
+const NATURAL_LAND_COLOR_STOPS = Object.freeze([
   [0, [62, 122, 70]],
   [0.16, [82, 138, 62]],
   [0.34, [116, 154, 58]],
@@ -38,9 +55,31 @@ export const LAND_COLOR_STOPS = Object.freeze([
   [0.8, [200, 152, 82]],
   [0.9, [200, 170, 132]],
   [1, [240, 240, 228]],
-  // [0, [31, 111, 120]],
-  // [1, [31, 111, 120]],
 ])
+
+/** 地形场景配色预设；chart 为参考图的新配色，natural 为修改前的原配色。 */
+export const TERRAIN_COLOR_SCHEMES = Object.freeze([
+  Object.freeze({
+    id: 'chart',
+    label: '海图蓝灰',
+    water: CHART_WATER_COLOR_STOPS,
+    land: CHART_LAND_COLOR_STOPS,
+  }),
+  Object.freeze({
+    id: 'natural',
+    label: '自然地貌（原配色）',
+    water: NATURAL_WATER_COLOR_STOPS,
+    land: NATURAL_LAND_COLOR_STOPS,
+  }),
+])
+
+export function resolveTerrainColorScheme(id = 'chart') {
+  return TERRAIN_COLOR_SCHEMES.find(scheme => scheme.id === id) ?? TERRAIN_COLOR_SCHEMES[0]
+}
+
+// 保留默认色带导出，供图例和既有调用使用。
+export const WATER_COLOR_STOPS = CHART_WATER_COLOR_STOPS
+export const LAND_COLOR_STOPS = CHART_LAND_COLOR_STOPS
 
 export function sampleColorStops(t, stops) {
   const value = clamp(Number(t) || 0, 0, 1)
@@ -76,18 +115,19 @@ export function pickBandStep(span, targetBands = 12) {
 export function terrainColorAt(height, min = -8000, max = 0, options = {}) {
   const value = Number(height)
   if (!Number.isFinite(value)) return [0, 0, 0]
+  const scheme = resolveTerrainColorScheme(options.colorScheme)
   if (value > 0) {
     const landMax = Math.max(1, Number(max) > 0 ? Number(max) : 1)
     let t = clamp(value / landMax, 0, 1)
     const step = Number(options.landBand) || 0
     if (step > 0) t = clamp(Math.floor(value / step) * step / landMax, 0, 1)
-    return sampleColorStops(t, LAND_COLOR_STOPS)
+    return sampleColorStops(t, scheme.land)
   }
   const depthMax = Math.max(1, -Math.min(0, Number(min) || 0))
   let t = clamp(-value / depthMax, 0, 1)
   const step = Number(options.waterBand) || 0
   if (step > 0) t = clamp(Math.floor(-value / step) * step / depthMax, 0, 1)
-  return sampleColorStops(t, WATER_COLOR_STOPS)
+  return sampleColorStops(t, scheme.water)
 }
 export function normalizeExaggeration(value) {
   return clamp(Number.isFinite(Number(value)) ? Number(value) : 3, 0.5, 50)

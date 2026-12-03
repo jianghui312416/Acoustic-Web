@@ -293,6 +293,7 @@ export function drawTerrainScene(canvas, grid, {
   const landBand = pickBandStep(landSpan, 12)
   const waterBand = pickBandStep(waterSpan, 12)
   const colorOptions = {
+    colorScheme: controls.terrainColorScheme,
     landBand: showBands ? landBand : 0,
     waterBand: showBands ? waterBand : 0,
   }

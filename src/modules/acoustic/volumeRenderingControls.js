@@ -90,6 +90,8 @@ export const VOLUME_COLORMAPS = Object.freeze([
 
 export const volumeRenderingControls = reactive({
   terrainExaggeration: 3,
+  /** 地形底图配色：海图蓝灰（新）或自然地貌（原配色）。 */
+  terrainColorScheme: 'chart',
   /** 地形光照风格：分层色带、距离雾、等高线与海岸线。 */
   terrainBands: false,
   /** 地形整体亮度倍率（1 = 原始亮度）。 */
@@ -101,7 +103,7 @@ export const volumeRenderingControls = reactive({
   terrainShadows: false,
   volumeVisible: true,
   /** 整体不透明度：0 = 完全不可见，1 = 完整显示。 */
-  opacity: 0.3,
+  opacity: 1,
   /** 体密度：放大沿视线累计的光学密度，默认 3×。 */
   density: 3,
   /** 细节对比度：围绕色带中点拉开 TL 色彩差异，默认 2×。 */
@@ -197,6 +199,8 @@ export function clampVolumeRenderingControls(controls = volumeRenderingControls)
     return Math.min(max, Math.max(min, Number.isFinite(number) ? number : fallback))
   }
   controls.terrainExaggeration = clamp(controls.terrainExaggeration, 0.5, 50, 3)
+  controls.terrainColorScheme = ['chart', 'natural'].includes(controls.terrainColorScheme)
+    ? controls.terrainColorScheme : 'chart'
   controls.terrainBands = controls.terrainBands === true
   controls.terrainBrightness = clamp(controls.terrainBrightness, 0.5, 4, 1)
   controls.terrainFog = controls.terrainFog !== false

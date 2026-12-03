@@ -484,6 +484,12 @@
 
           <div v-if="terrainControlsOpen" class="feature-controls terrain-controls" @click.stop>
             <p class="feature-section-title">显示</p>
+            <label class="feature-select">
+              <span>场景配色</span>
+              <select v-model="visualControls.terrainColorScheme" aria-label="场景配色">
+                <option v-for="scheme in terrainColorSchemes" :key="scheme.id" :value="scheme.id">{{ scheme.label }}</option>
+              </select>
+            </label>
             <label class="feature-slider">
               <span>垂直夸张 <b>{{ formatControl(visualControls.terrainExaggeration, 1) }}×</b></span>
               <input v-model.number="visualControls.terrainExaggeration" aria-label="垂直夸张倍率" type="range" min="0.5" max="50" step="0.1" @input="normalizeControls" />
@@ -603,6 +609,7 @@ import {
   clampVolumeRenderingControls,
   volumeRenderingControls,
 } from '@/modules/acoustic/volumeRenderingControls.js'
+import { TERRAIN_COLOR_SCHEMES } from '@/utils/terrainRendering.js'
 import {
   clampVerticalSliceControls,
   verticalSliceControls,
@@ -672,6 +679,7 @@ const noiseModels = NOISE_MODELS
 const targetModels = TARGET_MODELS
 const model3dOptions = MODEL_3D_OPTIONS
 const volumeColormaps = VOLUME_COLORMAPS
+const terrainColorSchemes = TERRAIN_COLOR_SCHEMES
 
 function toggleAisMonitor() {
   const opening = !aisOpen.value

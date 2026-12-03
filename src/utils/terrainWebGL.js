@@ -831,9 +831,10 @@ export class TerrainWebGLRenderer {
   ensureColorLut(grid, controls) {
     const gl = this.gl
     const showBands = controls?.terrainBands === true
+    const colorScheme = String(controls?.terrainColorScheme || 'chart')
     const min = Number.isFinite(Number(grid.min)) ? Number(grid.min) : -1
     const max = Number.isFinite(Number(grid.max)) ? Number(grid.max) : 1
-    const key = `${min}:${max}:${showBands ? 1 : 0}`
+    const key = `${min}:${max}:${showBands ? 1 : 0}:${colorScheme}`
     if (this.colorKey === key) return
 
     const size = 1024
@@ -846,7 +847,7 @@ export class TerrainWebGLRenderer {
     for (let index = 0; index < size; index++) {
       const ratio = index / (size - 1)
       const value = min + (max - min) * ratio
-      const [r, g, b] = terrainColorAt(value, min, max, { landBand, waterBand })
+      const [r, g, b] = terrainColorAt(value, min, max, { colorScheme, landBand, waterBand })
       const offset = index * 4
       data[offset] = r
       data[offset + 1] = g
