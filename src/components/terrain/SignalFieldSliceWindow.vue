@@ -2,6 +2,7 @@
   <section
     ref="panelRef"
     class="signal-field-slice-window"
+    :class="{ dragging }"
     :style="[initialPosition, dragStyle, { '--slice-accent': accent }]"
     :aria-label="`${timeLabel} 垂直切面`"
   >
@@ -33,8 +34,10 @@
       :click-markers="clickMarkers"
       :signal-excess="signalExcess"
       :refresh-token="refreshToken"
-      height="280px"
+      :suspended="dragging"
+      height="100%"
     />
+    <span class="signal-window-resize-handle" aria-hidden="true"></span>
   </section>
 </template>
 
@@ -66,7 +69,7 @@ defineEmits(['minimize', 'close'])
 
 const chartRef = ref(null)
 const refreshToken = ref(0)
-const { panelRef, dragStyle, startDragging } = useDraggablePanel()
+const { panelRef, dragging, dragStyle, startDragging } = useDraggablePanel()
 const initialPosition = computed(() => ({
   top: `${60 + (props.index % 5) * 34}px`,
   right: `${24 + (props.index % 5) * 26}px`,
@@ -88,13 +91,24 @@ onMounted(() => nextTick(() => {
   position: absolute;
   z-index: 18;
   width: min(620px, 49%);
+  height: 312px;
+  min-width: 360px;
+  min-height: 220px;
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 16px);
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
+  resize: both;
   color: #d7edff;
   background: #051321;
   border: 1px solid color-mix(in srgb, var(--slice-accent) 72%, #267089);
   border-radius: 7px;
   box-shadow: 0 14px 30px #00101d80;
 }
+.signal-field-slice-window.dragging { will-change: transform; contain: layout paint style; }
+.signal-field-slice-window :deep(.ray-profile) { flex: 1 1 auto; min-height: 0; height: 100%; }
+.signal-window-resize-handle { position: absolute; z-index: 30; right: 2px; bottom: 2px; width: 13px; height: 13px; pointer-events: none; background: repeating-linear-gradient(135deg, transparent 0 3px, rgba(92,207,224,.78) 3px 4px); clip-path: polygon(100% 0,100% 100%,0 100%); }
 .signal-slice-title {
   display: flex;
   min-height: 34px;

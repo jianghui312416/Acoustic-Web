@@ -189,6 +189,7 @@ uniform float uFeatherM;
 uniform vec4 uExcess;
 // x=Pd 模式(0/1), y=σ, z=三色探测分级(0/1)
 uniform vec3 uExcessMode;
+uniform vec3 uClassVisibility;
 uniform int uHasBottomDepth;
 uniform int uStrictNearest;
 uniform int uDebugNoTerrain;
@@ -566,9 +567,16 @@ void main() {
     vec3 color;
     if (uExcessMode.z > 0.5) {
       if (detectionProbability < 25.0) continue;
-      color = detectionProbability < 50.0
-        ? vec3(0.0)
-        : detectionProbability <= 75.0 ? vec3(1.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+      if (detectionProbability < 50.0) {
+        if (uClassVisibility.x < 0.5) continue;
+        color = vec3(0.0);
+      } else if (detectionProbability <= 75.0) {
+        if (uClassVisibility.y < 0.5) continue;
+        color = vec3(1.0, 1.0, 0.0);
+      } else {
+        if (uClassVisibility.z < 0.5) continue;
+        color = vec3(1.0, 0.0, 0.0);
+      }
     } else {
       color = texture(uColorLut, vec2(displayRatio, 0.5)).rgb;
     }
@@ -624,7 +632,7 @@ const VOLUME_UNIFORM_NAMES = [
   'uExaggeration', 'uHorizontalSpanM',
   'uScreenMin', 'uScreenMax', 'uSMin', 'uSMax', 'uSteps',
   'uGeo', 'uTerrain', 'uWedge', 'uPath', 'uValue', 'uDb', 'uAlpha', 'uOverallOpacity',
-  'uClipInfo', 'uFeatherM', 'uExcess', 'uExcessMode', 'uHasBottomDepth', 'uStrictNearest', 'uDebugNoTerrain',
+  'uClipInfo', 'uFeatherM', 'uExcess', 'uExcessMode', 'uClassVisibility', 'uHasBottomDepth', 'uStrictNearest', 'uDebugNoTerrain',
 ]
 const UNIFORM_NAMES = [
   'uWidth', 'uHeight', 'uScale', 'uPanX', 'uPanY',
@@ -1052,7 +1060,7 @@ export class TerrainWebGLRenderer {
     this.volumeGeometryKey = 'fullscreen'
   }
 
-  renderVolume(grid, volume, controls, view, clip = null, source = null, clipAzimuthDeg = null) {
+  renderVolume(grid, volume, controls, view, clip = null, source = null, clipAzimuthDeg = null, detectionClassVisibility = null) {
     const gl = this.gl
     if (!this.volumeProgram || !volume) return false
     // TerrainPreviewMode computes alphaScale with the same 0..1 normalizer used
@@ -1210,6 +1218,13 @@ export class TerrainWebGLRenderer {
       gl.uniform4f(u.uExcess, 0, 0, 0, 0)
       gl.uniform3f(u.uExcessMode, 0, 6, 0)
     }
+    const classVisibility = Array.isArray(detectionClassVisibility) ? detectionClassVisibility : [true, true, true]
+    gl.uniform3f(
+      u.uClassVisibility,
+      classVisibility[0] === false ? 0 : 1,
+      classVisibility[1] === false ? 0 : 1,
+      classVisibility[2] === false ? 0 : 1,
+    )
     gl.uniform1i(u.uHasBottomDepth, volume.hasBottomDepth ? 1 : 0)
     const debug = globalThis.__acousticVolumeDebug ?? {}
     gl.uniform1i(u.uStrictNearest, forceStrictNearest || volume.strictNearest === true ? 1 : 0)
@@ -1410,6 +1425,7 @@ export class TerrainWebGLRenderer {
         entry.clip === undefined ? null : entry.clip === true,
         entry.source || null,
         entry.clipAzimuthDeg,
+        entry.detectionClassVisibility,
       )) {
         this.volumeActive = true
         if (entry.id != null) this.renderedVolumeIds.push(entry.id)

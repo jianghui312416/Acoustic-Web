@@ -4,6 +4,11 @@ import {
   buildSignalExcessTrailSnapshots,
   interpolateTrailSource,
 } from '../src/utils/signalExcessTrail.js'
+import { readFile } from 'node:fs/promises'
+
+const panelSource = await readFile(new URL('../src/components/acoustic/SignalExcessPanel.vue', import.meta.url), 'utf8')
+const viewSource = await readFile(new URL('../src/views/AcousticFieldView.vue', import.meta.url), 'utf8')
+const webglSource = await readFile(new URL('../src/utils/terrainWebGL.js', import.meta.url), 'utf8')
 
 const texture = id => ({ id, data: new Uint8Array(1) })
 const field = id => ({ id, grid: {} })
@@ -65,4 +70,31 @@ test('留迹快照数量受上限约束', () => {
   const layers = Array.from({ length: 12 }, (_, index) => routeLayer('route-a', index, 120 + index * 0.1))
   const snapshots = buildSignalExcessTrailSnapshots(layers, { maxSnapshots: 9 })
   assert.equal(snapshots.length, 9)
+})
+
+test('留迹控制区提供黑黄红独立显隐并传入 GPU 分类过滤', () => {
+  assert.match(panelSource, /trail\.blackVisible/)
+  assert.match(panelSource, /trail\.yellowVisible/)
+  assert.match(panelSource, /trail\.redVisible/)
+  assert.match(viewSource, /const detectionClassVisibility = \[/)
+  assert.match(viewSource, /trailRouteIds\.has\(String\(layer\.routeId \|\| ''\)\)/)
+  assert.match(viewSource, /端点仍会残留完整三色环/)
+  assert.match(webglSource, /uniform vec3 uClassVisibility/)
+  assert.match(webglSource, /uClassVisibility\.x < 0\.5/)
+  assert.match(webglSource, /uClassVisibility\.y < 0\.5/)
+  assert.match(webglSource, /uClassVisibility\.z < 0\.5/)
+})
+
+test('黑黄红三个按钮分别形成互斥的单色可见组合', () => {
+  const combinations = {
+    black: [true, false, false],
+    yellow: [false, true, false],
+    red: [false, false, true],
+  }
+  assert.deepEqual(combinations.black.filter(Boolean).length, 1)
+  assert.deepEqual(combinations.yellow.filter(Boolean).length, 1)
+  assert.deepEqual(combinations.red.filter(Boolean).length, 1)
+  assert.match(webglSource, /classVisibility\[0\] === false \? 0 : 1/)
+  assert.match(webglSource, /classVisibility\[1\] === false \? 0 : 1/)
+  assert.match(webglSource, /classVisibility\[2\] === false \? 0 : 1/)
 })

@@ -150,7 +150,7 @@
         @minimize="minimizeRunHistoryPanel(layer.id)" @restore="restoreRunHistoryPanel(layer.id)" @close="closeRunHistoryLayer(layer.id)" />
     </template>
 
-    <section v-show="viewMode === 'terrain' && terrainSliceOpen && !terrainSliceMinimized" ref="terrainSliceRef" class="terrain-slice-window" :style="terrainSliceStyle" aria-label="垂直切面">
+    <section v-show="viewMode === 'terrain' && terrainSliceOpen && !terrainSliceMinimized" ref="terrainSliceRef" class="terrain-slice-window" :class="{ dragging: terrainSliceDragging }" :style="terrainSliceStyle" aria-label="垂直切面">
       <header class="terrain-window-title" @pointerdown="startTerrainSliceDrag">
         <span>📐 垂直切面 · {{ terrainSliceAngleLabel }}</span>
         <span class="terrain-window-actions" @pointerdown.stop>
@@ -167,8 +167,10 @@
         :receiver-placement-enabled="sliceReceiverPlacementActive"
         :db-min="profileDbRange.min" :db-max="profileDbRange.max"
         :signal-excess="signalExcessParams"
+        :suspended="terrainSliceDragging"
         :source-depth-m="Number(profileRaySource?.depth ?? calcParams.srcDepth)"
-        height="280px" @update:azimuth-deg="onProfileAzimuthChange" @select-receiver="onSignalSliceReceiverSelected" />
+        height="100%" @update:azimuth-deg="onProfileAzimuthChange" @select-receiver="onSignalSliceReceiverSelected" />
+      <span class="terrain-window-resize-handle" aria-hidden="true"></span>
     </section>
     <section v-show="viewMode === 'terrain' && terrainProfileOpen && !terrainProfileMinimized" ref="terrainProfileRef" class="terrain-profile-window" :class="{ 'chart-only': terrainProfileControlsHidden }" :style="terrainProfileStyle" aria-label="声速剖面">
       <header class="terrain-window-title" @pointerdown="startTerrainProfileDrag">
@@ -208,6 +210,7 @@
         @fetch-profile="fetchSoundProfileAtTime"
         @export-results="exportSoundProfileBatch"
       />
+      <span class="terrain-window-resize-handle" aria-hidden="true"></span>
     </section>
     <SignalFieldSliceWindow
       v-for="(window, index) in visibleSignalSliceWindows"
@@ -2078,10 +2081,25 @@ const terrainRenderFields = computed(() => {
   const staticLayers = routeIds.size
     ? terrainJobFields.value.filter(layer => !(layer.routeId && routeIds.has(layer.routeId)))
     : terrainJobFields.value
+  const detectionClassVisibility = [
+    signalExcessTrailState.blackVisible,
+    signalExcessTrailState.yellowVisible,
+    signalExcessTrailState.redVisible,
+  ]
+  const trailRouteIds = new Set(signalExcessTrailLayers.value.map(layer => String(layer.routeId || '')))
   const retainedTrail = signalExcessState.enabled && signalExcessState.threeColor
-    ? signalExcessTrailLayers.value
+    ? signalExcessTrailLayers.value.map(layer => ({
+        ...layer,
+        detectionClassVisibility,
+      }))
     : []
-  const baseLayers = [...staticLayers, ...signalPlaybackActiveFields.value]
+  // 航迹端点的原始归档体也是留迹的一部分，必须与插值快照使用同一组
+  // 黑/黄/红分类开关；否则“仅红色”时端点仍会残留完整三色环。
+  const baseLayers = [...staticLayers, ...signalPlaybackActiveFields.value].map(layer => (
+    trailRouteIds.has(String(layer.routeId || ''))
+      ? { ...layer, detectionClassVisibility }
+      : layer
+  ))
   return [...baseLayers, ...retainedTrail].map(layer => (
     layer.field ? { ...layer, field: wrapSignalExcess(layer.field) } : layer
   ))
@@ -2475,7 +2493,7 @@ async function restoreLastSession() {
   }
   if (targetView === 'terrain') emitViewMode('terrain')
 }
-const { panelRef: terrainSliceRef, dragStyle: terrainSliceStyle, startDragging: startTerrainSliceDrag } = useDraggablePanel()
+const { panelRef: terrainSliceRef, dragging: terrainSliceDragging, dragStyle: terrainSliceStyle, startDragging: startTerrainSliceDrag } = useDraggablePanel()
 const { panelRef: terrainProfileRef, dragStyle: terrainProfileStyle, startDragging: startTerrainProfileDrag } = useDraggablePanel()
 const terrainSliceAngleLabel = computed(() => {
   const layer = selectedProfileLayer.value
@@ -12751,11 +12769,15 @@ input[type='range']:disabled {
 .terrain-mode .parameter-window .form-row { margin-bottom: 7px; }.terrain-mode .parameter-window .form-row > label { font-size: 10px; }
 .terrain-mode .parameter-window .section-caption { margin: 12px 0 8px; font-size: 10px; }
 .terrain-mode .portal-status { z-index: 24; max-width: min(600px, calc(100% - 48px)); }
-.terrain-slice-window,.terrain-profile-window { position: absolute; z-index: 15; background: #051321; border: 1px solid #267089; border-radius: 7px; overflow: hidden; box-shadow: 0 14px 30px #00101d60; }
-.terrain-slice-window { top: 60px; right: 24px; width: min(620px, 49%); }
-.terrain-profile-window { right: 18px; top: 390px; width: min(310px, 32%); max-height: calc(100% - 425px); overflow-y: auto; z-index: 16; }
-.terrain-profile-window.chart-only { height: min(470px, calc(100% - 425px)); overflow: hidden; }
-.terrain-profile-window.chart-only :deep(.ssp-chart) { width: 100%; height: calc(100% - 31px); }
+.terrain-slice-window,.terrain-profile-window { position: absolute; z-index: 15; display: flex; flex-direction: column; overflow: hidden; resize: both; background: #051321; border: 1px solid #267089; border-radius: 7px; box-shadow: 0 14px 30px #00101d60; }
+.terrain-slice-window { top: 60px; right: 24px; width: min(620px, 49%); height: 312px; min-width: 360px; min-height: 220px; max-width: calc(100% - 16px); max-height: calc(100% - 16px); }
+.terrain-slice-window.dragging { will-change: transform; contain: layout paint style; }
+.terrain-profile-window { right: 18px; top: 390px; z-index: 16; width: min(310px, 32%); height: min(500px, calc(100% - 405px)); min-width: 250px; min-height: 320px; max-width: calc(100% - 16px); max-height: calc(100% - 16px); overflow: hidden; }
+.terrain-profile-window.chart-only { height: min(470px, calc(100% - 405px)); overflow: hidden; }
+.terrain-profile-window :deep(.ssp-chart) { flex: 1 1 auto; width: 100%; min-height: 0; overflow: hidden; }
+.terrain-profile-window.chart-only :deep(.ssp-chart) { width: 100%; height: auto; }
+.terrain-slice-window :deep(.ray-profile) { flex: 1 1 auto; min-height: 0; height: 100%; }
+.terrain-window-resize-handle { position: absolute; z-index: 30; right: 2px; bottom: 2px; width: 13px; height: 13px; pointer-events: none; background: repeating-linear-gradient(135deg, transparent 0 3px, rgba(92,207,224,.78) 3px 4px); clip-path: polygon(100% 0,100% 100%,0 100%); }
 .terrain-window-title { display: flex; justify-content: space-between; align-items: center; height: 31px; padding: 0 6px 0 10px; background: #002434; color: #03cfc6; font: 11px 'Microsoft YaHei',sans-serif; cursor: move; touch-action: none; }
 .terrain-window-actions { display: flex; align-items: center; gap: 2px; }
 .terrain-window-title button { width: 25px; height: 25px; padding: 0; border: 0; color: #9ab3c8; background: transparent; cursor: pointer; font-size: 18px; line-height: 1; }
@@ -12785,7 +12807,6 @@ input[type='range']:disabled {
 </style>
 
 <style scoped>
-.terrain-profile-window { scrollbar-width: thin; scrollbar-color: #34576c #081a2a; }
 .terrain-mode .parameter-window .form-row input:not([type='radio']), .terrain-mode .parameter-window .form-row select, .terrain-mode .parameter-window .time-trigger { min-height: 23px; height: 23px; font-size: 11px; }
 .terrain-mode .parameter-window .form-row { min-height: 26px; }
 .terrain-mode .parameter-window .parameter-footer { padding: 8px 12px; }

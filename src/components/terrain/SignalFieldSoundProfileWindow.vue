@@ -43,6 +43,7 @@
       @fetch-profile="$emit('fetch-profile', $event)"
       @export-results="$emit('export-results')"
     />
+    <span class="signal-window-resize-handle" aria-hidden="true"></span>
   </section>
 </template>
 
@@ -122,9 +123,11 @@ const fieldMaxDepth = computed(() => {
 </script>
 
 <style scoped>
-.signal-field-ssp-window { position: absolute; z-index: 19; width: min(310px,32%); max-height: calc(100% - 425px); overflow-y: auto; color: #d7edff; border: 1px solid color-mix(in srgb,var(--ssp-accent) 68%,#267089); border-radius: 6px; background: #051321; box-shadow: 0 12px 26px #00101d70; scrollbar-width: thin; scrollbar-color: #34576c #081a2a; }
-.signal-field-ssp-window.chart-only { height: min(470px, calc(100% - 425px)); overflow: hidden; }
-.signal-field-ssp-window.chart-only :deep(.ssp-chart) { height: calc(100% - 32px); }
+.signal-field-ssp-window { position: absolute; z-index: 19; display: flex; flex-direction: column; width: min(310px,32%); height: min(500px,calc(100% - 405px)); min-width: 250px; min-height: 320px; max-width: calc(100% - 16px); max-height: calc(100% - 16px); overflow: hidden; resize: both; color: #d7edff; border: 1px solid color-mix(in srgb,var(--ssp-accent) 68%,#267089); border-radius: 6px; background: #051321; box-shadow: 0 12px 26px #00101d70; }
+.signal-field-ssp-window.chart-only { height: min(470px, calc(100% - 405px)); overflow: hidden; }
+.signal-field-ssp-window :deep(.ssp-chart) { flex: 1 1 auto; width: 100%; min-height: 0; overflow: hidden; }
+.signal-field-ssp-window.chart-only :deep(.ssp-chart) { height: auto; }
+.signal-window-resize-handle { position: absolute; z-index: 30; right: 2px; bottom: 2px; width: 13px; height: 13px; pointer-events: none; background: repeating-linear-gradient(135deg, transparent 0 3px, rgba(92,207,224,.78) 3px 4px); clip-path: polygon(100% 0,100% 100%,0 100%); }
 .signal-field-ssp-window > header { display: flex; align-items: center; justify-content: space-between; min-height: 32px; gap: 10px; padding: 0 6px 0 10px; color: #cfe3eb; border-bottom: 1px solid #183f52; background: #0a2231; cursor: move; user-select: none; font: 11px 'Microsoft YaHei',sans-serif; }
 .signal-field-ssp-window > header > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .signal-field-ssp-window header i { display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--ssp-accent); }

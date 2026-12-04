@@ -22,12 +22,23 @@ export function useDraggablePanel({ margin = 8, avoid = null } = {}) {
   let startOffset = null
   let panelBounds = null
   let boundaryBounds = null
+  let moveFrame = 0
+  let pendingOffset = null
 
   const dragStyle = computed(() => ({
     transform: `translate3d(${offset.x}px, ${offset.y}px, 0)`,
   }))
 
   function stopDragging() {
+    if (moveFrame) cancelAnimationFrame(moveFrame)
+    moveFrame = 0
+    if (pendingOffset) {
+      const panel = panelRef.value
+      if (panel) panel.style.transform = `translate3d(${pendingOffset.x}px, ${pendingOffset.y}px, 0)`
+      offset.x = pendingOffset.x
+      offset.y = pendingOffset.y
+      pendingOffset = null
+    }
     dragging.value = false
     pointerId = null
     startPoint = null
@@ -108,8 +119,18 @@ export function useDraggablePanel({ margin = 8, avoid = null } = {}) {
       nextY = clamp(nextY + pushed.y, Math.min(minY, maxY), Math.max(minY, maxY))
     }
 
-    offset.x = nextX
-    offset.y = nextY
+    pendingOffset = { x: nextX, y: nextY }
+    // 高频 pointermove 合并为每个显示帧一次，并直接更新 DOM transform。
+    // 不能在这里写 Vue 响应式状态：本组合式函数常位于超大场景组件中，哪怕
+    // 只改一个样式也会让整个父组件每帧重新执行虚拟 DOM 渲染。
+    if (!moveFrame) {
+      moveFrame = requestAnimationFrame(() => {
+        moveFrame = 0
+        if (!pendingOffset) return
+        const panel = panelRef.value
+        if (panel) panel.style.transform = `translate3d(${pendingOffset.x}px, ${pendingOffset.y}px, 0)`
+      })
+    }
   }
 
   function startDragging(event) {

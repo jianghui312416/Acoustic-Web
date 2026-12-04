@@ -18,7 +18,7 @@
   方位约定：0° = 正东、逆时针为正（与体渲染切面 / 方位指针一致）。
 -->
 <template>
-  <div class="ray-profile">
+  <div class="ray-profile" :class="{ 'is-drag-snapshot': dragSnapshotActive }">
     <header class="rp-head">
       <span class="rp-title">{{ chartTitle }}</span>
       <span
@@ -39,10 +39,12 @@
     </header>
 
     <div v-show="open" class="rp-body">
-      <div class="rp-chart-wrap" :class="{ 'is-placing-receiver': receiverPlacementEnabled, 'is-readout': readoutEnabled }" :style="{ height }">
+      <div class="rp-chart-wrap" :class="{ 'is-placing-receiver': receiverPlacementEnabled, 'is-readout': readoutEnabled }" :style="{ height }"
+        title="右键可使用浏览器原生菜单保存或复制完整切面图"
+        @pointerdown.capture="prepareNativeImageMenu">
         <div ref="chartEl" class="rp-chart"></div>
         <canvas ref="seOverlayEl" class="se-curve-overlay" aria-hidden="true"></canvas>
-        <RayFlowOverlay ref="rayOverlay" :flow="rayFlow" :geometry="rayGeometry" :viewport="rayViewport" :playing="raysPlaying" :visible="raysVisible" :static-mode="staticRays && !animated" :show-static-tracks="staticRays" show-time />
+        <RayFlowOverlay ref="rayOverlay" :flow="rayFlow" :geometry="rayGeometry" :viewport="rayViewport" :playing="raysPlaying && !suspended" :visible="raysVisible" :static-mode="staticRays && !animated" :show-static-tracks="staticRays" show-time />
         <div
           v-if="showSeabed && showSeabedMask && sourceBottomTypeInfo"
           class="rp-bottom-type-info"
@@ -84,6 +86,11 @@
           <i aria-hidden="true">↻</i>{{ zoomFactor.toFixed(1) }}X
         </button>
         <div v-if="receiverPlacementEnabled" class="rp-placement-tip">在剖面中单击接收阵中心</div>
+        <canvas ref="nativeCopySurface" class="rp-native-copy-surface" aria-label="完整垂直切面图"
+          @mousedown="forwardNativeSurfaceEvent" @mouseup="forwardNativeSurfaceEvent"
+          @mousemove="forwardNativeSurfaceEvent" @mouseleave="forwardNativeSurfaceEvent"
+          @click="forwardNativeSurfaceEvent" @dblclick="forwardNativeSurfaceEvent"
+          @wheel.prevent="forwardNativeSurfaceEvent"></canvas>
         <span
           v-if="receiverHandlePos && !receiverInteractive"
           class="rp-readout-marker rp-receiver-reference"
@@ -188,6 +195,8 @@ const props = defineProps({
   dbMax: { type: Number, default: 120 },
   /** 信号余量参数；非空时剖面绘制该方位的 SE/Pd，而不是 TL。 */
   signalExcess: { type: Object, default: null },
+  /** 浮窗拖动时暂停动态声线重绘，只移动已合成的窗口图层。 */
+  suspended: { type: Boolean, default: false },
   /** 声源深度（m）：信号余量默认实线曲线取该深度。 */
   sourceDepthM: { type: Number, default: Number.NaN },
   /** 开启后，单击剖面会回传接收阵中心 */
@@ -234,6 +243,8 @@ const markerReadouts = computed(() => {
 
 const chartEl = ref(null)
 const seOverlayEl = ref(null)
+const nativeCopySurface = ref(null)
+const dragSnapshotActive = ref(false)
 const open = ref(true)
 /** 距离轴（X 轴）刻度最小单位（米，0 = 按可见范围自动） */
 const tickUnitM = ref(0)
@@ -265,6 +276,127 @@ const rayFlow = computed(() => {
 const rayGeometry = computed(() => profileAxisGeometry(model.value, rowIndex.value, props.maxRadiusM))
 function rayViewport() {
   return rayChartViewport(chart, profile.value.dists, profile.value.axisDepths, true, 36, 16)
+}
+
+function effectiveLayerZ(element, root) {
+  let current = element
+  let z = 0
+  while (current && current !== root) {
+    const value = Number.parseInt(getComputedStyle(current).zIndex, 10)
+    if (Number.isFinite(value)) z = Math.max(z, value)
+    current = current.parentElement
+  }
+  return z
+}
+
+function drawHtmlOverlay(ctx, element, rootRect, ratio) {
+  const rect = element.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  const style = getComputedStyle(element)
+  const x = (rect.left - rootRect.left) * ratio
+  const y = (rect.top - rootRect.top) * ratio
+  const width = rect.width * ratio
+  const height = rect.height * ratio
+  ctx.save()
+  if (style.backgroundColor && style.backgroundColor !== 'rgba(0, 0, 0, 0)') {
+    ctx.fillStyle = style.backgroundColor
+    ctx.fillRect(x, y, width, height)
+  }
+  const lines = [...element.querySelectorAll('b, strong, .rp-bottom-type-copy span, .rp-readout-location')]
+    .map(node => node.textContent?.trim())
+    .filter(Boolean)
+  if (!lines.length && element.textContent?.trim()) lines.push(element.textContent.trim())
+  ctx.fillStyle = style.color || '#f8fafc'
+  ctx.font = `${Math.max(8, Number.parseFloat(style.fontSize) || 9) * ratio}px Consolas, monospace`
+  ctx.textBaseline = 'top'
+  const lineHeight = Math.max(10, Number.parseFloat(style.lineHeight) || 11) * ratio
+  lines.slice(0, 5).forEach((line, index) => {
+    ctx.fillText(line, x + 7 * ratio, y + 5 * ratio + index * lineHeight, Math.max(1, width - 14 * ratio))
+  })
+  ctx.restore()
+}
+
+function composeProfileCanvas() {
+  const root = chartEl.value?.parentElement
+  if (!root) throw new Error('切面尚未完成绘制')
+  const rootRect = root.getBoundingClientRect()
+  if (!rootRect.width || !rootRect.height) throw new Error('切面当前不可见')
+  const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
+  const output = document.createElement('canvas')
+  output.width = Math.round(rootRect.width * ratio)
+  output.height = Math.round(rootRect.height * ratio)
+  const ctx = output.getContext('2d')
+  ctx.fillStyle = '#071827'
+  ctx.fillRect(0, 0, output.width, output.height)
+
+  // ECharts 自己掌握所有 z-level 与增量层，必须先由它合成为一张完整画布；
+  // 逐个读取内部 canvas 会随机拿到 hover 层或仅海底层，产生空白/残缺图片。
+  try {
+    const rendered = chart?.getRenderedCanvas?.({ pixelRatio: ratio, backgroundColor: '#071827' })
+    if (rendered?.width && rendered?.height) ctx.drawImage(rendered, 0, 0, output.width, output.height)
+  } catch {}
+
+  const overlays = [
+    ...[...root.querySelectorAll('canvas')].filter(element => (
+      !element.classList.contains('rp-native-copy-surface') && !chartEl.value?.contains(element)
+    )),
+    ...root.querySelectorAll('.rp-bottom-type-info, .rp-readout-card, .rp-zoom-reset, .rp-placement-tip'),
+  ].map((element, order) => ({ element, order, z: effectiveLayerZ(element, root) }))
+    .sort((a, b) => a.z - b.z || a.order - b.order)
+
+  for (const item of overlays) {
+    const element = item.element
+    const style = getComputedStyle(element)
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue
+    if (element instanceof HTMLCanvasElement) {
+      const rect = element.getBoundingClientRect()
+      if (!rect.width || !rect.height || !element.width || !element.height) continue
+      try {
+        ctx.drawImage(element, (rect.left - rootRect.left) * ratio, (rect.top - rootRect.top) * ratio,
+          rect.width * ratio, rect.height * ratio)
+      } catch {}
+    } else {
+      drawHtmlOverlay(ctx, element, rootRect, ratio)
+    }
+  }
+  return output
+}
+
+function renderNativeCopySurface({ visible = false } = {}) {
+  const surface = nativeCopySurface.value
+  if (!surface) return false
+  const output = composeProfileCanvas()
+  surface.width = output.width
+  surface.height = output.height
+  surface.getContext('2d').drawImage(output, 0, 0)
+  surface.style.visibility = 'visible'
+  surface.style.opacity = visible ? '1' : '0'
+  surface.style.pointerEvents = 'auto'
+  return true
+}
+
+function prepareNativeImageMenu(event) {
+  if (event.button !== 2) return
+  rayOverlay.value?.repaint?.()
+  try { renderNativeCopySurface() } catch {}
+}
+
+function forwardNativeSurfaceEvent(event) {
+  if (event.type === 'mousedown' && event.button === 2) return
+  const target = chart?.getZr?.()?.painter?.getViewportRoot?.() || chartEl.value
+  if (!target) return
+  const init = {
+    bubbles: true, cancelable: true, view: window,
+    clientX: event.clientX, clientY: event.clientY,
+    screenX: event.screenX, screenY: event.screenY,
+    button: event.button, buttons: event.buttons,
+    ctrlKey: event.ctrlKey, shiftKey: event.shiftKey,
+    altKey: event.altKey, metaKey: event.metaKey,
+  }
+  const forwarded = event.type === 'wheel'
+    ? new WheelEvent('wheel', { ...init, deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode })
+    : new MouseEvent(event.type === 'mouseleave' ? 'mouseout' : event.type, init)
+  target.dispatchEvent(forwarded)
 }
 const receiverHandlePos = ref(null)
 const receiverDragging = ref(false)
@@ -1662,6 +1794,29 @@ watch(
   () => renderChart()
 )
 
+watch(() => props.suspended, async (suspended) => {
+  const surface = nativeCopySurface.value
+  if (suspended) {
+    // 先在动态图层仍可见时生成快照，再隐藏多层内容。拖动过程中浏览器只需
+    // 合成标题栏与一张静态 canvas，松手后恢复真实图层。
+    rayOverlay.value?.repaint?.()
+    await nextTick()
+    try {
+      renderNativeCopySurface({ visible: true })
+      dragSnapshotActive.value = true
+    } catch {
+      dragSnapshotActive.value = false
+    }
+    return
+  }
+  dragSnapshotActive.value = false
+  if (surface) {
+    surface.style.opacity = '0'
+    surface.style.visibility = 'visible'
+    surface.style.pointerEvents = 'auto'
+  }
+}, { flush: 'post' })
+
 // 切换方位 / 声场数据时旧的读数标记已失去意义；关闭读数开关时也一并清除。
 watch(
   () => [props.data, props.sourceId, props.azimuthDeg],
@@ -1763,6 +1918,9 @@ onBeforeUnmount(() => {
 }
 
 .rp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  box-sizing: border-box;
   padding: 6px 8px 8px;
 }
 
@@ -1866,6 +2024,19 @@ onBeforeUnmount(() => {
   position: relative;
   width: 100%;
 }
+
+.rp-native-copy-surface {
+  position: absolute;
+  z-index: 19;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  visibility: visible;
+  opacity: 0;
+  pointer-events: auto;
+}
+.ray-profile.is-drag-snapshot .rp-chart-wrap > :not(.rp-native-copy-surface) { visibility: hidden !important; }
+.ray-profile.is-drag-snapshot .rp-native-copy-surface { visibility: visible; opacity: 1; }
 
 .rp-bottom-type-info {
   position: absolute;

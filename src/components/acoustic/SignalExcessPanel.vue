@@ -87,6 +87,14 @@
           </button>
           <button type="button" :disabled="!trail.retainedCount && !trail.running" @click="clearSignalExcessTrail">清除</button>
         </div>
+        <div class="se-trail-colors" role="group" aria-label="航迹三色体颜色显隐">
+          <button type="button" class="black" :class="{ active: trail.blackVisible }"
+            :aria-pressed="trail.blackVisible" @click="trail.blackVisible = !trail.blackVisible">黑色</button>
+          <button type="button" class="yellow" :class="{ active: trail.yellowVisible }"
+            :aria-pressed="trail.yellowVisible" @click="trail.yellowVisible = !trail.yellowVisible">黄色</button>
+          <button type="button" class="red" :class="{ active: trail.redVisible }"
+            :aria-pressed="trail.redVisible" @click="trail.redVisible = !trail.redVisible">红色</button>
+        </div>
         <div v-if="trail.running || trail.retainedCount" class="se-trail-progress"><i :style="{ width: `${trail.progress}%` }"></i></div>
         <p v-if="trail.error" class="se-hint">{{ trail.error }}</p>
         <p v-else-if="trail.message" class="se-trail-message">{{ trail.message }}</p>
@@ -276,6 +284,12 @@ function selectTarget(target) {
 .se-trail-actions button { height:26px; color:#a9cad9; border:1px solid #2e6078; border-radius:5px; background:#132c40; font-size:9px; cursor:pointer; }
 .se-trail-actions button:disabled { opacity:.4; cursor:not-allowed; }
 .se-trail-actions .se-trail-run.active { color:#fff3a2; border-color:#d3ad35; background:#574719; }
+.se-trail-colors { display:grid; grid-template-columns:repeat(3,1fr); gap:5px; margin-top:5px; }
+.se-trail-colors button { height:24px; border:1px solid #2e6078; border-radius:5px; color:#617d8b; background:#102334; font-size:9px; cursor:pointer; opacity:.52; }
+.se-trail-colors button.active { opacity:1; font-weight:700; }
+.se-trail-colors button.black.active { color:#f1f5f9; border-color:#64748b; background:#050505; }
+.se-trail-colors button.yellow.active { color:#1b1b00; border-color:#e8d833; background:#ffff00; }
+.se-trail-colors button.red.active { color:#fff; border-color:#ff6666; background:#d90000; }
 .se-trail-progress { height:3px; margin:6px 1px 3px; overflow:hidden; border-radius:2px; background:#172d3c; }
 .se-trail-progress i { display:block; height:100%; background:linear-gradient(90deg,#111,#ffff00,#ff0000); transition:width .1s linear; }
 .se-forecast { margin:9px 1px 2px; padding-top:7px; border-top:1px solid #1c3448; }

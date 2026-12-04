@@ -54,8 +54,7 @@
       </section>
     </div>
     <div v-if="hasProfileData" class="ssp-plot">
-      <svg ref="svgEl" viewBox="0 0 300 350"
-        :preserveAspectRatio="controlsHidden ? 'none' : 'xMidYMid meet'" role="img"
+      <svg ref="svgEl" viewBox="0 0 300 350" preserveAspectRatio="none" role="img"
         aria-label="声速随深度变化剖面，横轴声速米每秒，纵轴深度米"
         @wheel.prevent="onWheel" @pointerdown="onPointerDown" @pointermove="onPointerMove"
         @pointerup="onPointerUp" @pointercancel="onPointerCancel" @pointerleave="onPointerLeave"
@@ -83,6 +82,11 @@
       <circle v-if="hoverPoint" :cx="hoverPoint.x" :cy="hoverPoint.y" r="4"
         fill="#f8fafc" :stroke="hoverPoint.color" stroke-width="2" />
       </svg>
+      <canvas ref="nativeCopyCanvas" class="ssp-native-copy-canvas" aria-label="声速剖面图像"
+        @pointerdown="forwardNativeCanvasEvent" @pointermove="forwardNativeCanvasEvent"
+        @pointerup="forwardNativeCanvasEvent" @pointercancel="forwardNativeCanvasEvent"
+        @pointerleave="forwardNativeCanvasEvent" @wheel.prevent="forwardNativeCanvasEvent"
+        @dblclick="forwardNativeCanvasEvent"></canvas>
       <button v-if="zoomed" type="button" class="ssp-zoom-reset" title="复位缩放" aria-label="复位缩放"
         @click.stop="resetZoom">
         <i aria-hidden="true">↻</i>{{ zoomFactor.toFixed(1) }}X
@@ -120,6 +124,7 @@
           </div>
           <footer :class="{ error: editorError }">{{ editorError || editorStatus }}</footer>
         </div>
+        <span class="ssp-editor-resize-handle" aria-hidden="true"></span>
       </section>
       <button v-if="editorOpen && editorMinimized" type="button" class="ssp-editor-restore" @click="editorMinimized = false">
         <span>自定义声速剖面</span><b>恢复</b>
@@ -128,7 +133,7 @@
   </div>
 </template>
 <script setup>
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { formatCoordPair } from '@/utils/coordinateFormat.js'
 
 const props = defineProps({
@@ -170,6 +175,10 @@ const clipId = `ssp-clip-${++uidSeed}-${Math.random().toString(36).slice(2, 7)}`
 
 const containerEl = ref(null)
 const svgEl = ref(null)
+const nativeCopyCanvas = ref(null)
+let nativeCopyObserver = null
+let nativeCopyRaf = 0
+let nativeCopyToken = 0
 const hoverPoint = ref(null)
 const editorEl = ref(null)
 const editorOpen = ref(false)
@@ -738,10 +747,116 @@ function resetZoom() {
   Object.assign(view, fullDomain.value)
   hoverPoint.value = null
 }
+
+function inlineSvgStyles(source, clone) {
+  const sourceNodes = [source, ...source.querySelectorAll('*')]
+  const cloneNodes = [clone, ...clone.querySelectorAll('*')]
+  const properties = ['fill', 'stroke', 'stroke-width', 'stroke-dasharray', 'opacity', 'font', 'font-family', 'font-size', 'font-weight']
+  sourceNodes.forEach((node, index) => {
+    const target = cloneNodes[index]
+    if (!target) return
+    const style = getComputedStyle(node)
+    properties.forEach(property => target.style.setProperty(property, style.getPropertyValue(property)))
+  })
+}
+
+async function refreshNativeCopyCanvas() {
+  const token = ++nativeCopyToken
+  await nextTick()
+  const source = svgEl.value
+  const canvas = nativeCopyCanvas.value
+  if (!source || !canvas) return
+  const rect = source.getBoundingClientRect()
+  if (!rect.width || !rect.height) return
+  const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
+  const clone = source.cloneNode(true)
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+  clone.setAttribute('width', String(rect.width * ratio))
+  clone.setAttribute('height', String(rect.height * ratio))
+  inlineSvgStyles(source, clone)
+  const blob = new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const image = new Image()
+  image.onload = () => {
+    URL.revokeObjectURL(url)
+    if (token !== nativeCopyToken || !nativeCopyCanvas.value) return
+    canvas.width = Math.max(1, Math.round(rect.width * ratio))
+    canvas.height = Math.max(1, Math.round(rect.height * ratio))
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#041321'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+  }
+  image.onerror = () => URL.revokeObjectURL(url)
+  image.src = url
+}
+
+function scheduleNativeCopyCanvas() {
+  if (nativeCopyRaf) cancelAnimationFrame(nativeCopyRaf)
+  nativeCopyRaf = requestAnimationFrame(() => {
+    nativeCopyRaf = 0
+    void refreshNativeCopyCanvas()
+  })
+}
+
+function forwardNativeCanvasEvent(event) {
+  // 右键保留给这个 canvas，浏览器因此显示原生“图片另存为/复制图片”。
+  if (event.type === 'pointerdown' && event.button === 2) {
+    scheduleNativeCopyCanvas()
+    return
+  }
+  const svg = svgEl.value
+  if (!svg) return
+  const init = {
+    bubbles: true, cancelable: true, view: window,
+    clientX: event.clientX, clientY: event.clientY,
+    screenX: event.screenX, screenY: event.screenY,
+    button: event.button, buttons: event.buttons,
+    ctrlKey: event.ctrlKey, shiftKey: event.shiftKey,
+    altKey: event.altKey, metaKey: event.metaKey,
+  }
+  let forwarded
+  if (event.type === 'wheel') {
+    forwarded = new WheelEvent('wheel', { ...init, deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode })
+  } else if (event.type === 'dblclick') {
+    forwarded = new MouseEvent('dblclick', init)
+  } else {
+    forwarded = new PointerEvent(event.type, { ...init, pointerId: event.pointerId, pointerType: event.pointerType, isPrimary: event.isPrimary })
+  }
+  svg.dispatchEvent(forwarded)
+}
+
+watch(() => [
+  localPolyline.value,
+  customPolyline.value,
+  fetchedPolyline.value,
+  speedTicks.value,
+  depthTicks.value,
+  localVisible.value,
+  customVisible.value,
+  fetchedVisible.value,
+  hoverPoint.value,
+], scheduleNativeCopyCanvas, { flush: 'post' })
+
+onMounted(() => {
+  scheduleNativeCopyCanvas()
+  if (typeof ResizeObserver !== 'undefined' && svgEl.value) {
+    nativeCopyObserver = new ResizeObserver(scheduleNativeCopyCanvas)
+    nativeCopyObserver.observe(svgEl.value)
+  }
+})
+
+onBeforeUnmount(() => {
+  nativeCopyToken += 1
+  if (nativeCopyRaf) cancelAnimationFrame(nativeCopyRaf)
+  nativeCopyRaf = 0
+  nativeCopyObserver?.disconnect()
+  nativeCopyObserver = null
+})
 </script>
 <style scoped>
-.ssp-chart { position: relative; background: #041321; padding: 8px; }
-.ssp-toolbar { display: grid; gap: 7px; padding: 1px 2px 8px; border-bottom: 1px solid #183344; }
+.ssp-chart { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; box-sizing: border-box; overflow: hidden; background: #041321; padding: 8px; }
+.ssp-toolbar { flex: 0 0 auto; display: grid; gap: 7px; padding: 1px 2px 8px; border-bottom: 1px solid #183344; }
 .ssp-depth-range { display: grid; grid-template-columns: 12px 66px 12px 66px 12px; align-items: center; justify-content: start; gap: 4px; color: #779caf; font: 9px ui-monospace, monospace; }
 .ssp-depth-range input { min-width: 0; width: 66px; height: 22px; padding: 0 5px; box-sizing: border-box; color: #cfe7ef; border: 1px solid #28546a; border-radius: 3px; background: #092033; outline: 0; font: 9px ui-monospace, monospace; appearance: textfield; }
 .ssp-depth-range input:focus { border-color: #2f8392; }
@@ -779,8 +894,9 @@ function resetZoom() {
 .ssp-run-settings input { width: 100%; min-width: 0; height: 22px; box-sizing: border-box; padding: 0 5px; color: #d4e9f0; border: 1px solid #28546a; border-radius: 3px; background: #092033; outline: 0; font: 9px ui-monospace,monospace; }
 .ssp-run-settings input:focus { border-color: #2f8392; }
 .ssp-run-settings em { color: #668a9d; font-style: normal; font-size: 8px; }
-.ssp-plot { position: relative; width: 100%; min-height: 0; }
-.ssp-plot svg { width: 100%; display: block; max-height: 46vh; cursor: crosshair; touch-action: none; }
+.ssp-plot { position: relative; flex: 1 1 auto; width: 100%; min-height: 0; overflow: hidden; }
+.ssp-plot svg { width: 100%; height: 100%; min-height: 0; display: block; max-height: none; cursor: crosshair; touch-action: none; }
+.ssp-native-copy-canvas { position: absolute; z-index: 5; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: auto; }
 .ssp-chart.controls-hidden { display: flex; width: 100%; height: 100%; min-height: 0; box-sizing: border-box; padding: 0; }
 .ssp-chart.controls-hidden .ssp-plot { flex: 1 1 auto; width: 100%; height: 100%; min-width: 0; min-height: 0; }
 .ssp-chart.controls-hidden svg { width: 100%; height: 100%; min-width: 0; min-height: 0; max-height: none; }
@@ -789,21 +905,21 @@ function resetZoom() {
 .ssp-chart text { fill: #9dc9dc; font: 9px monospace; }
 .ssp-chart line { stroke: #1b3445; stroke-width: 1; }
 .ssp-empty { min-height: 180px; display: grid; place-items: center; color: #85a6bb; font-size: 12px; }
-.ssp-zoom-reset { position: absolute; top: 42px; right: 38px; display: inline-flex; align-items: center; gap: 3px; padding: 2px 5px; border: 1px solid rgba(0, 226, 207, 0.55); border-radius: 4px; background: rgba(4, 19, 33, 0.86); color: #7be9df; font: 9px ui-monospace, monospace; cursor: pointer; }
+.ssp-zoom-reset { position: absolute; z-index: 7; top: 42px; right: 38px; display: inline-flex; align-items: center; gap: 3px; padding: 2px 5px; border: 1px solid rgba(0, 226, 207, 0.55); border-radius: 4px; background: rgba(4, 19, 33, 0.86); color: #7be9df; font: 9px ui-monospace, monospace; cursor: pointer; }
 .ssp-zoom-reset:hover { border-color: #00e2cf; color: #d7fffb; }
 .ssp-zoom-reset i { font-style: normal; font-size: 10px; }
 .ssp-tooltip { position: absolute; z-index: 3; min-width: 108px; padding: 5px 7px; border: 1px solid rgba(0, 226, 207, 0.45); border-radius: 5px; background: rgba(2, 6, 23, 0.94); color: #d9fbff; font: 10px ui-monospace, monospace; line-height: 1.55; pointer-events: none; box-shadow: 0 6px 18px rgba(0, 12, 24, 0.55); }
 .ssp-hint { position: absolute; left: 12px; bottom: 10px; color: #577a90; font: 8px ui-monospace, monospace; pointer-events: none; }
-.ssp-editor-window { position: fixed; z-index: 10020; width: 330px; overflow: hidden; color: #aec8d5; border: 1px solid #31566b; border-radius: 5px; background: #071523; box-shadow: 0 12px 28px rgba(0,8,18,.55); font-family: 'Microsoft YaHei',sans-serif; }
+.ssp-editor-window { position: fixed; z-index: 10020; display: flex; flex-direction: column; width: 330px; height: 330px; min-width: 280px; min-height: 240px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: hidden; resize: both; color: #aec8d5; border: 1px solid #31566b; border-radius: 5px; background: #071523; box-shadow: 0 12px 28px rgba(0,8,18,.55); font-family: 'Microsoft YaHei',sans-serif; }
 .ssp-editor-window > header { display: flex; align-items: center; justify-content: space-between; height: 31px; padding: 0 5px 0 10px; color: #c7dbe5; border-bottom: 1px solid #28495d; background: #102638; cursor: move; font-size: 10px; }
 .ssp-editor-window > header div { display: flex; }
 .ssp-editor-window > header button { width: 26px; height: 25px; padding: 0; color: #91acba; border: 0; background: transparent; cursor: pointer; font-size: 17px; }
 .ssp-editor-window > header button:hover { color: #e3f1f6; background: #19384d; }
-.ssp-editor-body { padding: 9px; }
+.ssp-editor-body { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; padding: 9px; }
 .ssp-editor-body p { margin: 0 0 8px; color: #7899a8; font-size: 8px; line-height: 1.5; }
 .ssp-editor-actions { display: flex; gap: 6px; margin-bottom: 7px; }
 .ssp-editor-actions .primary { margin-left: auto; color: #9de0d6; border-color: #2b766f; background: #143a3c; }
-.ssp-editor-input { position: relative; width: 100%; height: 180px; overflow: hidden; border: 1px solid #28495d; border-radius: 3px; background: #030b14; }
+.ssp-editor-input { position: relative; flex: 1 1 auto; width: 100%; min-height: 100px; overflow: hidden; border: 1px solid #28495d; border-radius: 3px; background: #030b14; }
 .ssp-editor-input:focus-within { border-color: #3a778b; }
 .ssp-editor-input pre,.ssp-editor-input textarea { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; box-sizing: border-box; padding: 7px 7px 7px 0; border: 0; outline: 0; font: 12px/1.55 'Times New Roman',Times,serif; tab-size: 4; white-space: pre; }
 .ssp-editor-input pre { overflow: hidden; color: #d1e5ed; pointer-events: none; }
@@ -818,6 +934,7 @@ function resetZoom() {
 .ssp-editor-line.error > i { color: #ff626f; font-weight: 700; }
 .ssp-editor-body footer { min-height: 14px; padding-top: 5px; color: #62b89d; font: 8px ui-monospace,monospace; }
 .ssp-editor-body footer.error { color: #dc8390; }
+.ssp-editor-resize-handle { position: absolute; z-index: 4; right: 2px; bottom: 2px; width: 13px; height: 13px; pointer-events: none; background: repeating-linear-gradient(135deg, transparent 0 3px, rgba(92,207,224,.82) 3px 4px); clip-path: polygon(100% 0,100% 100%,0 100%); }
 .ssp-editor-restore { position: fixed; z-index: 10020; right: 330px; bottom: 38px; display: flex; align-items: center; gap: 20px; height: 30px; padding: 0 10px; color: #abc5d1; border: 1px solid #31566b; border-radius: 4px; background: #102638; box-shadow: 0 6px 16px rgba(0,8,18,.45); cursor: pointer; font-size: 9px; }
 .ssp-editor-restore b { color: #65c9bc; font-weight: 500; }
 </style>

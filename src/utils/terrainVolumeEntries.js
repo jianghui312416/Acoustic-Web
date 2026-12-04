@@ -82,6 +82,7 @@ export function planTerrainVolumeEntries({
       volume: layer.texture,
       // 多航线/航段播放时，历史层也可以带独立的实时声源位置。
       source: layer.source || null,
+      detectionClassVisibility: layer.detectionClassVisibility || null,
       // 每个可见声场体都按自己的方向线裁剪；共用纹理的历史层代表当前声场时同样裁剪。
       clip: clipBody,
       clipAzimuthDeg: resolveClipAzimuth(
