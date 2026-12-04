@@ -38,7 +38,7 @@
           <i aria-hidden="true">▶</i>{{ running ? '运行中' : '应用并运行' }}
         </button>
         <button type="button" class="export" :disabled="!exportReady || exporting || running" @click="$emit('export-results')">
-          {{ exporting ? '导出中' : '导出' }}
+          {{ exporting ? '导出中' : '导出结果' }}
         </button>
       </div>
       <section v-if="batchEnabled && settingsOpen" class="ssp-run-settings" aria-label="声速剖面计算参数">
