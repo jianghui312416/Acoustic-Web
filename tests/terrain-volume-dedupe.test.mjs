@@ -100,6 +100,19 @@ test('多个历史层意外共用纹理时只保留首个条目并记录其余�
   assert.equal(plan.primaryOwnerId, null)
 })
 
+test('航迹留迹允许同一体纹理在不同声源位置进入 GPU 队列', () => {
+  const a = texture('a')
+  const plan = planTerrainVolumeEntries({
+    layers: [
+      { ...layer('trail-0', a), source: { lon: 120, lat: 30 }, allowSharedTexture: true },
+      { ...layer('trail-1', a), source: { lon: 120.1, lat: 30.1 }, allowSharedTexture: true },
+    ],
+  })
+  assert.deepEqual(plan.entries.map(entry => entry.id), ['trail-0', 'trail-1'])
+  assert.deepEqual(plan.entries.map(entry => entry.source.lon), [120, 120.1])
+  assert.deepEqual(plan.dedupedLayerIds, [])
+})
+
 test('GPU 已绘制共用纹理时 Canvas 跳过主声场与对应历史层', () => {
   const a = texture('a')
   const plan = planTerrainVolumeEntries({

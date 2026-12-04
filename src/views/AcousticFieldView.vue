@@ -167,6 +167,7 @@
         :receiver-placement-enabled="sliceReceiverPlacementActive"
         :db-min="profileDbRange.min" :db-max="profileDbRange.max"
         :signal-excess="signalExcessParams"
+        :source-depth-m="Number(profileRaySource?.depth ?? calcParams.srcDepth)"
         height="280px" @update:azimuth-deg="onProfileAzimuthChange" @select-receiver="onSignalSliceReceiverSelected" />
     </section>
     <section v-show="viewMode === 'terrain' && terrainProfileOpen && !terrainProfileMinimized" ref="terrainProfileRef" class="terrain-profile-window" :class="{ 'chart-only': terrainProfileControlsHidden }" :style="terrainProfileStyle" aria-label="声速剖面">
@@ -1535,6 +1536,8 @@ import {
   SELECTED_VESSEL_MAX_RANGE_NM,
 } from '@/utils/vesselNoiseSimulation.js'
 import { signalExcessState } from '@/modules/acoustic/signalExcessState.js'
+import { signalExcessTrailState } from '@/modules/acoustic/signalExcessTrailState.js'
+import { buildSignalExcessTrailSnapshots } from '@/utils/signalExcessTrail.js'
 import {
   buildDetectionClassGradient,
   createSignalExcessField,
@@ -1776,6 +1779,9 @@ const TRACK_FIELD_CONCURRENCY = 4
 const terrainRadiusKm = ref(DEFAULT_TERRAIN_SPAN_KM / 6)
 /** 历史声场与工作区声场共用同一套胶囊 / 垂直切面 / 动态声线数据。 */
 const runHistoryLayers = shallowRef([])
+/** 已经过位置的三色声场体快照；纹理复用归档层，只改变各自声源中心。 */
+const signalExcessTrailLayers = shallowRef([])
+let signalExcessTrailRaf = 0
 /** 当前新计算结果对应的后端工作号；归档后转移到历史图层。 */
 const currentJobId = ref('')
 /** 当前垂直切面 / 动态声线所展示的历史声场；空表示当前运行结果。 */
@@ -1813,6 +1819,10 @@ const terrainJobFields = computed(() => runHistoryLayers.value.map(layer => ({
   source: layer.source,
   visible: layer.visible,
   accent: layer.accent,
+  radiusKm: layer.radiusKm,
+  routeId: layer.routeId,
+  routeIndex: layer.routeIndex,
+  trackPointIndex: layer.trackPointIndex,
 })))
 const visibleRunHistoryPanels = computed(() => runHistoryLayers.value.filter(
   layer => layer.panelVisible !== false && layer.id !== runSettingsHiddenPanelId.value
@@ -2068,9 +2078,117 @@ const terrainRenderFields = computed(() => {
   const staticLayers = routeIds.size
     ? terrainJobFields.value.filter(layer => !(layer.routeId && routeIds.has(layer.routeId)))
     : terrainJobFields.value
-  return [...staticLayers, ...signalPlaybackActiveFields.value].map(layer => (
+  const retainedTrail = signalExcessState.enabled && signalExcessState.threeColor
+    ? signalExcessTrailLayers.value
+    : []
+  const baseLayers = [...staticLayers, ...signalPlaybackActiveFields.value]
+  return [...baseLayers, ...retainedTrail].map(layer => (
     layer.field ? { ...layer, field: wrapSignalExcess(layer.field) } : layer
   ))
+})
+
+const signalExcessTrackFields = computed(() => terrainJobFields.value.filter(layer => (
+  layer.routeId
+  && Number.isInteger(Number(layer.trackPointIndex))
+  && layer.field
+  && layer.texture?.data
+  && layer.source
+)))
+
+function signalExcessTrailAvailability(layers) {
+  const groups = new Map()
+  for (const layer of layers) {
+    const id = String(layer.routeId)
+    if (!groups.has(id)) groups.set(id, [])
+    groups.get(id).push(Number(layer.trackPointIndex))
+  }
+  const segmentCounts = [...groups.values()].map((indices) => {
+    const ordered = [...new Set(indices)].sort((a, b) => a - b)
+    return ordered.slice(1).reduce((count, index, offset) => (
+      count + (index === ordered[offset] + 1 ? 1 : 0)
+    ), 0)
+  })
+  return {
+    routes: segmentCounts.filter(count => count > 0).length,
+    segments: segmentCounts.reduce((sum, count) => sum + count, 0),
+  }
+}
+
+watch(signalExcessTrackFields, (layers) => {
+  const availability = signalExcessTrailAvailability(layers)
+  signalExcessTrailState.availableFieldCount = layers.length
+  signalExcessTrailState.availableRouteCount = availability.routes
+  signalExcessTrailState.availableSegmentCount = availability.segments
+}, { immediate: true })
+
+function stopSignalExcessTrailSimulation(message = '已停止，当前留迹已保留') {
+  if (signalExcessTrailRaf) cancelAnimationFrame(signalExcessTrailRaf)
+  signalExcessTrailRaf = 0
+  if (signalExcessTrailState.running) signalExcessTrailState.message = message
+  signalExcessTrailState.running = false
+}
+
+function clearSignalExcessTrailSimulation() {
+  stopSignalExcessTrailSimulation('')
+  signalExcessTrailLayers.value = []
+  signalExcessTrailState.retainedCount = 0
+  signalExcessTrailState.progress = 0
+  signalExcessTrailState.message = ''
+  signalExcessTrailState.error = ''
+  viewer?.scene?.requestRender?.()
+}
+
+function startSignalExcessTrailSimulation() {
+  clearSignalExcessTrailSimulation()
+  if (!signalExcessState.enabled || !signalExcessState.threeColor) {
+    signalExcessTrailState.error = '请先开启信号余量与三色模式'
+    return
+  }
+  if (!Number.isFinite(signalExcessNoiseLevel.value)) {
+    signalExcessTrailState.error = '请先在天气与环境噪声中加载预报以获取环境噪声'
+    return
+  }
+  const snapshots = buildSignalExcessTrailSnapshots(signalExcessTrackFields.value)
+  if (!snapshots.length) {
+    signalExcessTrailState.error = '同一航线至少需要两个已完成的航迹点声场'
+    return
+  }
+  signalExcessTrailState.running = true
+  signalExcessTrailState.error = ''
+  signalExcessTrailState.message = `正在保留航迹经过位置的三色体（0/${snapshots.length}）`
+  let index = 0
+  let previousTime = 0
+  const advance = (time) => {
+    if (!signalExcessTrailState.running) return
+    if (previousTime && time - previousTime < 90) {
+      signalExcessTrailRaf = requestAnimationFrame(advance)
+      return
+    }
+    previousTime = time
+    signalExcessTrailLayers.value = [...signalExcessTrailLayers.value, snapshots[index]]
+    index += 1
+    signalExcessTrailState.retainedCount = index
+    signalExcessTrailState.progress = Math.round(index / snapshots.length * 100)
+    signalExcessTrailState.message = `正在保留航迹经过位置的三色体（${index}/${snapshots.length}）`
+    viewer?.scene?.requestRender?.()
+    if (index >= snapshots.length) {
+      signalExcessTrailRaf = 0
+      signalExcessTrailState.running = false
+      signalExcessTrailState.message = `仿真完成，已保留 ${snapshots.length} 个路径位置`
+      return
+    }
+    signalExcessTrailRaf = requestAnimationFrame(advance)
+  }
+  signalExcessTrailRaf = requestAnimationFrame(advance)
+}
+
+watch(() => signalExcessTrailState.requestToken, startSignalExcessTrailSimulation)
+watch(() => signalExcessTrailState.stopToken, () => stopSignalExcessTrailSimulation())
+watch(() => signalExcessTrailState.clearToken, clearSignalExcessTrailSimulation)
+watch(() => [signalExcessState.enabled, signalExcessState.threeColor], ([enabled, threeColor]) => {
+  if ((!enabled || !threeColor) && signalExcessTrailState.running) {
+    stopSignalExcessTrailSimulation('三色模式已关闭，留迹已暂停并隐藏')
+  }
 })
 
 /** 工作记录只归档了结果与少量元数据，按结果网格和记录元数据补全计算参数。 */
@@ -3134,6 +3252,7 @@ async function runTrackPointFields() {
     return
   }
   if (analysisMode.value !== '3d') switchMode('3d')
+  clearSignalExcessTrailSimulation()
   const original = JSON.parse(JSON.stringify(calcParams.value))
   trackFieldRunState.running = true
   loading.value = true
@@ -3216,6 +3335,7 @@ async function runTrackPointFields() {
             archivedLayer.routeId = job.routeId
             archivedLayer.routeIndex = job.routeIndex
             archivedLayer.centerFrequencyHz = job.centerFrequencyHz
+            refreshRunHistoryLayers()
           }
           completedCount += 1
           trackFieldRunState.completedCount = completedCount
@@ -10984,6 +11104,7 @@ onDeactivated(() => {
 })
 
 onBeforeUnmount(() => {
+  stopSignalExcessTrailSimulation('')
   window.clearTimeout(sessionPersistTimer)
   sessionPersistTimer = 0
   // 先落盘当前现场：下面的图层拆除会 markJobClosed 清空 openedIds。

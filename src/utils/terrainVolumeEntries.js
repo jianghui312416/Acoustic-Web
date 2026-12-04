@@ -55,7 +55,7 @@ export function planTerrainVolumeEntries({
   // 当前声场与某个历史层共用纹理时，由该历史层代表这份体：它的 id 才是方向
   // 方位线 / 剖切的目标，裁剪应继续作用在同一个体上。
   const sharedLayer = currentVolume
-    ? visibleLayers.find(layer => layer.texture === currentVolume) || null
+    ? visibleLayers.find(layer => layer.texture === currentVolume && layer.allowSharedTexture !== true) || null
     : null
   if (currentVolume && !sharedLayer) {
     volumeOwners.set(currentVolume, 'current')
@@ -70,11 +70,12 @@ export function planTerrainVolumeEntries({
     })
   }
   for (const layer of visibleLayers) {
-    if (volumeOwners.has(layer.texture)) {
+    const allowSharedTexture = layer.allowSharedTexture === true
+    if (volumeOwners.has(layer.texture) && !allowSharedTexture) {
       if (layer.id != null) dedupedLayerIds.push(layer.id)
       continue
     }
-    volumeOwners.set(layer.texture, layer.id)
+    if (!volumeOwners.has(layer.texture)) volumeOwners.set(layer.texture, layer.id)
     const representsCurrent = currentVolume != null && layer.texture === currentVolume
     entries.push({
       id: layer.id,

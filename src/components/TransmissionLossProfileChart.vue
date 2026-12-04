@@ -39,8 +39,9 @@
     </header>
 
     <div v-show="open" class="rp-body">
-      <div class="rp-chart-wrap" :class="{ 'is-placing-receiver': receiverPlacementEnabled }" :style="{ height }">
+      <div class="rp-chart-wrap" :class="{ 'is-placing-receiver': receiverPlacementEnabled, 'is-readout': readoutEnabled }" :style="{ height }">
         <div ref="chartEl" class="rp-chart"></div>
+        <canvas ref="seOverlayEl" class="se-curve-overlay" aria-hidden="true"></canvas>
         <RayFlowOverlay ref="rayOverlay" :flow="rayFlow" :geometry="rayGeometry" :viewport="rayViewport" :playing="raysPlaying" :visible="raysVisible" :static-mode="staticRays && !animated" :show-static-tracks="staticRays" show-time />
         <div
           v-if="showSeabed && showSeabedMask && sourceBottomTypeInfo"
@@ -187,6 +188,8 @@ const props = defineProps({
   dbMax: { type: Number, default: 120 },
   /** 信号余量参数；非空时剖面绘制该方位的 SE/Pd，而不是 TL。 */
   signalExcess: { type: Object, default: null },
+  /** 声源深度（m）：信号余量默认实线曲线取该深度。 */
+  sourceDepthM: { type: Number, default: Number.NaN },
   /** 开启后，单击剖面会回传接收阵中心 */
   receiverPlacementEnabled: { type: Boolean, default: false },
   /** 父视图从 KeepAlive 恢复时递增，用于强制重绘 */
@@ -230,6 +233,7 @@ const markerReadouts = computed(() => {
 })
 
 const chartEl = ref(null)
+const seOverlayEl = ref(null)
 const open = ref(true)
 /** 距离轴（X 轴）刻度最小单位（米，0 = 按可见范围自动） */
 const tickUnitM = ref(0)
@@ -436,6 +440,227 @@ const profile = computed(() => {
     seabedDerived,
   }
 })
+
+/** 信号余量目标深度区间；声源深度缺失时用区间中心。 */
+const seDepthRange = computed(() => (
+  seActive.value
+    ? resolveSignalExcessDepthRange(seParams.value, model.value?.depths ?? [])
+    : null
+))
+const seDefaultDepthM = computed(() => {
+  const sourceDepth = Number(props.sourceDepthM)
+  if (Number.isFinite(sourceDepth) && sourceDepth >= 0) return sourceDepth
+  const range = seDepthRange.value
+  if (!range) return null
+  const low = Number(range.low)
+  const high = Number(range.high)
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return null
+  return (low + high) / 2
+})
+
+let hoverSeDepthIndex = null
+
+function clamp01(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return NaN
+  return Math.min(1, Math.max(0, number))
+}
+
+/** 指定深度层的归一化信号余量曲线，归一化口径与当前 SE/Pd 色标一致。 */
+function buildNormalizedSeSeries(depthIndex) {
+  const se = seParams.value
+  const m = model.value
+  const p = profile.value
+  if (!se || !m || !p?.colCount || !Number.isInteger(depthIndex)) return []
+  const offset = resolveSignalExcessOffset(se)
+  const min = Number(props.dbMin)
+  const max = Number(props.dbMax)
+  const span = max - min
+  if (!Number.isFinite(span) || Math.abs(span) < 1e-9) return []
+  const row = rowIndex.value
+  const data = []
+  for (let index = 0; index < p.cols.length; index += 1) {
+    const tl = m.tlAt(row, depthIndex, p.cols[index])
+    const value = signalExcessValueForTl(tl, se, offset)
+    const normalized = clamp01((Number(value) - min) / span)
+    if (!Number.isFinite(normalized)) continue
+    data.push([index, normalized])
+  }
+  return data
+}
+
+/** 计算指定深度层、指定距离列上的归一化信号余量值。 */
+function normalizedSeAt(depthIndex, xIndex) {
+  const se = seParams.value
+  const m = model.value
+  const p = profile.value
+  if (!se || !m || !p?.colCount || !Number.isInteger(depthIndex) || !Number.isInteger(xIndex)) return null
+  if (xIndex < 0 || xIndex >= p.cols.length) return null
+  const offset = resolveSignalExcessOffset(se)
+  const min = Number(props.dbMin)
+  const max = Number(props.dbMax)
+  const span = max - min
+  if (!Number.isFinite(span) || Math.abs(span) < 1e-9) return null
+  const tl = m.tlAt(rowIndex.value, depthIndex, p.cols[xIndex])
+  const normalized = clamp01((signalExcessValueForTl(tl, se, offset) - min) / span)
+  return Number.isFinite(normalized) ? [xIndex, normalized] : null
+}
+
+let hoverSeXIndex = null
+
+/** 绘制底部半透明信号余量曲线区、声源深度实线、鼠标深度虚线和标注点。 */
+function drawSeOverlay() {
+  const canvas = seOverlayEl.value
+  if (!canvas) return
+  const width = Number(chart?.getWidth?.()) || canvas.clientWidth || 0
+  const height = Number(chart?.getHeight?.()) || canvas.clientHeight || 0
+  const dpr = Math.min(2, globalThis.devicePixelRatio || 1)
+  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+    canvas.width = Math.max(1, Math.round(width * dpr))
+    canvas.height = Math.max(1, Math.round(height * dpr))
+  }
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, width, height)
+  if (!seActive.value || !chart) return
+  const p = profile.value
+  if (!p?.colCount) return
+  let rect = null
+  try {
+    rect = chart.getModel?.()?.getComponent?.('grid', 0)?.coordinateSystem?.getRect?.()
+  } catch {}
+  if (!rect || !(rect.height > 0)) {
+    rect = { x: 62, y: 16, width: Math.max(0, width - 78), height: Math.max(0, height - 52) }
+  }
+  const bandTop = rect.y + rect.height * 0.70
+  const bandBottom = rect.y + rect.height
+  const bandHeight = Math.max(0, bandBottom - bandTop)
+  if (bandHeight <= 0) return
+  // 半透明黑色曲线区。它位于底质信息卡片之上，卡片可透过该层显示。
+  ctx.fillStyle = 'rgba(0, 24, 18, 0.42)'
+  ctx.fillRect(rect.x, bandTop, rect.width, bandHeight)
+
+  const xFor = (index) => {
+    const pixel = chart.convertToPixel({ xAxisIndex: 0, yAxisIndex: 0 }, [index, 0])
+    return pixel && Number.isFinite(pixel[0]) ? pixel[0] : NaN
+  }
+  const yFor = (normalized) => bandBottom - clamp01(normalized) * bandHeight
+  const strokeCurve = (data, { color, width: lineWidth, dash = [] }) => {
+    if (!data.length) return
+    ctx.beginPath()
+    let started = false
+    for (const [index, normalized] of data) {
+      const x = xFor(index)
+      if (!Number.isFinite(x)) continue
+      const y = yFor(normalized)
+      if (!started) { ctx.moveTo(x, y); started = true } else ctx.lineTo(x, y)
+    }
+    if (!started) return
+    ctx.strokeStyle = color
+    ctx.lineWidth = lineWidth
+    ctx.setLineDash(dash)
+    ctx.stroke()
+    ctx.setLineDash([])
+  }
+
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(rect.x, bandTop, rect.width, bandHeight)
+  ctx.clip()
+  const defaultDepth = Number(seDefaultDepthM.value)
+  const defaultDepthIndex = Number.isFinite(defaultDepth)
+    ? nearestIndex(p.depths, defaultDepth)
+    : -1
+  if (Number.isInteger(defaultDepthIndex) && defaultDepthIndex >= 0) {
+    strokeCurve(buildNormalizedSeSeries(defaultDepthIndex), { color: '#4ade80', width: 1.8 })
+  }
+  if (hoverSeDepthIndex != null) {
+    strokeCurve(buildNormalizedSeSeries(hoverSeDepthIndex), {
+      color: 'rgba(248,250,252,0.95)', width: 1.5, dash: [5, 4],
+    })
+  }
+  if (hoverSeDepthIndex != null && hoverSeXIndex != null) {
+    const point = normalizedSeAt(hoverSeDepthIndex, hoverSeXIndex)
+    if (point) {
+      const x = xFor(point[0])
+      const y = yFor(point[1])
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        ctx.beginPath()
+        ctx.arc(x, y, 4.2, 0, Math.PI * 2)
+        ctx.fillStyle = '#f8fafc'
+        ctx.fill()
+        ctx.lineWidth = 1.5
+        ctx.strokeStyle = '#0b2545'
+        ctx.stroke()
+      }
+    }
+  }
+  ctx.restore()
+}
+
+/** 更新悬浮位置并重绘覆盖层，不触发 ECharts 热力图重绘。 */
+function updateHoverSeCurve(depthIndex, xIndex = null) {
+  hoverSeDepthIndex = Number.isInteger(depthIndex) ? depthIndex : null
+  hoverSeXIndex = Number.isInteger(xIndex) ? xIndex : null
+  drawSeOverlay()
+}
+
+function onSeHoverMove(event) {
+  if (!seActive.value || !chart) {
+    updateHoverSeCurve(null)
+    return
+  }
+  const p = profile.value
+  if (!p?.colCount) {
+    updateHoverSeCurve(null)
+    return
+  }
+  const pixel = [event?.offsetX, event?.offsetY]
+  if (!pixel.every(Number.isFinite)) {
+    updateHoverSeCurve(null)
+    return
+  }
+  let rect = null
+  try {
+    rect = chart.getModel?.()?.getComponent?.('grid', 0)?.coordinateSystem?.getRect?.()
+  } catch {}
+  if (rect) {
+    const bandTop = rect.y + rect.height * 0.70
+    if (
+      pixel[0] < rect.x || pixel[0] > rect.x + rect.width
+      || pixel[1] < rect.y || pixel[1] >= bandTop
+    ) {
+      updateHoverSeCurve(null)
+      return
+    }
+  }
+  let depthIndex = null
+  let xIndex = null
+  try {
+    const converted = chart.convertFromPixel({ xAxisIndex: 0, yAxisIndex: 0 }, pixel)
+    const rawDepth = Number(converted?.[1])
+    const rawX = Number(converted?.[0])
+    if (Number.isFinite(rawDepth)) {
+      depthIndex = rawDepth >= 0 && rawDepth <= p.depths.length - 1
+        ? Math.round(rawDepth)
+        : nearestIndex(p.depths, rawDepth)
+    }
+    if (Number.isFinite(rawX)) {
+      xIndex = rawX >= 0 && rawX <= p.dists.length - 1
+        ? Math.round(rawX)
+        : nearestIndex(p.dists, rawX)
+    }
+  } catch {}
+  if (!Number.isInteger(depthIndex) || depthIndex < 0 || depthIndex >= p.depths.length
+    || !Number.isInteger(xIndex) || xIndex < 0 || xIndex >= p.cols.length) {
+    updateHoverSeCurve(null)
+    return
+  }
+  if (depthIndex !== hoverSeDepthIndex || xIndex !== hoverSeXIndex) {
+    updateHoverSeCurve(depthIndex, xIndex)
+  }
+}
 
 /** 当前距离列的海底深度（米）：用于阻止接收阵被拖到海底以下。 */
 function seabedDepthAtIndex(index) {
@@ -975,6 +1200,7 @@ function onDataZoom() {
   }
   updateReceiverHandlePos()
   updateMarkerPositions()
+  drawSeOverlay()
   rayOverlay.value?.repaint()
 }
 
@@ -1181,6 +1407,7 @@ async function renderChart() {
     chart?.clear()
     receiverHandlePos.value = null
     renderPending = false
+    drawSeOverlay()
     return
   }
   if (!chartEl.value.clientWidth || !chartEl.value.clientHeight) {
@@ -1192,6 +1419,9 @@ async function renderChart() {
     chart.on('datazoom', onDataZoom)
     chart.on('click', onChartClick)
     chart.getZr().on('click', onChartZrClick)
+    // 信号余量悬浮虚线：跟随鼠标所在深度，只更新虚线系列。
+    chart.getZr().on('mousemove', onSeHoverMove)
+    chart.getZr().on('globalout', () => updateHoverSeCurve(null))
   }
 
   // 整齐刻度方案（抽稀间隔 + 取整步长）；距离轴按整海里取步长
@@ -1272,7 +1502,6 @@ async function renderChart() {
       emphasis: { disabled: true },
     })
   }
-
 
   chart.setOption(
     {
@@ -1383,6 +1612,7 @@ async function renderChart() {
   renderPending = false
   updateReceiverHandlePos()
   updateMarkerPositions()
+  drawSeOverlay()
   rayOverlay.value?.repaint()
 }
 
@@ -1395,6 +1625,7 @@ async function refreshLayout() {
     chart.resize()
     updateReceiverHandlePos()
     updateMarkerPositions()
+    drawSeOverlay()
     rayOverlay.value?.repaint()
   }
 }
@@ -1451,6 +1682,7 @@ onMounted(() => {
       chart?.resize()
       updateReceiverHandlePos()
       updateMarkerPositions()
+      drawSeOverlay()
       rayOverlay.value?.repaint()
     })
     resizeObserver.observe(chartEl.value)
@@ -1678,8 +1910,11 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.rp-chart-wrap.is-placing-receiver .rp-chart {
-  cursor: crosshair;
+.rp-chart-wrap.is-placing-receiver .rp-chart,
+.rp-chart-wrap.is-readout .rp-chart,
+.rp-chart-wrap.is-placing-receiver :deep(canvas),
+.rp-chart-wrap.is-readout :deep(canvas) {
+  cursor: crosshair !important;
 }
 
 .rp-placement-tip {
@@ -1702,6 +1937,19 @@ onBeforeUnmount(() => {
 .rp-chart {
   position: absolute;
   inset: 0;
+}
+
+/* 信号余量曲线覆盖层：位于底质信息卡片之上、声线与读数标记之下。 */
+.se-curve-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 3;
+  pointer-events: none;
+}
+.rp-chart-wrap :deep(.ray-flow-overlay) {
+  z-index: 4;
 }
 
 /* 缩放回退标：滚轮放大后出现，显示放大倍数，点击复位到完整距离范围 */

@@ -77,6 +77,21 @@
       </div>
       <p v-if="state.threeColor" class="se-tricolor-note"><i class="hidden"></i>&lt;25% 不显示　<i class="black"></i>25–50%　<i class="yellow"></i>50–75%　<i class="red"></i>&gt;75%</p>
 
+      <div class="se-trail">
+        <p class="se-section">航迹三色体留迹</p>
+        <p class="se-trail-summary">{{ trailSummary }}</p>
+        <div class="se-trail-actions">
+          <button type="button" class="se-trail-run" :class="{ active: trail.running }"
+            :disabled="!trailCanRun && !trail.running" @click="requestSignalExcessTrail">
+            {{ trail.running ? '停止留迹' : (trail.retainedCount ? '重新仿真' : '开始仿真') }}
+          </button>
+          <button type="button" :disabled="!trail.retainedCount && !trail.running" @click="clearSignalExcessTrail">清除</button>
+        </div>
+        <div v-if="trail.running || trail.retainedCount" class="se-trail-progress"><i :style="{ width: `${trail.progress}%` }"></i></div>
+        <p v-if="trail.error" class="se-hint">{{ trail.error }}</p>
+        <p v-else-if="trail.message" class="se-trail-message">{{ trail.message }}</p>
+      </div>
+
       <p class="se-note">SE = SL − TL − NL − DT + AG · NL {{ noiseLevelText }} dB</p>
       <p class="se-formula">Pd = Φ(SE / σ)，σ = {{ state.sigma }} dB</p>
       <p v-if="!hasNoiseLevel" class="se-hint">需先在「天气与环境噪声」加载预报以获取 NL。</p>
@@ -87,6 +102,11 @@
 <script setup>
 import { computed, onMounted } from 'vue'
 import { signalExcessState as state } from '@/modules/acoustic/signalExcessState.js'
+import {
+  clearSignalExcessTrail,
+  requestSignalExcessTrail,
+  signalExcessTrailState as trail,
+} from '@/modules/acoustic/signalExcessTrailState.js'
 import {
   currentWeatherNoiseFrame, forecastNoiseSummary, setWeatherNoiseFrame, weatherNoiseState,
 } from '@/modules/weather/weatherNoiseStore.js'
@@ -137,6 +157,14 @@ const noiseLevelText = computed(() => {
   return Number.isFinite(level) ? level.toFixed(1) : '—'
 })
 const hasNoiseLevel = computed(() => Number.isFinite(Number(forecastNoiseSummary.value?.bandLevelDb)))
+const trailCanRun = computed(() => (
+  state.enabled && state.threeColor && hasNoiseLevel.value && trail.availableSegmentCount > 0
+))
+const trailSummary = computed(() => {
+  if (!trail.availableSegmentCount) return '请先完成同一航线至少两个航迹点的声场计算'
+  if (!state.enabled || !state.threeColor) return '请先开启信号余量与三色模式'
+  return `${trail.availableRouteCount} 条航线 · ${trail.availableFieldCount} 个声场体 · ${trail.availableSegmentCount} 段`
+})
 
 const isPdMode = computed(() => state.displayMode === 'pd')
 const rangeLabel = computed(() => (isPdMode.value ? 'Pd 范围' : 'dB 范围'))
@@ -241,6 +269,15 @@ function selectTarget(target) {
 .se-note { margin:10px 1px 0; padding-top:7px; border-top:1px solid #1c3448; color:#6b8ba0; font:9px ui-monospace,monospace; }
 .se-formula { margin:4px 1px 0; color:#6b8ba0; font:9px ui-monospace,monospace; }
 .se-hint { margin:5px 1px 0; color:#eabf61; font-size:9px; line-height:1.4; }
+.se-trail { margin-top:8px; padding-top:2px; border-top:1px solid #1c3448; }
+.se-trail .se-section { margin-top:5px; border-top:0; }
+.se-trail-summary,.se-trail-message { margin:4px 1px; color:#7899aa; font-size:8px; line-height:1.45; }
+.se-trail-actions { display:grid; grid-template-columns:1fr 52px; gap:5px; }
+.se-trail-actions button { height:26px; color:#a9cad9; border:1px solid #2e6078; border-radius:5px; background:#132c40; font-size:9px; cursor:pointer; }
+.se-trail-actions button:disabled { opacity:.4; cursor:not-allowed; }
+.se-trail-actions .se-trail-run.active { color:#fff3a2; border-color:#d3ad35; background:#574719; }
+.se-trail-progress { height:3px; margin:6px 1px 3px; overflow:hidden; border-radius:2px; background:#172d3c; }
+.se-trail-progress i { display:block; height:100%; background:linear-gradient(90deg,#111,#ffff00,#ff0000); transition:width .1s linear; }
 .se-forecast { margin:9px 1px 2px; padding-top:7px; border-top:1px solid #1c3448; }
 .se-db-cell b.se-fixed { color:#59dff5; font-family:ui-monospace,monospace; font-size:10px; font-weight:400; }
 </style>

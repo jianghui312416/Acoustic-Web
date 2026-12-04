@@ -26,6 +26,7 @@
       :receiver-marker="receiverMarker"
       :db-min="dbMin"
       :db-max="dbMax"
+      :source-depth-m="Number(profile.sourceDepthM)"
       :show-seabed="showSeabed"
       :show-seabed-mask="showSeabedMask"
       :readout-enabled="readoutEnabled"
