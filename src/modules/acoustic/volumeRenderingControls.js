@@ -104,6 +104,8 @@ export const volumeRenderingControls = reactive({
   volumeVisible: true,
   /** 整体不透明度：0 = 完全不可见，1 = 完整显示。 */
   opacity: 1,
+  /** true：透明度作用于合成后的整体；false：使用原始逐步体积累积。 */
+  volumeOverallOpacity: true,
   /** 体密度：放大沿视线累计的光学密度，默认 3×。 */
   density: 3,
   /** 细节对比度：围绕色带中点拉开 TL 色彩差异，默认 2×。 */
@@ -208,6 +210,7 @@ export function clampVolumeRenderingControls(controls = volumeRenderingControls)
   controls.terrainCoastline = controls.terrainCoastline === true
   controls.terrainShadows = controls.terrainShadows === true
   controls.opacity = clamp(controls.opacity, 0, 1, 1)
+  controls.volumeOverallOpacity = controls.volumeOverallOpacity !== false
   controls.density = clamp(controls.density, 0.25, 8, 3)
   controls.contrast = clamp(controls.contrast, 0.5, 3, 2)
   controls.edgeSharpness = clamp(controls.edgeSharpness, 0.5, 4, 1)

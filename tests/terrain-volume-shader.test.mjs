@@ -86,13 +86,24 @@ test('terrain raymarch composites front-to-back like Cesium', () => {
   assert.match(fragment, /float edgeSharpness = clamp\(uAlpha\.w, 0\.5, 4\.0\)/)
   assert.match(fragment, /coverage = pow\(clamp\(coverage, 0\.0, 1\.0\), edgeSharpness\)/)
   assert.match(fragment, /displayRatio = clamp\(\(displayRatio - 0\.5\) \* contrast \+ 0\.5/)
-  assert.match(fragment, /float stepAlpha = clamp\(opacity \* density \* coverage \* STEP_DENSITY \* ds \/ span/)
+  assert.match(fragment, /float integrationOpacity = uOverallOpacity == 1 \? 1\.0 : opacity/)
+  assert.match(fragment, /float stepAlpha = clamp\(integrationOpacity \* density \* coverage \* STEP_DENSITY \* ds \/ span/)
   assert.match(fragment, /accumColor \+= \(1\.0 - accumAlpha\) \* color \* stepAlpha/)
   assert.match(fragment, /accumAlpha \+= \(1\.0 - accumAlpha\) \* stepAlpha/)
   assert.match(fragment, /if \(accumAlpha >= 0\.985\) break/)
+  assert.match(fragment, /maxCoverage = max\(maxCoverage, coverage\)/)
+  assert.doesNotMatch(fragment, /if \(opacity >= 0\.999\)/)
+  assert.match(fragment, /float solidAlpha = smoothstep\(0\.0, 0\.98, maxCoverage\)/)
+  assert.match(fragment, /float bodyAlpha = max\(accumAlpha, solidAlpha\)/)
+  assert.match(fragment, /float outputAlpha = uOverallOpacity == 1[\s\S]*?clamp\(bodyAlpha \* opacity, 0\.0, 1\.0\)[\s\S]*?: accumAlpha/)
+  assert.ok(
+    fragment.indexOf('if (detectionProbability < 25.0) continue;')
+      < fragment.indexOf('maxCoverage = max(maxCoverage, coverage);'),
+    'discarded three-color samples must not strengthen opaque coverage',
+  )
   assert.match(fragment, /nearOrder = hitX \* uSinYaw \+ hitY \* uCosYaw \+ hitZ \* 0\.3/)
   assert.match(fragment, /gl_FragDepth = clamp\(0\.5 - nearOrder \* 0\.5, 0\.0001, 0\.9999\)/)
-  assert.match(fragment, /fragColor = vec4\(accumColor \/ accumAlpha, accumAlpha\)/)
+  assert.match(fragment, /fragColor = vec4\(accumColor \/ accumAlpha, outputAlpha\)/)
 })
 
 test('terrain raymarch uses voxel-aware steps and feathers volume edges', () => {
@@ -102,7 +113,8 @@ test('terrain raymarch uses voxel-aware steps and feathers volume edges', () => 
   assert.match(fragment, /vec3 edgeWidth = min/)
   assert.match(fragment, /float angleEdge = angleSpan >= 359\.5 \? 1\.0/)
   assert.match(fragment, /float rangeEdge = uStrictNearest == 1 \? 1\.0 : edgeHigh\.x/)
-  assert.match(fragment, /coverage \*= min\(min\(rangeEdge, angleEdge\), edgeLow\.z \* edgeHigh\.z\)/)
+  assert.match(fragment, /float depthEdge = excessSingleLayer \? 1\.0 : edgeLow\.z \* edgeHigh\.z/)
+  assert.match(fragment, /coverage \*= min\(min\(rangeEdge, angleEdge\), depthEdge\)/)
   assert.equal(terrainVolumeMarchStepCount({ width: 301, height: 24, depth: 101 }), 441)
   assert.equal(terrainVolumeMarchStepCount({ width: 301, height: 24, depth: 101, strictNearest: true }), 661)
   assert.equal(terrainVolumeMarchStepCount({ width: 1024, height: 360, depth: 512 }), 512)
@@ -118,6 +130,7 @@ test('renderVolume sets raymarch bounds and blends the full-screen quad', () => 
   assert.match(renderVolume, /gl\.uniform1f\(u\.uSteps, stepCount\)/)
   assert.match(renderVolume, /gl\.uniform1f\(u\.uFeatherM/)
   assert.match(renderVolume, /gl\.uniform4f\(u\.uAlpha, opacity, density, contrast, edgeSharpness\)/)
+  assert.match(renderVolume, /gl\.uniform1i\(u\.uOverallOpacity, controls\?\.volumeOverallOpacity === false \? 0 : 1\)/)
   assert.match(renderVolume, /const featherSpan = Math\.max\(1, depthMax - depthMin\)/)
   assert.match(renderVolume, /gl\.enable\(gl\.DEPTH_TEST\)/)
   assert.doesNotMatch(renderVolume, /gl\.disable\(gl\.DEPTH_TEST\)/)
@@ -146,13 +159,38 @@ test('signal excess and Pd are derived on the GPU from the TL volume', () => {
   assert.match(fragment, /float normalCdf\(float z\)/)
   assert.match(fragment, /float se = uExcess\.y - tl/)
   assert.match(fragment, /normalCdf\(se \/ max\(1e-6, uExcessMode\.y\)\) \* 100\.0/)
-  assert.match(fragment, /uExcess\.x > 0\.5 && \(depthM < uExcess\.z \|\| depthM > uExcess\.w\)/)
+  assert.match(fragment, /uExcess\.x > 0\.5 && !excessSingleLayer/)
+  assert.match(fragment, /\(depthM < uExcess\.z \|\| depthM > uExcess\.w\)/)
   assert.match(renderVolume, /controls\?\.signalExcess/)
   assert.match(renderVolume, /gl\.uniform4f\(\s*u\.uExcess/)
   assert.match(fragment, /if \(detectionProbability < 25\.0\) continue/)
   assert.match(fragment, /detectionProbability < 50\.0/)
   assert.match(fragment, /detectionProbability <= 75\.0/)
   assert.match(renderVolume, /gl\.uniform3f\(\s*u\.uExcessMode/)
+})
+
+test('collapsed signal-excess band still renders one depth layer', () => {
+  // minDepth == maxDepth 时深度区间厚度为 0，普通光线步进永远采不到，
+  // 需要求解目标深度平面的射线参数并渲染该单层。
+  assert.match(fragment, /bool excessSingleLayer = uExcess\.x > 0\.5/)
+  assert.match(fragment, /\(uExcess\.w - uExcess\.z\) < max\(0\.001, excessCellM\) \* 0\.5/)
+  assert.match(fragment, /float excessTargetS = uSMax/)
+  assert.match(fragment, /for \(int it = 0; it < 24; it\+\+\)/)
+  assert.match(fragment, /s = excessTargetS/)
+  assert.match(fragment, /if \(uExcess\.x > 0\.5 && !excessSingleLayer\) \{/)
+})
+
+test('degenerate signal-excess depth range snaps to the nearest depth layer', async () => {
+  const { resolveSignalExcessDepthRange } = await import('../src/utils/signalExcess.js')
+  const depths = [0, 10, 20, 30]
+  assert.deepEqual(
+    resolveSignalExcessDepthRange({ minDepth: 22, maxDepth: 22 }, depths),
+    { low: 20, high: 20, fullDepth: false },
+  )
+  assert.deepEqual(
+    resolveSignalExcessDepthRange({ minDepth: 20, maxDepth: 30 }, depths),
+    { low: 20, high: 30, fullDepth: false },
+  )
 })
 
 test('legacy sampling helper remains bounded for compatible controls', () => {

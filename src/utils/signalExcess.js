@@ -76,15 +76,31 @@ export function standardNormalCdf(z) {
 export function resolveSignalExcessDepthRange(params, depths = []) {
   const list = Array.isArray(depths) ? depths : []
   const fullDepth = Boolean(params?.fullDepth) && list.length > 0
-  return {
-    low: fullDepth
-      ? Number(list[0])
-      : Math.min(Number(params?.minDepth), Number(params?.maxDepth)),
-    high: fullDepth
-      ? Number(list[list.length - 1])
-      : Math.max(Number(params?.minDepth), Number(params?.maxDepth)),
-    fullDepth,
+  let low = fullDepth
+    ? Number(list[0])
+    : Math.min(Number(params?.minDepth), Number(params?.maxDepth))
+  let high = fullDepth
+    ? Number(list[list.length - 1])
+    : Math.max(Number(params?.minDepth), Number(params?.maxDepth))
+  // 目标最大深度与最小深度相同时区间厚度为 0，会退化为空区间（看不到任何一层）。
+  // 此时把区间吸附到最近的原始深度层，保证仍能渲染/读取该深度上的一层数据。
+  if (!fullDepth && list.length
+    && Number.isFinite(low) && Number.isFinite(high) && Math.abs(high - low) < 1e-6) {
+    let nearest = Number(list[0])
+    let best = Infinity
+    for (const value of list) {
+      const depth = Number(value)
+      if (!Number.isFinite(depth)) continue
+      const diff = Math.abs(depth - low)
+      if (diff < best) {
+        best = diff
+        nearest = depth
+      }
+    }
+    low = nearest
+    high = nearest
   }
+  return { low, high, fullDepth }
 }
 
 /** SE = SL − NL − DT + AG 中与 TL 无关的常数项。无效参数返回 NaN。 */

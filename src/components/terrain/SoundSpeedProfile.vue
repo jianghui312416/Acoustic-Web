@@ -1,10 +1,65 @@
 <template>
-  <div ref="containerEl" class="ssp-chart" :class="{ 'is-zoomed': zoomed }">
-    <svg v-if="points.length" ref="svgEl" viewBox="0 0 300 350" role="img"
-      aria-label="声速随深度变化剖面，横轴声速米每秒，纵轴深度米"
-      @wheel.prevent="onWheel" @pointerdown="onPointerDown" @pointermove="onPointerMove"
-      @pointerup="onPointerUp" @pointercancel="onPointerCancel" @pointerleave="onPointerLeave"
-      @dblclick.prevent="resetZoom">
+  <div ref="containerEl" class="ssp-chart" :class="{ 'is-zoomed': zoomed, 'controls-hidden': controlsHidden }">
+    <div v-show="!controlsHidden" class="ssp-toolbar">
+      <div class="ssp-depth-range" aria-label="声速剖面深度显示范围">
+        <span>Z</span>
+        <input v-model.number="view.depthMin" type="number" :min="fullDomain.depthMin" :max="view.depthMax" step="1" aria-label="最小显示深度" @change="normalizeDepthRange('min')" />
+        <i>—</i>
+        <input v-model.number="view.depthMax" type="number" :min="view.depthMin" :max="fullDomain.depthMax" step="1" aria-label="最大显示深度" @change="normalizeDepthRange('max')" />
+        <em>m</em>
+      </div>
+      <div class="ssp-time-row">
+        <input v-model="selectedTime" type="datetime-local" step="3600" aria-label="声速剖面数据时间" />
+        <button type="button" :disabled="fetching || !selectedTime" @click="fetchProfile">
+          {{ fetching ? '获取中…' : '获取' }}
+        </button>
+      </div>
+      <p v-if="fetchError" class="ssp-fetch-error" role="alert">{{ fetchError }}</p>
+      <div class="ssp-series-legend" aria-label="声速剖面图例">
+        <span class="ssp-legend-heading"><b>声速剖面</b><em v-if="hasCoords">位置 {{ coordText }}</em></span>
+        <button type="button" :class="{ active: localVisible }" :disabled="!localPoints.length"
+          :aria-pressed="localVisible" @click="localVisible = !localVisible">
+          <i class="local"></i>本地
+        </button>
+        <button type="button" :class="{ active: customVisible }" :disabled="!customPoints.length"
+          :aria-pressed="customVisible" @click="customVisible = !customVisible">
+          <i class="custom"></i>自定义
+        </button>
+        <button type="button" :class="{ active: fetchedVisible }" :disabled="!fetchedPoints.length"
+          :aria-pressed="fetchedVisible" @click="fetchedVisible = !fetchedVisible">
+          <i class="fetched"></i>获取
+        </button>
+        <button type="button" class="edit" @click="openEditor">自定义编辑</button>
+        <button v-if="batchEnabled" type="button" class="settings" :class="{ active: settingsOpen }"
+          title="声速剖面计算参数" aria-label="参数设置" @click="settingsOpen = !settingsOpen">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3-1 3-3 1-2 5 2 5 3 1 1 3h6l1-3 3-1 2-5-2-5-3-1-1-3Z" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+        </button>
+        <button type="button" class="run" :disabled="running || !points.length" @click="runProfile">
+          <i aria-hidden="true">▶</i>{{ running ? '运行中' : '应用并运行' }}
+        </button>
+        <button type="button" class="export" :disabled="!exportReady || exporting || running" @click="$emit('export-results')">
+          {{ exporting ? '导出中' : '导出' }}
+        </button>
+      </div>
+      <section v-if="batchEnabled && settingsOpen" class="ssp-run-settings" aria-label="声速剖面计算参数">
+        <label><span>纬度</span><input v-model.number="settings.coordY" type="number" step="0.000001" /></label>
+        <label><span>经度</span><input v-model.number="settings.coordX" type="number" step="0.000001" /></label>
+        <label><span>声源深度</span><input v-model.number="settings.srcDepth" type="number" min="0" step="1" /><em>m</em></label>
+        <label><span>运行频率</span><input v-model.number="settings.frequency" type="number" min="1" step="1" /><em>Hz</em></label>
+        <label><span>距离</span><input v-model.number="settings.range" type="number" min="0.1" step="0.1" /><em>nmi</em></label>
+        <label><span>俯角</span><input v-model.number="settings.grazingAngleMin" type="number" min="-90" max="90" step="1" /><em>°</em></label>
+        <label><span>仰角</span><input v-model.number="settings.grazingAngleMax" type="number" min="-90" max="90" step="1" /><em>°</em></label>
+        <label><span>声线数</span><input v-model.number="settings.lineCount" type="number" min="0" step="1" /></label>
+        <label><span>方位数</span><input v-model.number="settings.sector" type="number" min="1" max="360" step="1" /></label>
+      </section>
+    </div>
+    <div v-if="hasProfileData" class="ssp-plot">
+      <svg ref="svgEl" viewBox="0 0 300 350"
+        :preserveAspectRatio="controlsHidden ? 'none' : 'xMidYMid meet'" role="img"
+        aria-label="声速随深度变化剖面，横轴声速米每秒，纵轴深度米"
+        @wheel.prevent="onWheel" @pointerdown="onPointerDown" @pointermove="onPointerMove"
+        @pointerup="onPointerUp" @pointercancel="onPointerCancel" @pointerleave="onPointerLeave"
+        @dblclick.prevent="resetZoom">
       <defs>
         <clipPath :id="clipId">
           <rect :x="PLOT_LEFT" :y="PLOT_TOP" :width="PLOT_WIDTH" :height="PLOT_HEIGHT" />
@@ -16,70 +71,95 @@
         <text :x="tick.x" y="30" text-anchor="middle">{{ tick.label }}</text>
       </template>
       <template v-for="tick in depthTicks" :key="`y-${tick.value}`">
-        <line x1="44" x2="280" :y1="tick.y" :y2="tick.y" />
-        <text x="36" :y="tick.y + 4" text-anchor="end">{{ tick.label }}</text>
+        <line :x1="PLOT_LEFT" :x2="PLOT_RIGHT" :y1="tick.y" :y2="tick.y" />
+        <text :x="PLOT_LEFT - 8" :y="tick.y + 4" text-anchor="end">{{ tick.label }}</text>
       </template>
       <text transform="translate(11,190) rotate(-90)" text-anchor="middle">深度 (m)</text>
-      <g v-if="bottomMaskY != null" class="ssp-bottom-mask">
-        <title v-if="readoutEnabled">{{ bottomTypeText }}</title>
-        <rect :x="PLOT_LEFT" :y="bottomMaskY" :width="PLOT_WIDTH" :height="bottomMaskHeight"
-          :fill="sourceBottomType.color" fill-opacity="0.96" stroke="rgba(3,7,10,0.42)" stroke-width="0.7" />
-        <line :x1="PLOT_LEFT" :x2="PLOT_RIGHT" :y1="bottomMaskY" :y2="bottomMaskY"
-          stroke="rgba(241,245,249,0.9)" stroke-width="1.1" />
-        <text :x="PLOT_RIGHT - 4" :y="bottomMaskY - 4" text-anchor="end" class="ssp-seabed-line-label">海底 {{ seabedDepthLabel }} m</text>
-      </g>
       <g :clip-path="`url(#${clipId})`">
-        <polyline :points="polyline" fill="none" stroke="#00e2cf" stroke-width="2" />
+        <polyline v-if="localVisible && localPolyline" :points="localPolyline" fill="none" stroke="#00e2cf" stroke-width="2" />
+        <polyline v-if="customVisible && customPolyline" :points="customPolyline" fill="none" stroke="#ffb454" stroke-width="2" />
+        <polyline v-if="fetchedVisible && fetchedPolyline" :points="fetchedPolyline" fill="none" stroke="#a78bfa" stroke-width="2" />
       </g>
       <circle v-if="hoverPoint" :cx="hoverPoint.x" :cy="hoverPoint.y" r="4"
-        fill="#f8fafc" stroke="#00e2cf" stroke-width="2" />
-      <text v-if="hasCoords" x="280" y="333" text-anchor="end">位置 {{ coordText }}</text>
-    </svg>
-    <div v-if="sourceBottomTypeInfo" class="ssp-bottom-type-overlay" :style="bottomTypeOverlayStyle">
-      <span class="ssp-bottom-type-swatch" :style="{ background: sourceBottomTypeInfo.color }"></span>
-      <div class="ssp-bottom-type-copy">
-        <b>{{ sourceBottomTypeInfo.label }}</b>
-        <span v-for="(line, index) in sourceBottomTypeInfo.lines" :key="index">{{ line }}</span>
-      </div>
+        fill="#f8fafc" :stroke="hoverPoint.color" stroke-width="2" />
+      </svg>
+      <button v-if="zoomed" type="button" class="ssp-zoom-reset" title="复位缩放" aria-label="复位缩放"
+        @click.stop="resetZoom">
+        <i aria-hidden="true">↻</i>{{ zoomFactor.toFixed(1) }}X
+      </button>
     </div>
-    <div v-else class="ssp-empty">当前结果未包含声速剖面数据</div>
-    <button v-if="zoomed" type="button" class="ssp-zoom-reset" title="复位缩放" aria-label="复位缩放"
-      @click.stop="resetZoom">
-      <i aria-hidden="true">↻</i>{{ zoomFactor.toFixed(1) }}X
-    </button>
+    <div v-if="!hasProfileData" class="ssp-empty">当前结果未包含声速剖面数据</div>
     <div v-if="hoverPoint" class="ssp-tooltip" :style="{ left: `${hoverPoint.tipLeft}px`, top: `${hoverPoint.tipTop}px` }">
+      <div>{{ hoverPoint.label }}剖面</div>
       <div>声速 {{ hoverPoint.speed.toFixed(1) }} m/s</div>
       <div>深度 {{ hoverPoint.depth.toFixed(1) }} m</div>
-      <div v-if="hasCoords">纬度 {{ latText }}</div>
-      <div v-if="hasCoords">经度 {{ lonText }}</div>
     </div>
+    <Teleport to="body">
+      <section v-if="editorOpen && !editorMinimized" ref="editorEl" class="ssp-editor-window" :style="editorStyle" aria-label="自定义声速剖面编辑器">
+        <header @pointerdown="startEditorDrag">
+          <span>自定义声速剖面</span>
+          <div @pointerdown.stop>
+            <button type="button" title="最小化" aria-label="最小化自定义声速剖面编辑器" @click="editorMinimized = true">−</button>
+            <button type="button" title="关闭" aria-label="关闭自定义声速剖面编辑器" @click="closeEditor">×</button>
+          </div>
+        </header>
+        <div class="ssp-editor-body">
+          <p>第一行为表头；从第二行起每行一组深度 Z 与声速 C（m/s），可用空格、逗号或 Tab 分隔，至少两行有效数据。</p>
+          <div class="ssp-editor-actions">
+            <button type="button" @click="loadLocalProfile">载入本地</button>
+            <button type="button" @click="clearEditor">清空</button>
+            <button type="button" class="primary" @click="applyEditor">应用</button>
+          </div>
+          <div class="ssp-editor-input">
+            <pre ref="editorHighlightEl" aria-hidden="true"><span
+              v-for="line in editorHighlightedLines" :key="line.number"
+              class="ssp-editor-line" :class="{ error: line.number === editorErrorLine }"
+            ><i>{{ line.number }}</i><span v-if="line.header" class="header">{{ line.text || ' ' }}</span><template v-else><span>{{ line.leading }}</span><b class="depth">{{ line.depth }}</b><span>{{ line.separator }}</span><b class="speed">{{ line.speed }}</b><span>{{ line.trailing || (!line.depth ? ' ' : '') }}</span></template></span></pre>
+            <textarea v-model="editorText" wrap="off" spellcheck="false" aria-label="自定义声速剖面数据"
+              @input="onEditorInput" @scroll="syncEditorHighlight"></textarea>
+          </div>
+          <footer :class="{ error: editorError }">{{ editorError || editorStatus }}</footer>
+        </div>
+      </section>
+      <button v-if="editorOpen && editorMinimized" type="button" class="ssp-editor-restore" @click="editorMinimized = false">
+        <span>自定义声速剖面</span><b>恢复</b>
+      </button>
+    </Teleport>
   </div>
 </template>
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
-import { formatCoordinate, formatCoordPair } from '@/utils/coordinateFormat.js'
-import {
-  DEFAULT_BOTTOM_ACOUSTICS,
-  DEFAULT_BOTTOM_LABEL,
-  bottomTypeAcousticProperties,
-  bottomTypeColor,
-  bottomTypeLabel,
-} from '@/utils/bottomTypeModel.js'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { formatCoordPair } from '@/utils/coordinateFormat.js'
 
 const props = defineProps({
   profile: { type: Object, default: null },
+  localProfile: { type: Object, default: null },
   readoutEnabled: { type: Boolean, default: false },
   sourceLon: { type: Number, default: NaN },
   sourceLat: { type: Number, default: NaN },
   seabedDepth: { type: Number, default: NaN },
+  fieldMaxDepth: { type: Number, default: NaN },
   coordinateFormat: { type: String, default: 'DD' },
   bottomTypeSegments: { type: Array, default: () => [] },
   bottomTypeState: { type: String, default: 'idle' },
+  sourceMode: { type: String, default: 'local' },
+  customProfile: { type: Object, default: null },
+  fetchedProfile: { type: Object, default: null },
+  running: { type: Boolean, default: false },
+  profileTime: { type: String, default: '' },
+  fetching: { type: Boolean, default: false },
+  fetchError: { type: String, default: '' },
+  controlsHidden: { type: Boolean, default: false },
+  batchEnabled: { type: Boolean, default: false },
+  runParams: { type: Object, default: null },
+  exportReady: { type: Boolean, default: false },
+  exporting: { type: Boolean, default: false },
 })
+const emit = defineEmits(['source-change', 'apply-custom', 'run-profile', 'fetch-profile', 'export-results'])
 
-const PLOT_LEFT = 44
+const PLOT_LEFT = 38
 const PLOT_TOP = 38
-const PLOT_WIDTH = 236
+const PLOT_WIDTH = 224
 const PLOT_HEIGHT = 280
 const PLOT_RIGHT = PLOT_LEFT + PLOT_WIDTH
 const PLOT_BOTTOM = PLOT_TOP + PLOT_HEIGHT
@@ -91,52 +171,133 @@ const clipId = `ssp-clip-${++uidSeed}-${Math.random().toString(36).slice(2, 7)}`
 const containerEl = ref(null)
 const svgEl = ref(null)
 const hoverPoint = ref(null)
+const editorEl = ref(null)
+const editorOpen = ref(false)
+const editorMinimized = ref(false)
+const editorText = ref('')
+const editorError = ref('')
+const editorErrorLine = ref(0)
+const editorStatus = ref('')
+const editorHighlightEl = ref(null)
+const selectedTime = ref('')
+const localVisible = ref(true)
+const customVisible = ref(true)
+const fetchedVisible = ref(true)
+const settingsOpen = ref(false)
+const settings = reactive({
+  coordX: 0,
+  coordY: 0,
+  srcDepth: 0,
+  frequency: 100,
+  range: 10,
+  grazingAngleMin: -45,
+  grazingAngleMax: 45,
+  lineCount: 10,
+  sector: 4,
+})
+const editorPosition = reactive({ left: null, top: 120 })
+const editorStyle = computed(() => ({
+  left: editorPosition.left == null ? 'calc(100vw - 660px)' : `${editorPosition.left}px`,
+  top: `${editorPosition.top}px`,
+}))
 
-const allPoints = computed(() => (props.profile?.depth || [])
-  .map((depth, i) => ({ depth, speed: props.profile.speed[i] }))
+function timeInputValue(value) {
+  const text = String(value || '').trim().replace(' ', 'T')
+  const match = text.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/)
+  return match?.[1] || ''
+}
+
+watch(() => props.profileTime, (value) => {
+  const next = timeInputValue(value)
+  if (next) selectedTime.value = next
+}, { immediate: true })
+
+watch(() => props.runParams, (value) => {
+  if (!value || typeof value !== 'object') return
+  for (const key of Object.keys(settings)) {
+    const number = Number(value[key])
+    if (Number.isFinite(number)) settings[key] = number
+  }
+}, { immediate: true, deep: true })
+
+function fetchProfile() {
+  if (!selectedTime.value || props.fetching) return
+  emit('fetch-profile', {
+    time: selectedTime.value.length === 16 ? `${selectedTime.value}:00` : selectedTime.value,
+    lon: Number(props.sourceLon),
+    lat: Number(props.sourceLat),
+  })
+}
+
+function profilePoints(profile) {
+  return (profile?.depth || [])
+  .map((depth, i) => ({ depth: Number(depth), speed: Number(profile?.speed?.[i]) }))
   .filter((p) => Number.isFinite(p.depth) && Number.isFinite(p.speed) && p.speed > 0)
-  .sort((a, b) => a.depth - b.depth))
+  .sort((a, b) => a.depth - b.depth)
+}
 
-const rawSeabedDepth = computed(() => {
-  const value = Number(props.seabedDepth)
-  if (Number.isFinite(value) && value > 0) return value
-  const list = allPoints.value
-  return list.length ? Math.max(...list.map((point) => point.depth)) : NaN
+const localAllPoints = computed(() => profilePoints(props.localProfile || (props.sourceMode === 'local' ? props.profile : null)))
+const customAllPoints = computed(() => profilePoints(props.customProfile))
+const fetchedAllPoints = computed(() => profilePoints(props.fetchedProfile))
+const rawSeriesPoints = computed(() => [...localAllPoints.value, ...customAllPoints.value, ...fetchedAllPoints.value])
+const hasProfileData = computed(() => rawSeriesPoints.value.length > 0)
+
+function paddedFieldDepth(value) {
+  const depth = Number(value)
+  return Number.isFinite(depth) && depth > 0 ? (Math.ceil(depth / 100) + 1) * 100 : NaN
+}
+
+const profileTargetDepth = computed(() => {
+  const fieldDepth = paddedFieldDepth(props.fieldMaxDepth)
+  if (Number.isFinite(fieldDepth)) return fieldDepth
+  return rawSeriesPoints.value.length ? Math.max(...rawSeriesPoints.value.map(point => point.depth)) : NaN
 })
 
-const points = computed(() => {
-  const list = allPoints.value
-  const seabed = Number(rawSeabedDepth.value)
-  if (!list.length || !Number.isFinite(seabed) || seabed <= 0) return list
-  if (list[list.length - 1].depth <= seabed + 1e-9) return list
-  const above = list.filter((point) => point.depth <= seabed)
-  const below = list.find((point) => point.depth > seabed)
-  if (!above.length) return []
-  if (!below) return above
-  const last = above[above.length - 1]
-  const ratio = (seabed - last.depth) / (below.depth - last.depth)
-  return [
-    ...above,
-    { depth: seabed, speed: last.speed + (below.speed - last.speed) * ratio },
-  ]
+function extendProfileToDepth(list, targetDepth) {
+  if (!list.length || !Number.isFinite(targetDepth)) return list
+  const last = list[list.length - 1]
+  if (last.depth >= targetDepth - 1e-9) return list
+  const previous = list.length > 1 ? list[list.length - 2] : last
+  const depthDelta = last.depth - previous.depth
+  const gradient = depthDelta > 0 ? (last.speed - previous.speed) / depthDelta : 0
+  const speed = clamp(last.speed + (targetDepth - last.depth) * gradient, 1400, 1700)
+  return [...list, { depth: targetDepth, speed }]
+}
+
+// 后端返回的本地剖面是声源位置处、覆盖整个声场计算深度的 SSP，不能按声源点
+// 局部海深截断，否则深海区域使用的剖面会被隐藏。
+const localPoints = computed(() => extendProfileToDepth(localAllPoints.value, profileTargetDepth.value))
+const customPoints = computed(() => extendProfileToDepth(customAllPoints.value, profileTargetDepth.value))
+const fetchedPoints = computed(() => extendProfileToDepth(fetchedAllPoints.value, profileTargetDepth.value))
+const allSeriesPoints = computed(() => [...localPoints.value, ...customPoints.value, ...fetchedPoints.value])
+const points = computed(() => [
+  ...(localVisible.value ? localPoints.value : []),
+  ...(customVisible.value ? customPoints.value : []),
+  ...(fetchedVisible.value ? fetchedPoints.value : []),
+])
+
+watch(() => props.fetchedProfile, (profile) => {
+  if (profilePoints(profile).length) fetchedVisible.value = true
 })
 
 const fullDomain = computed(() => {
-  const list = points.value
+  const list = allSeriesPoints.value
   if (!list.length) return { speedMin: 0, speedMax: 10, depthMin: 0, depthMax: 1 }
-  const minSpeed = Math.floor(Math.min(...list.map((p) => p.speed)) / 10) * 10
-  const maxSpeed = Math.max(minSpeed + 10, Math.ceil(Math.max(...list.map((p) => p.speed)) / 10) * 10)
+  const rawMinSpeed = Math.min(...list.map((p) => p.speed))
+  const rawMaxSpeed = Math.max(...list.map((p) => p.speed))
+  const rawSpeedSpan = Math.max(5, rawMaxSpeed - rawMinSpeed)
+  const speedPadding = rawSpeedSpan * 0.2
+  const minSpeed = Math.floor((rawMinSpeed - speedPadding) / 5) * 5
+  const maxSpeed = Math.max(minSpeed + 10, Math.ceil((rawMaxSpeed + speedPadding) / 5) * 5)
   const profileMaxDepth = Math.max(1, ...list.map((p) => p.depth))
-  const seabedDepth = Number(rawSeabedDepth.value)
-  const maxDepth = Number.isFinite(seabedDepth) && seabedDepth > 0
-    ? Math.max(profileMaxDepth, seabedDepth / 0.8)
-    : profileMaxDepth
+  const fieldDepth = paddedFieldDepth(props.fieldMaxDepth)
+  const maxDepth = Number.isFinite(fieldDepth) ? fieldDepth : profileMaxDepth
   return { speedMin: minSpeed, speedMax: maxSpeed, depthMin: 0, depthMax: maxDepth }
 })
 
 const view = reactive({ ...fullDomain.value })
 
-watch([points, rawSeabedDepth], () => {
+watch([allSeriesPoints, () => props.fieldMaxDepth], () => {
   Object.assign(view, fullDomain.value)
   hoverPoint.value = null
 }, { immediate: true })
@@ -145,96 +306,196 @@ watch(() => props.readoutEnabled, (enabled) => {
   if (!enabled) hoverPoint.value = null
 })
 
-const speedSpan = computed(() => Math.max(1e-9, view.speedMax - view.speedMin))
-const depthSpan = computed(() => Math.max(1e-9, view.depthMax - view.depthMin))
-const bottomMaskY = computed(() => {
-  const depth = Number(rawSeabedDepth.value)
-  if (!Number.isFinite(depth) || depth <= 0) return null
-  const y = PLOT_TOP + ((depth - view.depthMin) / depthSpan.value) * PLOT_HEIGHT
-  return Math.min(PLOT_BOTTOM, Math.max(PLOT_TOP, y))
-})
-const bottomMaskHeight = computed(() => (
-  bottomMaskY.value == null ? 0 : Math.max(0, PLOT_BOTTOM - bottomMaskY.value)
-))
-const seabedDepthLabel = computed(() => (
-  Number.isFinite(Number(rawSeabedDepth.value)) ? Math.round(Number(rawSeabedDepth.value)) : 0
-))
-const bottomTypeOverlayStyle = computed(() => {
-  const y = bottomMaskY.value
-  if (y == null) return {}
-  const centerY = (y + PLOT_BOTTOM) / 2
-  const top = Math.min(PLOT_BOTTOM - 36, Math.max(PLOT_TOP + 4, centerY - 15))
-  return { top: `${(top / 350) * 100}%` }
-})
-
-const hasCoords = computed(() => Number.isFinite(Number(props.sourceLon)) && Number.isFinite(Number(props.sourceLat)))
-const latText = computed(() => formatCoordinate(props.sourceLat, props.coordinateFormat, true))
-const lonText = computed(() => formatCoordinate(props.sourceLon, props.coordinateFormat, false))
-const coordText = computed(() => formatCoordPair(props.sourceLat, props.sourceLon, props.coordinateFormat))
-
-const sourceBottomType = computed(() => {
-  const segments = Array.isArray(props.bottomTypeSegments) ? props.bottomTypeSegments : []
-  const first = segments.find((segment) => Number(segment?.startM) <= 0.001) || segments[0] || null
-  const id = Number(first?.id)
-  const isDefault = !first || !(id > 0)
-  const properties = isDefault
-    ? {
-        ...DEFAULT_BOTTOM_ACOUSTICS,
-        ...Object.fromEntries(
-          Object.entries(bottomTypeAcousticProperties(first)).filter(([, value]) => value != null)
-        ),
-      }
-    : bottomTypeAcousticProperties(first)
-  return {
-    label: isDefault ? DEFAULT_BOTTOM_LABEL : (first?.label || bottomTypeLabel(id)),
-    color: bottomTypeColor(first?.id ?? 0),
-    properties,
-    isDefault,
+function normalizeDepthRange(changed) {
+  const full = fullDomain.value
+  let minimum = Number(view.depthMin)
+  let maximum = Number(view.depthMax)
+  if (!Number.isFinite(minimum)) minimum = full.depthMin
+  if (!Number.isFinite(maximum)) maximum = full.depthMax
+  minimum = clamp(minimum, full.depthMin, full.depthMax)
+  maximum = clamp(maximum, full.depthMin, full.depthMax)
+  if (maximum - minimum < 0.1) {
+    if (changed === 'min') minimum = Math.max(full.depthMin, maximum - 0.1)
+    else maximum = Math.min(full.depthMax, minimum + 0.1)
   }
-})
-
-const bottomTypeText = computed(() => {
-  if (props.bottomTypeState === 'loading') return '正在读取底质…'
-  if (props.bottomTypeState === 'error') return '底质接口失败 · 使用默认底质'
-  const properties = sourceBottomType.value.properties || {}
-  const cp = Number(properties.cp)
-  const alpha = Number(properties.alphaP)
-  const density = Number(properties.density)
-  const cpText = Number.isFinite(cp) ? `${Math.round(cp)} m/s` : '—'
-  const alphaText = Number.isFinite(alpha) ? `${alpha.toFixed(3)} dB/λ` : '—'
-  const densityText = Number.isFinite(density) ? `${Math.round(density)} kg/m³` : '—'
-  return `Cp ${cpText} · αp ${alphaText} · ρ ${densityText}`
-})
-
-function fmtBottomValue(value, digits = 2) {
-  if (value == null || value === '') return '—'
-  const number = Number(value)
-  if (!Number.isFinite(number)) return '—'
-  return Number(number.toFixed(digits)).toString()
+  view.depthMin = minimum
+  view.depthMax = maximum
+  hoverPoint.value = null
 }
 
-const sourceBottomTypeInfo = computed(() => {
-  const base = sourceBottomType.value
-  if (props.bottomTypeState === 'loading') {
-    return { label: base.label, color: base.color, lines: ['正在读取底质…'] }
+function runProfile() {
+  if (props.batchEnabled) {
+    const visibleProfiles = [
+      localVisible.value && localPoints.value.length ? 'local' : '',
+      customVisible.value && customPoints.value.length ? 'custom' : '',
+      fetchedVisible.value && fetchedPoints.value.length ? 'fetched' : '',
+    ].filter(Boolean)
+    emit('run-profile', {
+      batch: true,
+      params: { ...settings },
+      visibleProfiles,
+      profiles: {
+        local: props.localProfile || props.profile,
+        custom: props.customProfile,
+        fetched: props.fetchedProfile,
+      },
+    })
+    return
   }
-  if (props.bottomTypeState === 'error') {
-    return { label: base.label, color: base.color, lines: ['底质接口失败 · 使用默认底质'] }
-  }
-  const properties = base.properties || {}
-  const porosity = Number(properties.porosity)
-  const porosityPct = Number.isFinite(porosity)
-    ? (Math.abs(porosity) <= 1.5 ? porosity * 100 : porosity)
-    : null
+  const source = customVisible.value && customPoints.value.length ? 'custom' : 'local'
+  emit('run-profile', source)
+}
+
+const EDITOR_HEADER = '#z/depth(m)\tSpeed of sound (m/s)'
+
+function profileToText(profile) {
+  const depths = Array.isArray(profile?.depth) ? profile.depth : []
+  const speeds = Array.isArray(profile?.speed) ? profile.speed : []
+  const rows = depths.map((depth, index) => `${Number(depth).toFixed(2)}\t${Number(speeds[index]).toFixed(3)}`)
+  return [EDITOR_HEADER, ...rows].join('\n')
+}
+
+function loadLocalProfile() {
+  editorText.value = profileToText(props.localProfile)
+  editorError.value = ''
+  editorErrorLine.value = 0
+  const count = props.localProfile?.depth?.length || 0
+  editorStatus.value = count ? `已载入 ${count} 行本地数据` : '当前没有可载入的本地数据'
+}
+
+function clearEditor() {
+  editorText.value = EDITOR_HEADER
+  editorError.value = ''
+  editorErrorLine.value = 0
+  editorStatus.value = ''
+}
+
+function openEditor() {
+  editorOpen.value = true
+  editorMinimized.value = false
+  editorError.value = ''
+  editorErrorLine.value = 0
+  editorStatus.value = ''
+  if (!editorText.value) editorText.value = profileToText(props.customProfile || props.profile)
+}
+
+function closeEditor() {
+  stopEditorDrag()
+  editorOpen.value = false
+  editorMinimized.value = false
+}
+
+const editorHighlightedLines = computed(() => editorText.value.split(/\r?\n/).map((text, index) => {
+  const number = index + 1
+  if (number === 1) return { number, header: true, text }
+  const match = text.match(/^(\s*)([^\s,，]*)([\s,，]*)([^\s,，]*)(.*)$/)
   return {
-    label: base.label,
-    color: base.color,
-    lines: [
-      `Cp=${fmtBottomValue(properties.cp, 0)} m/s · αp=${fmtBottomValue(properties.alphaP, 3)} dB/λ`,
-      `ρ=${fmtBottomValue(properties.density, 1)} kg/m³ · 孔隙率=${fmtBottomValue(porosityPct, 1)}% · 厚度=${fmtBottomValue(properties.thickness, 1)} m`,
-    ],
+    number,
+    header: false,
+    leading: match?.[1] || '',
+    depth: match?.[2] || '',
+    separator: match?.[3] || '',
+    speed: match?.[4] || '',
+    trailing: match?.[5] || '',
   }
-})
+}))
+
+function syncEditorHighlight(event) {
+  const highlight = editorHighlightEl.value
+  if (!highlight) return
+  highlight.scrollTop = event?.target?.scrollTop || 0
+  highlight.scrollLeft = event?.target?.scrollLeft || 0
+}
+
+function onEditorInput(event) {
+  editorError.value = ''
+  editorErrorLine.value = 0
+  editorStatus.value = ''
+  syncEditorHighlight(event)
+}
+
+function editorParseError(message, lineNumber = 0) {
+  const error = new Error(message)
+  error.lineNumber = lineNumber
+  return error
+}
+
+function parseEditorProfile() {
+  const rows = editorText.value.split(/\r?\n/).slice(1)
+  const parsed = []
+  rows.forEach((raw, index) => {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) return
+    const values = line.split(/[\s,，]+/).filter(Boolean)
+    const lineNumber = index + 2
+    if (values.length < 2) throw editorParseError(`第 ${lineNumber} 行需要深度和声速两个数值`, lineNumber)
+    const depth = Number(values[0])
+    const speed = Number(values[1])
+    if (!Number.isFinite(depth) || depth < 0) throw editorParseError(`第 ${lineNumber} 行深度无效`, lineNumber)
+    if (!Number.isFinite(speed) || speed <= 0) throw editorParseError(`第 ${lineNumber} 行声速无效`, lineNumber)
+    parsed.push({ depth, speed, lineNumber })
+  })
+  if (parsed.length < 2) throw new Error('至少需要两行有效数据')
+  parsed.sort((a, b) => a.depth - b.depth)
+  for (let index = 1; index < parsed.length; index += 1) {
+    if (parsed[index].depth <= parsed[index - 1].depth) {
+      const lineNumber = parsed[index].lineNumber
+      throw editorParseError(`第 ${lineNumber} 行深度与第 ${parsed[index - 1].lineNumber} 行重复，深度必须唯一且严格递增`, lineNumber)
+    }
+  }
+  return { depth: parsed.map(item => item.depth), speed: parsed.map(item => item.speed) }
+}
+
+function applyEditor() {
+  try {
+    const profile = parseEditorProfile()
+    emit('apply-custom', profile)
+    customVisible.value = true
+    editorError.value = ''
+    editorErrorLine.value = 0
+    editorStatus.value = `已应用 ${profile.depth.length} 行自定义数据`
+  } catch (error) {
+    editorError.value = error?.message || String(error)
+    editorErrorLine.value = Number(error?.lineNumber) || 0
+  }
+}
+
+let editorDrag = null
+function startEditorDrag(event) {
+  if (event.button !== 0 || event.target.closest('button')) return
+  const rect = editorEl.value?.getBoundingClientRect()
+  if (!rect) return
+  editorPosition.left = rect.left
+  editorPosition.top = rect.top
+  editorDrag = { x: event.clientX, y: event.clientY, left: rect.left, top: rect.top }
+  window.addEventListener('pointermove', moveEditorDrag)
+  window.addEventListener('pointerup', stopEditorDrag)
+  window.addEventListener('pointercancel', stopEditorDrag)
+  event.preventDefault()
+}
+
+function moveEditorDrag(event) {
+  if (!editorDrag) return
+  const width = editorEl.value?.offsetWidth || 330
+  const height = editorEl.value?.offsetHeight || 300
+  editorPosition.left = clamp(editorDrag.left + event.clientX - editorDrag.x, 8, Math.max(8, window.innerWidth - width - 8))
+  editorPosition.top = clamp(editorDrag.top + event.clientY - editorDrag.y, 8, Math.max(8, window.innerHeight - height - 8))
+}
+
+function stopEditorDrag() {
+  editorDrag = null
+  window.removeEventListener('pointermove', moveEditorDrag)
+  window.removeEventListener('pointerup', stopEditorDrag)
+  window.removeEventListener('pointercancel', stopEditorDrag)
+}
+
+onBeforeUnmount(stopEditorDrag)
+
+const speedSpan = computed(() => Math.max(1e-9, view.speedMax - view.speedMin))
+const depthSpan = computed(() => Math.max(1e-9, view.depthMax - view.depthMin))
+
+const hasCoords = computed(() => Number.isFinite(Number(props.sourceLon)) && Number.isFinite(Number(props.sourceLat)))
+const coordText = computed(() => formatCoordPair(props.sourceLat, props.sourceLon, props.coordinateFormat))
 
 const zoomed = computed(() => {
   const f = fullDomain.value
@@ -283,10 +544,15 @@ function pointCoord(point) {
   }
 }
 
-const polyline = computed(() => points.value.map((point) => {
+function pointsToPolyline(list) {
+  return list.map((point) => {
   const coord = pointCoord(point)
   return `${coord.x},${coord.y}`
-}).join(' '))
+  }).join(' ')
+}
+const localPolyline = computed(() => pointsToPolyline(localPoints.value))
+const customPolyline = computed(() => pointsToPolyline(customPoints.value))
+const fetchedPolyline = computed(() => pointsToPolyline(fetchedPoints.value))
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value))
@@ -402,14 +668,19 @@ function updateHover(loc) {
   }
   let best = null
   let bestDistance = Infinity
-  for (const point of points.value) {
+  const series = [
+    ...(localVisible.value ? [{ label: '本地', color: '#00e2cf', points: localPoints.value }] : []),
+    ...(customVisible.value ? [{ label: '自定义', color: '#ffb454', points: customPoints.value }] : []),
+    ...(fetchedVisible.value ? [{ label: '获取', color: '#a78bfa', points: fetchedPoints.value }] : []),
+  ]
+  for (const item of series) for (const point of item.points) {
     const coord = pointCoord(point)
     const dx = coord.x - loc.x
     const dy = coord.y - loc.y
     const distance = dx * dx + dy * dy
     if (distance < bestDistance) {
       bestDistance = distance
-      best = { point, coord }
+      best = { point, coord, label: item.label, color: item.color }
     }
   }
   const threshold = 18
@@ -425,16 +696,23 @@ function updateHover(loc) {
     const rect = container.getBoundingClientRect()
     const width = container.clientWidth
     const height = container.clientHeight
-    tipLeft = client.x - rect.left + 14
-    if (tipLeft + 132 > width) tipLeft = client.x - rect.left - 14
-    tipLeft = clamp(tipLeft, 4, Math.max(4, width - 132))
-    tipTop = clamp(client.y - rect.top - 10, 4, Math.max(4, height - 92))
+    const pointLeft = client.x - rect.left
+    const pointTop = client.y - rect.top
+    const tooltipWidth = 132
+    const tooltipHeight = 60
+    const markerGap = 14
+    tipLeft = pointLeft + markerGap
+    if (tipLeft + tooltipWidth > width - 4) tipLeft = pointLeft - tooltipWidth - markerGap
+    tipLeft = clamp(tipLeft, 4, Math.max(4, width - tooltipWidth - 4))
+    tipTop = clamp(pointTop - tooltipHeight / 2, 4, Math.max(4, height - tooltipHeight - 4))
   }
   hoverPoint.value = {
     x: best.coord.x,
     y: best.coord.y,
     speed: best.point.speed,
     depth: best.point.depth,
+    label: best.label,
+    color: best.color,
     tipLeft,
     tipTop,
   }
@@ -463,53 +741,83 @@ function resetZoom() {
 </script>
 <style scoped>
 .ssp-chart { position: relative; background: #041321; padding: 8px; }
-.ssp-chart svg { width: 100%; display: block; max-height: 46vh; cursor: crosshair; touch-action: none; }
+.ssp-toolbar { display: grid; gap: 7px; padding: 1px 2px 8px; border-bottom: 1px solid #183344; }
+.ssp-depth-range { display: grid; grid-template-columns: 12px 66px 12px 66px 12px; align-items: center; justify-content: start; gap: 4px; color: #779caf; font: 9px ui-monospace, monospace; }
+.ssp-depth-range input { min-width: 0; width: 66px; height: 22px; padding: 0 5px; box-sizing: border-box; color: #cfe7ef; border: 1px solid #28546a; border-radius: 3px; background: #092033; outline: 0; font: 9px ui-monospace, monospace; appearance: textfield; }
+.ssp-depth-range input:focus { border-color: #2f8392; }
+.ssp-depth-range input::-webkit-inner-spin-button { appearance: none; }
+.ssp-depth-range i,.ssp-depth-range em { color: #668a9d; text-align: center; font-style: normal; }
+.ssp-time-row { display: grid; grid-template-columns: 158px auto; justify-content: start; gap: 6px; }
+.ssp-time-row input { min-width: 0; width: 158px; height: 24px; padding: 0 6px; box-sizing: border-box; color: #cfe7ef; color-scheme: dark; border: 1px solid #28546a; border-radius: 3px; background: #092033; outline: 0; font: 9px ui-monospace,monospace; }
+.ssp-time-row input:focus { border-color: #2f8392; }
+.ssp-time-row button { min-width: 44px; height: 24px; padding: 0 8px; color: #86f0d3; border: 1px solid #247b6d; border-radius: 3px; background: #123b38; cursor: pointer; font-size: 9px; }
+.ssp-time-row button:disabled { opacity: .45; cursor: default; }
+.ssp-fetch-error { margin: -2px 0 0; color: #ef8c98; font: 8px/1.35 ui-monospace,monospace; }
+.ssp-editor-actions button { height: 24px; padding: 0 9px; color: #a9c6d2; border: 1px solid #315267; border-radius: 3px; background: #12283a; cursor: pointer; font-size: 9px; }
+.ssp-editor-actions button:hover { border-color: #3b7289; background: #173247; }
+.ssp-series-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-height: 24px; }
+.ssp-legend-heading { flex-basis: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #abc8d4; font-size: 9px; }
+.ssp-legend-heading b { font-weight: 500; }
+.ssp-legend-heading em { min-width: 0; overflow: hidden; color: #7398aa; font: 8px ui-monospace,monospace; font-style: normal; text-overflow: ellipsis; white-space: nowrap; }
+.ssp-series-legend button { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; color: #6f8996; border: 1px solid #263f50; border-radius: 3px; background: #091a29; cursor: pointer; font-size: 9px; }
+.ssp-series-legend button.active { color: #c8dce5; border-color: #365c70; background: #102638; }
+.ssp-series-legend button:disabled { opacity: .35; cursor: default; }
+.ssp-series-legend i { width: 14px; height: 2px; background: currentColor; }
+.ssp-series-legend i.local { color: #00e2cf; }
+.ssp-series-legend i.custom { color: #ffb454; }
+.ssp-series-legend i.fetched { color: #a78bfa; }
+.ssp-series-legend button.edit { color: #a9c6d2; }
+.ssp-series-legend button.settings { width: 24px; padding: 0; justify-content: center; color: #9bb3c1; }
+.ssp-series-legend button.settings.active { color: #55e7dc; border-color: #247b6d; background: #123b38; }
+.ssp-series-legend button.settings svg { width: 15px; height: 15px; }
+.ssp-series-legend button.run { color: #86f0d3; border-color: #247b6d; background: #123b38; }
+.ssp-series-legend button.run i { width: auto; height: auto; color: inherit; background: none; font-style: normal; }
+.ssp-series-legend button.export { color: #9fb8c5; }
+.ssp-run-settings { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 8px; padding: 7px; border: 1px solid #1f4658; border-radius: 4px; background: #071a29; }
+.ssp-run-settings label { display: grid; grid-template-columns: 48px minmax(0,1fr) 24px; align-items: center; gap: 4px; color: #8eafbd; font-size: 8px; }
+.ssp-run-settings label:nth-child(-n+2),.ssp-run-settings label:nth-child(8),.ssp-run-settings label:nth-child(9) { grid-template-columns: 48px minmax(0,1fr); }
+.ssp-run-settings input { width: 100%; min-width: 0; height: 22px; box-sizing: border-box; padding: 0 5px; color: #d4e9f0; border: 1px solid #28546a; border-radius: 3px; background: #092033; outline: 0; font: 9px ui-monospace,monospace; }
+.ssp-run-settings input:focus { border-color: #2f8392; }
+.ssp-run-settings em { color: #668a9d; font-style: normal; font-size: 8px; }
+.ssp-plot { position: relative; width: 100%; min-height: 0; }
+.ssp-plot svg { width: 100%; display: block; max-height: 46vh; cursor: crosshair; touch-action: none; }
+.ssp-chart.controls-hidden { display: flex; width: 100%; height: 100%; min-height: 0; box-sizing: border-box; padding: 0; }
+.ssp-chart.controls-hidden .ssp-plot { flex: 1 1 auto; width: 100%; height: 100%; min-width: 0; min-height: 0; }
+.ssp-chart.controls-hidden svg { width: 100%; height: 100%; min-width: 0; min-height: 0; max-height: none; }
 .ssp-chart.is-zoomed svg { cursor: grab; }
 .ssp-chart.is-zoomed svg:active { cursor: grabbing; }
 .ssp-chart text { fill: #9dc9dc; font: 9px monospace; }
 .ssp-chart line { stroke: #1b3445; stroke-width: 1; }
 .ssp-empty { min-height: 180px; display: grid; place-items: center; color: #85a6bb; font-size: 12px; }
-.ssp-zoom-reset { position: absolute; top: 24px; right: 10px; display: inline-flex; align-items: center; gap: 3px; padding: 2px 5px; border: 1px solid rgba(0, 226, 207, 0.55); border-radius: 4px; background: rgba(4, 19, 33, 0.86); color: #7be9df; font: 9px ui-monospace, monospace; cursor: pointer; }
+.ssp-zoom-reset { position: absolute; top: 42px; right: 38px; display: inline-flex; align-items: center; gap: 3px; padding: 2px 5px; border: 1px solid rgba(0, 226, 207, 0.55); border-radius: 4px; background: rgba(4, 19, 33, 0.86); color: #7be9df; font: 9px ui-monospace, monospace; cursor: pointer; }
 .ssp-zoom-reset:hover { border-color: #00e2cf; color: #d7fffb; }
 .ssp-zoom-reset i { font-style: normal; font-size: 10px; }
 .ssp-tooltip { position: absolute; z-index: 3; min-width: 108px; padding: 5px 7px; border: 1px solid rgba(0, 226, 207, 0.45); border-radius: 5px; background: rgba(2, 6, 23, 0.94); color: #d9fbff; font: 10px ui-monospace, monospace; line-height: 1.55; pointer-events: none; box-shadow: 0 6px 18px rgba(0, 12, 24, 0.55); }
 .ssp-hint { position: absolute; left: 12px; bottom: 10px; color: #577a90; font: 8px ui-monospace, monospace; pointer-events: none; }
-.ssp-bottom-type-overlay {
-  position: absolute;
-  left: 54%;
-  z-index: 3;
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  max-width: calc(100% - 24px);
-  padding: 5px 8px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 4px;
-  background: rgba(2, 6, 23, 0.8);
-  color: #f8fafc;
-  font: 8px ui-monospace, SFMono-Regular, Consolas, monospace;
-  pointer-events: none;
-  transform: translateX(-50%);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
-}
-.ssp-bottom-type-swatch {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  margin-top: 1px;
-  border-radius: 2px;
-}
-.ssp-bottom-type-copy {
-  display: grid;
-  gap: 1px;
-}
-.ssp-bottom-type-copy b {
-  color: #ffffff;
-  font-size: 9px;
-}
-.ssp-bottom-type-copy span {
-  color: #e2f1f8;
-  white-space: nowrap;
-}
-.ssp-chart .ssp-seabed-line-label { fill: #ffffff; font: 600 8px ui-monospace, monospace; paint-order: stroke; stroke: rgba(0, 0, 0, 0.65); stroke-width: 2px; }
+.ssp-editor-window { position: fixed; z-index: 10020; width: 330px; overflow: hidden; color: #aec8d5; border: 1px solid #31566b; border-radius: 5px; background: #071523; box-shadow: 0 12px 28px rgba(0,8,18,.55); font-family: 'Microsoft YaHei',sans-serif; }
+.ssp-editor-window > header { display: flex; align-items: center; justify-content: space-between; height: 31px; padding: 0 5px 0 10px; color: #c7dbe5; border-bottom: 1px solid #28495d; background: #102638; cursor: move; font-size: 10px; }
+.ssp-editor-window > header div { display: flex; }
+.ssp-editor-window > header button { width: 26px; height: 25px; padding: 0; color: #91acba; border: 0; background: transparent; cursor: pointer; font-size: 17px; }
+.ssp-editor-window > header button:hover { color: #e3f1f6; background: #19384d; }
+.ssp-editor-body { padding: 9px; }
+.ssp-editor-body p { margin: 0 0 8px; color: #7899a8; font-size: 8px; line-height: 1.5; }
+.ssp-editor-actions { display: flex; gap: 6px; margin-bottom: 7px; }
+.ssp-editor-actions .primary { margin-left: auto; color: #9de0d6; border-color: #2b766f; background: #143a3c; }
+.ssp-editor-input { position: relative; width: 100%; height: 180px; overflow: hidden; border: 1px solid #28495d; border-radius: 3px; background: #030b14; }
+.ssp-editor-input:focus-within { border-color: #3a778b; }
+.ssp-editor-input pre,.ssp-editor-input textarea { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; box-sizing: border-box; padding: 7px 7px 7px 0; border: 0; outline: 0; font: 12px/1.55 'Times New Roman',Times,serif; tab-size: 4; white-space: pre; }
+.ssp-editor-input pre { overflow: hidden; color: #d1e5ed; pointer-events: none; }
+.ssp-editor-input textarea { z-index: 1; resize: none; overflow: auto; padding-left: 42px; color: transparent; caret-color: #f8fafc; background: transparent; }
+.ssp-editor-input textarea::selection { color: transparent; background: rgba(69,159,191,.38); }
+.ssp-editor-line { display: block; min-height: 1.55em; padding-left: 42px; }
+.ssp-editor-line > i { display: inline-block; width: 30px; margin-left: -42px; margin-right: 12px; color: #526b7b; font: 10px/1.86 ui-monospace,monospace; text-align: right; font-style: normal; user-select: none; }
+.ssp-editor-line .header { color: #95a9b5; }
+.ssp-editor-line .depth { color: #f8fafc; font-weight: 400; }
+.ssp-editor-line .speed { color: #54d9f2; font-weight: 400; }
+.ssp-editor-line.error { background: rgba(239,68,68,.13); }
+.ssp-editor-line.error > i { color: #ff626f; font-weight: 700; }
+.ssp-editor-body footer { min-height: 14px; padding-top: 5px; color: #62b89d; font: 8px ui-monospace,monospace; }
+.ssp-editor-body footer.error { color: #dc8390; }
+.ssp-editor-restore { position: fixed; z-index: 10020; right: 330px; bottom: 38px; display: flex; align-items: center; gap: 20px; height: 30px; padding: 0 10px; color: #abc5d1; border: 1px solid #31566b; border-radius: 4px; background: #102638; box-shadow: 0 6px 16px rgba(0,8,18,.45); cursor: pointer; font-size: 9px; }
+.ssp-editor-restore b { color: #65c9bc; font-weight: 500; }
 </style>

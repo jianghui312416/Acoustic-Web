@@ -59,6 +59,7 @@ test('volume menu values are clamped to safe rendering ranges', () => {
     terrainExaggeration: 80,
     terrainBrightness: 10,
     opacity: -1,
+    volumeOverallOpacity: false,
     density: 20,
     contrast: 0,
     edgeSharpness: 20,
@@ -75,6 +76,7 @@ test('volume menu values are clamped to safe rendering ranges', () => {
   assert.equal(controls.terrainExaggeration, 50)
   assert.equal(controls.terrainBrightness, 4)
   assert.equal(controls.opacity, 0)
+  assert.equal(controls.volumeOverallOpacity, false)
   assert.equal(controls.density, 8)
   assert.equal(controls.contrast, 0.5)
   assert.equal(controls.edgeSharpness, 4)
@@ -96,6 +98,7 @@ test('opacity control has exact zero-to-one semantics', () => {
 })
 
 test('volume defaults use the clearer display preset', () => {
+  assert.equal(volumeRenderingControls.volumeOverallOpacity, true)
   assert.equal(volumeRenderingControls.density, 3)
   assert.equal(volumeRenderingControls.contrast, 2)
   assert.equal(volumeRenderingControls.dbMin, 60)
@@ -106,6 +109,8 @@ test('volume menu replaces ineffective sampling controls with density and contra
   const sidebar = await readFile(new URL('../src/components/layout/AppSidebar.vue', import.meta.url), 'utf8')
   assert.match(sidebar, /体密度/)
   assert.match(sidebar, /visualControls\.density/)
+  assert.match(sidebar, /visualControls\.volumeOverallOpacity/)
+  assert.match(sidebar, /整体透明度模式/)
   assert.match(sidebar, /visualControls\.density[^\n]*max="8"/)
   assert.match(sidebar, /细节对比度/)
   assert.match(sidebar, /visualControls\.contrast/)

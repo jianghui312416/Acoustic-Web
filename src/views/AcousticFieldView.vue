@@ -95,6 +95,7 @@
       @anchor="terrainAnchor = $event"
       @layer-anchors="terrainJobAnchors = $event"
       @bounds-change="syncGlobeSelection"
+      @scene-bounds-change="terrainSceneBounds = $event"
       @request-globe="leaveTerrainForGlobe"
       @update:view-mode="emitViewMode"
       @update:thumbnail-collapsed="$emit('update:thumbnailCollapsed', $event)"
@@ -102,9 +103,9 @@
     />
 
     <AcousticRunPanel v-if="viewMode === 'terrain' && terrainRunVisible && runSettingsHiddenPanelId !== CURRENT_RUN_PANEL_ID" :minimized="terrainRunMinimized"
-      :busy="loading" :ray-busy="dynamicRayLoading" :ready="!!terrainField" :failed="!!errorText" :source="terrainSource" :anchor="terrainAnchor" :time="terrainRunTime"
+      :busy="loading" :ray-busy="dynamicRayLoading || currentSliceLoading" :ready="!!terrainField" :failed="!!errorText" :source="terrainSource" :anchor="terrainAnchor" :time="terrainRunTime"
       :dock-index="runPanelDockIndex(CURRENT_RUN_PANEL_ID)" :dock-count="minimizedRunPanelCount"
-      :slice-open="currentFieldSliceOpen"
+      :slice-open="currentFieldSliceOpen" :scene-bounds="terrainSceneBounds"
       :style="{ opacity: terrainLeaving ? 0 : 1, transition: 'opacity 0.32s ease', pointerEvents: terrainLeaving ? 'none' : 'auto' }"
       @run="runTerrainField" @slice="toggleTerrainSlice" @settings="openCurrentRunSettings"
       @run-at="runCurrentRunAt"
@@ -141,7 +142,7 @@
     <template v-if="viewMode === 'terrain'">
       <AcousticRunPanel v-for="layer in visibleRunHistoryPanels" :key="layer.id"
         :minimized="layer.panelMinimized" ready historical :ray-busy="layer.rayLoading" :slice-open="signalSliceWindows.some(window => window.fieldId === `history:${layer.id}`)" :layer-visible="layer.visible" :source="layer.source"
-        :anchor="terrainJobAnchors[layer.id] || layer.anchor" :time="layer.time" :accent="layer.accent"
+        :anchor="terrainJobAnchors[layer.id] || layer.anchor" :time="layer.time" :accent="layer.accent" :scene-bounds="terrainSceneBounds"
         :dock-index="runPanelDockIndex(layer.id)" :dock-count="minimizedRunPanelCount"
         :style="{ opacity: terrainLeaving ? 0 : 1, transition: 'opacity 0.32s ease', pointerEvents: terrainLeaving ? 'none' : 'auto' }"
         @run="runRunHistoryLayer(layer.id)" @slice="showHistoryLayerProfile(layer.id)" @settings="openHistoryRunSettings(layer.id)"
@@ -168,29 +169,51 @@
         :signal-excess="signalExcessParams"
         height="280px" @update:azimuth-deg="onProfileAzimuthChange" @select-receiver="onSignalSliceReceiverSelected" />
     </section>
-    <section v-show="viewMode === 'terrain' && terrainProfileOpen && !terrainProfileMinimized" ref="terrainProfileRef" class="terrain-profile-window" :style="terrainProfileStyle" aria-label="声速剖面">
+    <section v-show="viewMode === 'terrain' && terrainProfileOpen && !terrainProfileMinimized" ref="terrainProfileRef" class="terrain-profile-window" :class="{ 'chart-only': terrainProfileControlsHidden }" :style="terrainProfileStyle" aria-label="声速剖面">
       <header class="terrain-window-title" @pointerdown="startTerrainProfileDrag">
         <span>📈 声速剖面</span>
         <span class="terrain-window-actions" @pointerdown.stop>
+          <button type="button" :title="terrainProfileControlsHidden ? '显示声速剖面控制按键' : '隐藏控制按键，仅显示声速剖面'" :aria-label="terrainProfileControlsHidden ? '显示声速剖面控制按键' : '仅显示声速剖面'" @click="terrainProfileControlsHidden = !terrainProfileControlsHidden">▣</button>
           <button type="button" title="最小化声速剖面" aria-label="最小化声速剖面" @click="minimizeTerrainWindow('profile')">−</button>
           <button type="button" title="关闭声速剖面" aria-label="关闭声速剖面" @click="closeTerrainWindow('profile')">×</button>
         </span>
       </header>
       <SoundSpeedProfile
         :profile="profileSoundProfile"
+        :local-profile="localSoundProfile"
+        :source-mode="soundProfileSource"
+        :custom-profile="customSoundProfile"
+        :fetched-profile="fetchedSoundProfile"
         :readout-enabled="verticalSliceControls.cursorReadout"
         :source-lon="profileSourceLon"
         :source-lat="profileSourceLat"
         :seabed-depth="profileSeabedDepth"
+        :field-max-depth="profileFieldMaxDepth"
         :coordinate-format="simulationControls.coordFormat"
         :bottom-type-segments="profileBottomTypeSegments"
         :bottom-type-state="profileBottomTypeState"
+        :running="loading || soundProfileBatchRunning"
+        :profile-time="calcParams.time"
+        :fetching="soundProfileFetching"
+        :fetch-error="soundProfileFetchError"
+        :controls-hidden="terrainProfileControlsHidden"
+        batch-enabled
+        :run-params="soundProfileRunDefaults"
+        :export-ready="sceneSoundFieldExportReady"
+        :exporting="soundProfileBatchExporting"
+        @source-change="setSoundProfileSource"
+        @apply-custom="applyCustomSoundProfile"
+        @run-profile="runWithSoundProfile"
+        @fetch-profile="fetchSoundProfileAtTime"
+        @export-results="exportSoundProfileBatch"
       />
     </section>
     <SignalFieldSliceWindow
       v-for="(window, index) in visibleSignalSliceWindows"
       :key="window.id"
       :profile="window.profile"
+      :sound-field="window.soundField"
+      :sound-profile="window.soundProfile"
       :time-label="window.label"
       :accent="window.accent"
       :index="index"
@@ -206,6 +229,39 @@
       :dynamic-rays="verticalSliceControls.dynamicRays"
       @minimize="minimizeTerrainWindow(signalSliceWindowId(window.id))"
       @close="closeTerrainWindow(signalSliceWindowId(window.id))"
+    />
+    <SignalFieldSoundProfileWindow
+      v-for="(window, index) in visibleSignalProfileWindows"
+      :key="`ssp:${window.id}`"
+      :profile="window.profile"
+      :sound-field="window.soundField"
+      :sound-profile="window.soundProfile"
+      :fallback-profile="localSoundProfile"
+      :time-label="window.label"
+      :accent="window.accent"
+      :index="index"
+      :source-mode="soundProfileSource"
+      :custom-profile="customSoundProfile"
+      :fetched-profile="fetchedSoundProfile"
+      :coordinate-format="simulationControls.coordFormat"
+      :readout-enabled="verticalSliceControls.cursorReadout"
+      :bottom-type-segments="window.bottomTypeSegments || []"
+      :bottom-type-state="window.bottomTypeState || 'idle'"
+      :running="loading || soundProfileBatchRunning"
+      :profile-time="calcParams.time"
+      :fetching="soundProfileFetching"
+      :fetch-error="soundProfileFetchError"
+      batch-enabled
+      :run-params="soundProfileRunParamsForWindow(window)"
+      :export-ready="sceneSoundFieldExportReady"
+      :exporting="soundProfileBatchExporting"
+      @source-change="setSoundProfileSource"
+      @apply-custom="applyCustomSoundProfile"
+      @run-profile="runWithSoundProfile"
+      @fetch-profile="fetchSoundProfileAtTime"
+      @export-results="exportSoundProfileBatch"
+      @minimize="minimizeTerrainWindow(signalProfileWindowId(window.id))"
+      @close="closeTerrainWindow(signalProfileWindowId(window.id))"
     />
     <AmbientNoiseProbe v-show="viewMode === 'terrain' && noiseProbeState.open && !terrainNoiseMinimized"
       @minimize="minimizeTerrainWindow('noise')" @close="closeTerrainWindow('noise')" />
@@ -1403,6 +1459,7 @@ import WindFieldPanel from '@/components/wind/WindFieldPanel.vue'
 import GlobeEnvironmentMenus from '@/components/environment/GlobeEnvironmentMenus.vue'
 import AcousticRunPanel from '@/components/terrain/AcousticRunPanel.vue'
 import SignalFieldSliceWindow from '@/components/terrain/SignalFieldSliceWindow.vue'
+import SignalFieldSoundProfileWindow from '@/components/terrain/SignalFieldSoundProfileWindow.vue'
 import StationPositionCard from '@/components/terrain/StationPositionCard.vue'
 import UserMenu from '@/components/layout/UserMenu.vue'
 import SoundSpeedProfile from '@/components/terrain/SoundSpeedProfile.vue'
@@ -1483,7 +1540,8 @@ import {
   createSignalExcessField,
   SIGNAL_EXCESS_COLOR_STOPS,
 } from '@/utils/signalExcess.js'
-import { normalizeLongitude, normalizeTerrainBounds } from '@/utils/terrainPreview.js'
+import { normalizeLongitude, normalizeTerrainBounds, terrainBoundsContainPoint } from '@/utils/terrainPreview.js'
+import { buildSspBatchExport, downloadBlob } from '@/utils/sspBatchExport.js'
 import {
   acousticSceneState,
   activeVolumeColorStops,
@@ -1545,6 +1603,7 @@ import {
   analyse3dDynamicRTRD,
   analyseIce3dDynamicRTRD,
   portalPluginForModel,
+  getEnvDataStation,
   getDatasetTimeList,
   getEnvDataRoute,
   getEnvDataRegion,
@@ -1559,6 +1618,7 @@ const props = defineProps({
   submoduleSelectionVersion: { type: Number, default: 0 },
   viewMode: { type: String, default: 'globe' },
   runToken: { type: Number, default: 0 },
+  runSource: { type: String, default: 'example' },
   signalRunToken: { type: Number, default: 0 },
   signalStopToken: { type: Number, default: 0 },
   thumbnailCollapsed: { type: Boolean, default: false },
@@ -1602,6 +1662,7 @@ const terrainLossChartRef = ref(null)
 const terrainProfileOpen = ref(false)
 const terrainSliceMinimized = ref(false)
 const terrainProfileMinimized = ref(false)
+const terrainProfileControlsHidden = ref(false)
 const vesselWaveformMinimized = ref(false)
 const vesselSpectrogramMinimized = ref(false)
 const sourceWaveformMinimized = ref(false)
@@ -1613,13 +1674,20 @@ const signalSliceWindows = shallowRef([])
 // 「显示切面」总开关同样控制每个声场各自的二维切面窗口；隐藏时保留窗口内容，
 // 重新打开后原位恢复，避免历史声场切面脱离垂直切面菜单的开关。
 const visibleSignalSliceWindows = computed(() => signalSliceWindows.value.filter(
-  window => !window.minimized &&
+  window => window.sliceOpen !== false &&
+    !window.minimized &&
     window.hidden !== true &&
     verticalSliceControls.showSlice &&
     // 垂直切面只在场景模式可用；切回全球视图时所有声场切面窗口一并隐藏。
     props.viewMode === 'terrain'
 ))
+const visibleSignalProfileWindows = computed(() => signalSliceWindows.value.filter(
+  window => window.profileOpen !== false &&
+    !window.profileMinimized &&
+    props.viewMode === 'terrain'
+))
 const SIGNAL_SLICE_WINDOW_PREFIX = 'signal-slice:'
+const SIGNAL_PROFILE_WINDOW_PREFIX = 'signal-profile:'
 let signalSliceWindowSequence = 0
 function signalSliceWindowId(windowId) { return `${SIGNAL_SLICE_WINDOW_PREFIX}${String(windowId || '')}` }
 function signalSliceRouteId(windowId) {
@@ -1627,6 +1695,11 @@ function signalSliceRouteId(windowId) {
   return id.startsWith(SIGNAL_SLICE_WINDOW_PREFIX) ? id.slice(SIGNAL_SLICE_WINDOW_PREFIX.length) : ''
 }
 function isSignalSliceWindowId(windowId) { return Boolean(signalSliceRouteId(windowId)) }
+function signalProfileWindowId(windowId) { return `${SIGNAL_PROFILE_WINDOW_PREFIX}${String(windowId || '')}` }
+function signalProfileRouteId(windowId) {
+  const id = String(windowId || '')
+  return id.startsWith(SIGNAL_PROFILE_WINDOW_PREFIX) ? id.slice(SIGNAL_PROFILE_WINDOW_PREFIX.length) : ''
+}
 function createSignalSliceWindow(fieldId, patch) {
   const ownerId = String(fieldId || '')
   if (!ownerId) return ''
@@ -1635,7 +1708,10 @@ function createSignalSliceWindow(fieldId, patch) {
   signalSliceWindows.value = [...signalSliceWindows.value, {
     id,
     fieldId: ownerId,
+    sliceOpen: true,
     minimized: false,
+    profileOpen: true,
+    profileMinimized: false,
     ...patch,
   }]
   return id
@@ -1647,12 +1723,13 @@ function openOrCreateSignalSliceWindow(fieldId, patch) {
   verticalSliceControls.showSlice = true
   const current = signalSliceWindows.value.find(window => window.fieldId === ownerId)
   if (!current) return createSignalSliceWindow(ownerId, { hidden: false, ...patch })
-  const next = { ...current, ...patch, minimized: false, hidden: false }
+  const next = { ...current, ...patch, sliceOpen: true, minimized: false, hidden: false, profileOpen: true, profileMinimized: false }
   signalSliceWindows.value = [
     ...signalSliceWindows.value.filter(window => window.id !== current.id),
     next,
   ]
   removeTerrainWindowFromDock(signalSliceWindowId(current.id))
+  removeTerrainWindowFromDock(signalProfileWindowId(current.id))
   activeSignalSliceRouteId.value = ownerId
   return current.id
 }
@@ -1668,6 +1745,7 @@ function removeSignalSliceWindow(windowId) {
   const removed = signalSliceWindows.value.find(window => window.id === id)
   signalSliceWindows.value = signalSliceWindows.value.filter(window => window.id !== id)
   removeTerrainWindowFromDock(signalSliceWindowId(id))
+  removeTerrainWindowFromDock(signalProfileWindowId(id))
   if (removed && activeSignalSliceRouteId.value === removed.fieldId) {
     activeSignalSliceRouteId.value = signalSliceWindows.value.at(-1)?.fieldId || ''
   }
@@ -1676,6 +1754,7 @@ function removeSignalSliceWindowsForField(fieldId) {
   const id = String(fieldId || '')
   for (const window of signalSliceWindows.value.filter(item => item.fieldId === id)) {
     removeTerrainWindowFromDock(signalSliceWindowId(window.id))
+    removeTerrainWindowFromDock(signalProfileWindowId(window.id))
   }
   signalSliceWindows.value = signalSliceWindows.value.filter(window => window.fieldId !== id)
   if (activeSignalSliceRouteId.value === id) activeSignalSliceRouteId.value = signalSliceWindows.value.at(-1)?.fieldId || ''
@@ -1721,7 +1800,7 @@ const currentFieldSliceOpen = computed(() => {
   const id = signalPlaybackMode.value && signalPlaybackPrimaryRouteId.value
     ? signalPlaybackPrimaryRouteId.value
     : `current:${currentJobId.value || CURRENT_RUN_PANEL_ID}`
-  return signalSliceWindows.value.some(window => window.fieldId === id)
+  return signalSliceWindows.value.some(window => window.fieldId === id && window.sliceOpen !== false)
 })
 const openingJobIds = ref([])
 const terrainJobAnchors = ref({})
@@ -1756,6 +1835,8 @@ const defaultGlobeSelection = acousticTerrainBounds(
   DEFAULT_TERRAIN_SPAN_KM / 6
 )
 const globeSelection = ref(normalizeTerrainBounds(defaultGlobeSelection))
+/** 当前已成功加载的地形边界；声场胶囊运行前只按此范围校验。 */
+const terrainSceneBounds = ref(null)
 /** 全球视图滚轮放大后的地形红框；默认关闭，避免干扰环境特征的手动框选。 */
 const globeZoomSelectionEnabled = ref(false)
 /** 每次从全球视图点击“加载”都递增，地形模式据此重新加载选区。 */
@@ -2286,8 +2367,10 @@ const terrainSliceAngleLabel = computed(() => {
   return `${compass}°${cardinal ? ` ${cardinal}` : ''}`
 })
 const minimizedTerrainWindows = computed(() => terrainWindowDockOrder.value.filter((id) => {
+  const signalProfileId = signalProfileRouteId(id)
+  if (signalProfileId) return signalSliceWindows.value.some(window => window.id === signalProfileId && window.profileOpen !== false && window.profileMinimized)
   const signalRouteId = signalSliceRouteId(id)
-  if (signalRouteId) return signalSliceWindows.value.some(window => window.id === signalRouteId && window.minimized)
+  if (signalRouteId) return signalSliceWindows.value.some(window => window.id === signalRouteId && window.sliceOpen !== false && window.minimized)
   if (id === 'slice') return terrainSliceOpen.value && terrainSliceMinimized.value
   if (id === 'profile') return terrainProfileOpen.value && terrainProfileMinimized.value
   if (id === 'waveform') return signalTransmissionControls.showWaveform && vesselWaveformMinimized.value
@@ -2297,6 +2380,11 @@ const minimizedTerrainWindows = computed(() => terrainWindowDockOrder.value.filt
   return noiseProbeState.open && terrainNoiseMinimized.value
 }))
 function terrainWindowTitle(id) {
+  const signalProfileId = signalProfileRouteId(id)
+  if (signalProfileId) {
+    const window = signalSliceWindows.value.find(item => item.id === signalProfileId)
+    return window ? `声速剖面 · ${window.label}` : '声速剖面'
+  }
   const signalRouteId = signalSliceRouteId(id)
   if (signalRouteId) {
     const window = signalSliceWindows.value.find(item => item.id === signalRouteId)
@@ -2314,9 +2402,12 @@ function removeTerrainWindowFromDock(id) {
   terrainWindowDockOrder.value = terrainWindowDockOrder.value.filter((item) => item !== id)
 }
 function minimizeTerrainWindow(id) {
+  const signalProfileId = signalProfileRouteId(id)
   const signalRouteId = signalSliceRouteId(id)
-  if (signalRouteId) {
-    updateSignalSliceWindow(signalRouteId, { minimized: true })
+  if (signalProfileId) {
+    updateSignalSliceWindow(signalProfileId, { profileOpen: true, profileMinimized: true })
+  } else if (signalRouteId) {
+    updateSignalSliceWindow(signalRouteId, { sliceOpen: true, minimized: true })
   } else if (id === 'slice') {
     terrainSliceOpen.value = true
     terrainSliceMinimized.value = true
@@ -2338,10 +2429,13 @@ function minimizeTerrainWindow(id) {
   terrainWindowDockOrder.value = [...terrainWindowDockOrder.value.filter((item) => item !== id), id]
 }
 function restoreTerrainWindow(id) {
+  const signalProfileId = signalProfileRouteId(id)
   const signalRouteId = signalSliceRouteId(id)
-  if (signalRouteId) {
+  if (signalProfileId) {
+    updateSignalSliceWindow(signalProfileId, { profileOpen: true, profileMinimized: false })
+  } else if (signalRouteId) {
     verticalSliceControls.showSlice = true
-    updateSignalSliceWindow(signalRouteId, { minimized: false, hidden: false })
+    updateSignalSliceWindow(signalRouteId, { sliceOpen: true, minimized: false, hidden: false })
     activeSignalSliceRouteId.value = signalSliceWindows.value.find(window => window.id === signalRouteId)?.fieldId || ''
   } else if (id === 'slice') {
     terrainSliceMinimized.value = false
@@ -2362,9 +2456,13 @@ function restoreTerrainWindow(id) {
   removeTerrainWindowFromDock(id)
 }
 function closeTerrainWindow(id) {
+  const signalProfileId = signalProfileRouteId(id)
   const signalRouteId = signalSliceRouteId(id)
-  if (signalRouteId) {
-    removeSignalSliceWindow(signalRouteId)
+  if (signalProfileId) {
+    updateSignalSliceWindow(signalProfileId, { profileOpen: false, profileMinimized: false })
+  } else if (signalRouteId) {
+    // 同一次点击可以成对打开两个窗口，但关闭传播损失切面不能销毁声速剖面。
+    updateSignalSliceWindow(signalRouteId, { sliceOpen: false, minimized: false })
   } else if (id === 'slice') {
     terrainSliceOpen.value = false
     terrainSliceMinimized.value = false
@@ -2476,17 +2574,24 @@ function isHistoryRayCapable(layer) {
   const model = String(layer.params.model || '').trim().toLowerCase()
   return !model || model === 'bellhop'
 }
-async function ensureHistoryLayerDynamicRays(layer) {
+async function ensureHistoryLayerDynamicRays(layer, options = {}) {
   if (!isHistoryRayCapable(layer)) {
     if (layer) layer.rayLoading = false
     return null
   }
   const desiredAzimuth = normalizeAzimuth360(Number(layer.sliceAzimuthDeg) || 0)
+  const requestedLineCount = Number.isFinite(Number(options.lineCount))
+    ? Math.max(0, Math.round(Number(options.lineCount)))
+    : Number(layer.rayLineCount ?? layer.params?.lineCount ?? 0)
   const cachedAzimuth = Number(layer.rayAzimuthDeg ?? layer.sliceAzimuthDeg)
   const matchesAzimuth = azimuthDeltaDeg(cachedAzimuth, desiredAzimuth) < 1e-6
-  if (layer.rayData && layer.rayInterface === 'dynamic' && matchesAzimuth) return layer.rayData
+  const matchesLineCount = layer.rayLineCount !== undefined
+    && Number(layer.rayLineCount) === requestedLineCount
+  if (layer.rayData && layer.rayInterface === 'dynamic' && matchesAzimuth && matchesLineCount) {
+    return layer.rayData
+  }
 
-  const requestKey = `${layer.id}:${desiredAzimuth.toFixed(4)}`
+  const requestKey = `${layer.id}:${desiredAzimuth.toFixed(4)}:${requestedLineCount}`
   if (historyRayRequests.has(requestKey)) return historyRayRequests.get(requestKey)
 
   const params = layer.params
@@ -2508,13 +2613,14 @@ async function ensureHistoryLayerDynamicRays(layer) {
       coordY: Number.isFinite(sourceLat) ? sourceLat : Number(params.coordY),
       srcDepth: sourceDepth,
       range: rangeNm,
+      lineCount: requestedLineCount,
     }
     const payload = portalParamsFor(layerParams, {
       coordX: layerParams.coordX,
       coordY: layerParams.coordY,
       srcDepth: sourceDepth,
       range: rangeNm,
-      lineCount: Number(params.lineCount),
+      lineCount: requestedLineCount,
       azimuth: portalBearing,
       rtimeRes: 0,
     })
@@ -2531,6 +2637,7 @@ async function ensureHistoryLayerDynamicRays(layer) {
     layer.rayData = rayData
     layer.rayInterface = 'dynamic'
     layer.rayAzimuthDeg = desiredAzimuth
+    layer.rayLineCount = requestedLineCount
     refreshRunHistoryLayers()
     if (selectedProfileLayerId.value === layer.id) viewer?.scene?.requestRender?.()
     return rayData
@@ -2593,25 +2700,35 @@ async function showHistoryLayerProfile(id) {
   earthRaysVisible.value = true
   // 方向线拖动后重新点击「二维切面」时，旧窗口缓存已过期，按当前方位重算。
   const targetAzimuth = Number(layer.sliceAzimuthDeg) || 0
+  // 二维切面按钮只让“声线数”参与动态声线重算，其它参数仍由“运行”按钮负责。
+  const targetLineCount = Math.max(0, Math.round(Number(calcParams.value.lineCount) || 0))
   const cachedProfile = [...signalSliceWindows.value].reverse()
     .find(window => window.fieldId === windowId)?.profile || null
-  let profile = cachedProfile && azimuthDeltaDeg(cachedProfile.azimuth, targetAzimuth) < 1e-6
+  let profile = cachedProfile
+    && azimuthDeltaDeg(cachedProfile.azimuth, targetAzimuth) < 1e-6
+    && Number(cachedProfile.lineCount) === targetLineCount
     ? cachedProfile
     : null
+  layer.rayLoading = true
   try {
     if (!profile) {
-      profile = await loadExactBearing2dSlice(layer.source, layer.params, {
-        azimuthDeg: targetAzimuth,
-        rangeM: (Number(layer.sourceRadiusKm || layer.radiusKm) || 0) * 1000,
-      })
+      profile = await loadExactBearing2dSlice(
+        layer.source,
+        { ...(layer.params || {}), lineCount: targetLineCount },
+        {
+          azimuthDeg: targetAzimuth,
+          rangeM: (Number(layer.sourceRadiusKm || layer.radiusKm) || 0) * 1000,
+        },
+      )
     }
   } catch (error) {
     console.warn('[历史声场二维切面] 精确方位计算失败，使用已计算声场：', error?.message ?? error)
   }
   if (!profile) {
-    const rayData = await ensureHistoryLayerDynamicRays(layer)
+    const rayData = await ensureHistoryLayerDynamicRays(layer, { lineCount: targetLineCount })
     profile = {
       data: layer.field,
+      lineCount: targetLineCount,
       rayData,
       animated: Boolean(rayData) && verticalSliceControls.dynamicRays,
       azimuth: Number(layer.sliceAzimuthDeg) || 0,
@@ -2626,17 +2743,23 @@ async function showHistoryLayerProfile(id) {
     layer.rayData = profile.rayData
     layer.rayInterface = 'dynamic'
     layer.rayAzimuthDeg = Number(profile.azimuth) || Number(layer.sliceAzimuthDeg) || 0
+    layer.rayLineCount = targetLineCount
   }
   const sliceWindowId = openOrCreateSignalSliceWindow(windowId, {
     profile,
+    soundField: layer.field,
+    soundProfile: layer.field?.soundProfile || null,
     // 标题严格复用对应胶囊显示的时间，不再回退到工作/声场 ID。
     label: layer.time || '时间未记录',
     accent: layer.accent || '#bb62ff',
     minimized: false,
     kind: 'history',
     layerId: id,
+    bottomTypeSegments: layer.bottomTypeSegments || [],
+    bottomTypeState: layer.bottomTypeState || 'idle',
   })
   removeTerrainWindowFromDock(signalSliceWindowId(sliceWindowId))
+  layer.rayLoading = false
   viewer?.scene?.requestRender?.()
 }
 /** 关闭当前正在展示该声场的垂直切面与声速剖面窗口。 */
@@ -2682,6 +2805,7 @@ function closeTerrainRun() {
   raySourceData.value = null
   currentVolumeTexture = null
   terrainTexture.value = null
+  currentFieldBaseParams.value = null
   soundResultCache['3d'] = null
   if (!runHistoryLayers.value.length) {
     volumeVisible.value = false
@@ -2697,6 +2821,8 @@ function toggleTerrainSettings() {
   simulationControls.sidebarOpen = !simulationControls.sidebarOpen
 }
 async function toggleTerrainSlice() {
+  // 重试开始即撤下上一次二维切面失败提示；新的失败会在 catch 中重新写入。
+  if (String(errorText.value || '').startsWith('二维切面计算失败：')) errorText.value = ''
   selectedProfileLayerId.value = ''
   const fieldId = signalPlaybackMode.value && signalPlaybackPrimaryRouteId.value
     ? signalPlaybackPrimaryRouteId.value
@@ -2706,16 +2832,25 @@ async function toggleTerrainSlice() {
   const source = terrainSource.value
     || sourcePoint.value
     || { lon: calcParams.value.coordX, lat: calcParams.value.coordY, depth: calcParams.value.srcDepth }
+  currentSliceLoading.value = true
   try {
     // 方向线拖动后重新打开二维切面时，按当前方位重算，不直接复用旧窗口数据。
     const targetAzimuth = Number(sliceAzimuthDeg.value) || 0
+    // 二维切面按钮只让“声线数”参与重算；其它参数使用该声场计算时的快照。
+    const targetLineCount = Math.max(0, Math.round(Number(calcParams.value.lineCount) || 0))
+    const sliceBaseParams = {
+      ...(currentFieldBaseParams.value || calcParams.value),
+      lineCount: targetLineCount,
+    }
     const existingProfile = [...signalSliceWindows.value].reverse()
       .find(window => window.fieldId === fieldId)?.profile
-    let profile = existingProfile && azimuthDeltaDeg(existingProfile.azimuth, targetAzimuth) < 1e-6
+    let profile = existingProfile
+      && azimuthDeltaDeg(existingProfile.azimuth, targetAzimuth) < 1e-6
+      && Number(existingProfile.lineCount) === targetLineCount
       ? existingProfile
       : null
     if (!profile) {
-      profile = await loadExactBearing2dSlice(source, calcParams.value, {
+      profile = await loadExactBearing2dSlice(source, sliceBaseParams, {
         azimuthDeg: targetAzimuth,
         rangeM: sourceRadiusKm.value * 1000,
       })
@@ -2724,6 +2859,7 @@ async function toggleTerrainSlice() {
       await activateDynamicRaysForCurrentAzimuth()
       profile = {
         data: terrainField.value || raySourceData.value,
+        lineCount: targetLineCount,
         rayData: staticRayData.value,
         animated: Boolean(staticRayData.value) && verticalSliceControls.dynamicRays,
         azimuth: Number(sliceAzimuthDeg.value) || 0,
@@ -2737,20 +2873,32 @@ async function toggleTerrainSlice() {
     const accent = signalPlaybackMode.value
       ? (signalPlaybackActiveFields.value.find(field => field.routeId === fieldId)?.accent || '#03d9cf')
       : '#03d9cf'
+    const ownerField = signalPlaybackMode.value
+      ? (signalPlaybackActiveFields.value.find(field => field.routeId === fieldId)?.field || terrainField.value)
+      : terrainField.value
     openOrCreateSignalSliceWindow(fieldId, {
       profile,
+      soundField: ownerField,
+      soundProfile: ownerField?.soundProfile || null,
       // 当前声场窗口与当前胶囊使用同一个时间文本；任务 ID 只用于内部定位。
       label: terrainRunTime.value || '时间未记录',
       accent,
       minimized: false,
       kind: signalPlaybackMode.value ? 'route' : 'current',
+      bottomTypeSegments: signalPlaybackMode.value
+        ? (signalPlaybackActiveFields.value.find(field => field.routeId === fieldId)?.bottomTypeSegments || [])
+        : [...bottomTypeSegments.value],
+      bottomTypeState: signalPlaybackMode.value ? 'idle' : bottomTypeState.value,
     })
     verticalSliceControls.dynamicRays = true
     earthRaysVisible.value = true
     dynamicRaysActivated.value = true
+    if (String(errorText.value || '').startsWith('二维切面计算失败：')) errorText.value = ''
     viewer?.scene?.requestRender?.()
   } catch (error) {
     errorText.value = `二维切面计算失败：${error?.message ?? error}`
+  } finally {
+    currentSliceLoading.value = false
   }
 }
 function runTerrainField() {
@@ -3436,7 +3584,7 @@ const activeSignalFieldPanels = computed(() => signalPlaybackActiveFields.value
     anchor,
     time: field.timeLabel || '',
     minimized: signalFieldPanelMinimizedIds.value.includes(field.id),
-    sliceOpen: signalSliceWindows.value.some(window => window.fieldId === field.routeId),
+    sliceOpen: signalSliceWindows.value.some(window => window.fieldId === field.routeId && window.sliceOpen !== false),
     rayBusy: signalSliceLoadingRouteIds.value.includes(field.routeId),
   }
 }))
@@ -4115,13 +4263,14 @@ const calcParams = ref({
   lineCount: 10,
   rayInterface: 'dynamic',
   coherent: false,
+  waterChanged: false,
 })
 
 /** 侧边栏「仿真配置」与计算参数共享的字段。 */
 const SIMULATION_FIELD_KEYS = Object.freeze([
   'model', 'time', 'coordX', 'coordY', 'srcDepth',
   'grazingAngleMin', 'grazingAngleMax',
-  'range', 'sector', 'lineCount', 'coherent',
+  'range', 'sector', 'lineCount', 'coherent', 'waterChanged',
 ])
 let syncingSimulationControls = false
 watch(simulationControls, () => {
@@ -4483,6 +4632,10 @@ const detectedSeaIce = ref(false)
  */
 const dynamicRaysActivated = ref(false)
 const dynamicRayLoading = ref(false)
+/** 当前声场点击「二维切面」后的独立计算状态（不影响运行按钮）。 */
+const currentSliceLoading = ref(false)
+/** 当前三维声场计算时使用的参数快照；二维切面只用它 + 最新声线数。 */
+const currentFieldBaseParams = ref(null)
 const rayRequestByKey = new Map()
 // 二维声线响应包含每条射线的完整轨迹，单个方位就可能很大。三维计算只需要
 // 当前切面对应的声线；限制为最近两个方位，避免遍历所有扇面后累积数 GB。
@@ -4699,9 +4852,290 @@ const profileDirectionLayerId = computed(() => {
   }
   return selectedProfileLayer.value?.id || 'current'
 })
-const profileSoundProfile = computed(() => (
+const soundProfileSource = ref('local')
+const customSoundProfile = ref(null)
+const fetchedSoundProfile = ref(null)
+const soundProfileFetching = ref(false)
+const soundProfileFetchError = ref('')
+const soundProfileBatchRunning = ref(false)
+const soundProfileBatchExporting = ref(false)
+const soundProfileBatchResults = ref([])
+const sceneSoundFieldExportReady = computed(() => (
+  runHistoryLayers.value.some(layer => layer?.field)
+  || Boolean(terrainField.value)
+))
+// 三维结果中的 soundProfile 是后端随该声场返回的声源位置 SSP；选中历史声场时
+// 必须优先使用该声场自身的数据，避免被当前切面或其它声场的剖面替换。
+const localSoundProfile = computed(() => (
   selectedProfileLayer.value?.field?.soundProfile || terrainField.value?.soundProfile || null
 ))
+const profileSoundProfile = computed(() => (
+  soundProfileSource.value === 'custom' && customSoundProfile.value
+    ? customSoundProfile.value
+    : localSoundProfile.value
+))
+function setSoundProfileSource(source) {
+  soundProfileSource.value = source === 'custom' ? 'custom' : 'local'
+}
+function applyCustomSoundProfile(profile) {
+  if (!profile || !Array.isArray(profile.depth) || !Array.isArray(profile.speed)) return
+  customSoundProfile.value = {
+    depth: profile.depth.map(Number),
+    speed: profile.speed.map(Number),
+  }
+  soundProfileSource.value = 'custom'
+}
+function usableSoundProfile(profile) {
+  const depths = Array.isArray(profile?.depth) ? profile.depth : []
+  const speeds = Array.isArray(profile?.speed) ? profile.speed : []
+  return Math.min(depths.length, speeds.length) >= 2
+}
+const soundProfileRunDefaults = computed(() => {
+  const base = selectedProfileLayer.value?.params || currentFieldBaseParams.value || calcParams.value
+  const frequency = Number(base?.minFreq ?? base?.maxFreq)
+  return {
+    coordX: Number(profileSourceLon.value),
+    coordY: Number(profileSourceLat.value),
+    srcDepth: Number(base?.srcDepth),
+    frequency: Number.isFinite(frequency) ? frequency : 100,
+    range: Number(base?.range),
+    grazingAngleMin: Number(base?.grazingAngleMin),
+    grazingAngleMax: Number(base?.grazingAngleMax),
+    lineCount: Number(base?.lineCount),
+    sector: Number(base?.sector),
+  }
+})
+
+function soundProfileRunParamsForWindow(window) {
+  const layer = window?.layerId ? runHistoryLayers.value.find(item => item.id === window.layerId) : null
+  const base = layer?.params || window?.params || currentFieldBaseParams.value || calcParams.value
+  const source = layer?.source || window?.profile || {}
+  const frequency = Number(base?.minFreq ?? base?.maxFreq)
+  return {
+    coordX: Number(source?.lon ?? source?.sourceLon ?? profileSourceLon.value),
+    coordY: Number(source?.lat ?? source?.sourceLat ?? profileSourceLat.value),
+    srcDepth: Number(source?.depth ?? source?.depth_m ?? source?.sourceDepthM ?? base?.srcDepth),
+    frequency: Number.isFinite(frequency) ? frequency : 100,
+    range: Number(base?.range),
+    grazingAngleMin: Number(base?.grazingAngleMin),
+    grazingAngleMax: Number(base?.grazingAngleMax),
+    lineCount: Number(base?.lineCount),
+    sector: Number(base?.sector),
+  }
+}
+
+function normalizedSoundProfileRunParams(input = {}) {
+  const defaults = soundProfileRunDefaults.value
+  const number = (key, fallback) => Number.isFinite(Number(input[key])) ? Number(input[key]) : Number(fallback)
+  const firstAngle = Math.max(-90, Math.min(90, number('grazingAngleMin', defaults.grazingAngleMin)))
+  const secondAngle = Math.max(-90, Math.min(90, number('grazingAngleMax', defaults.grazingAngleMax)))
+  const frequency = Math.max(1, number('frequency', defaults.frequency))
+  return {
+    ...(selectedProfileLayer.value?.params || currentFieldBaseParams.value || calcParams.value),
+    coordX: number('coordX', defaults.coordX),
+    coordY: number('coordY', defaults.coordY),
+    srcDepth: Math.max(0, number('srcDepth', defaults.srcDepth)),
+    minFreq: frequency,
+    maxFreq: frequency,
+    range: Math.max(0.1, number('range', defaults.range)),
+    grazingAngleMin: Math.min(firstAngle, secondAngle),
+    grazingAngleMax: Math.max(firstAngle, secondAngle),
+    lineCount: Math.max(0, Math.round(number('lineCount', defaults.lineCount))),
+    sector: Math.max(1, Math.min(360, Math.round(number('sector', defaults.sector)))),
+  }
+}
+
+async function runSoundProfileBatch(input, visibleProfiles = [], requestedProfiles = null) {
+  if (loading.value || soundProfileBatchRunning.value) return
+  const params = normalizedSoundProfileRunParams(input)
+  const activeSceneBounds = terrainSceneBounds.value || globeSelection.value
+  if (!terrainBoundsContainPoint(activeSceneBounds, params.coordX, params.coordY)) {
+    soundProfileFetchError.value = '输入位置超出场景范围，须重新加载场景再尝试'
+    return
+  }
+  // 三类剖面各自独立：缺失或无效的类别直接跳过、不产出结果；其余类别照常计算。
+  const candidates = [
+    { id: 'local', label: '本地', profile: requestedProfiles?.local || localSoundProfile.value },
+    { id: 'custom', label: '自定义', profile: requestedProfiles?.custom || customSoundProfile.value },
+    { id: 'fetched', label: '获取', profile: requestedProfiles?.fetched || fetchedSoundProfile.value },
+  ]
+  const visible = new Set(Array.isArray(visibleProfiles) ? visibleProfiles : [])
+  const variants = candidates.filter(item => visible.has(item.id) && usableSoundProfile(item.profile))
+  const skipped = candidates.filter(item => visible.has(item.id) && !usableSoundProfile(item.profile)).map(item => item.label)
+  if (!variants.length) {
+    soundProfileFetchError.value = '当前没有至少包含两行有效数据的声速剖面'
+    return
+  }
+  soundProfileBatchRunning.value = true
+  soundProfileBatchResults.value = []
+  soundProfileFetchError.value = ''
+  errorText.value = ''
+  try {
+    if (analysisMode.value !== '3d') switchMode('3d')
+    await validateSourceDepthAgainstTerrain(params)
+    params.regionType = await detectSeaIceRegion(params)
+    Object.assign(calcParams.value, JSON.parse(JSON.stringify(params)))
+    terrainRunVisible.value = true
+    terrainRunMinimized.value = false
+    terrainSource.value = { lon: params.coordX, lat: params.coordY, depth: params.srcDepth }
+    terrainRadiusKm.value = params.range * 1.852
+    const completed = []
+    const failed = []
+    // 单个剖面计算失败时只跳过该结果，不中断其它剖面。
+    let pendingArchive = false
+    for (let index = 0; index < variants.length; index += 1) {
+      const variant = variants[index]
+      // 只归档已经成功算出的上一个声场，保证场景里不会残留未完成的结果。
+      if (pendingArchive) {
+        archiveCurrent3dRun()
+        pendingArchive = false
+      }
+      loadingMessage.value = `正在计算${variant.label}声速剖面声场（${completed.length + failed.length + 1}/${variants.length}）…`
+      try {
+        const customSSP = variant.profile.depth.map((depth, sampleIndex) => ({
+          depth: Number(depth),
+          speed: Number(variant.profile.speed[sampleIndex]),
+        })).filter(sample => Number.isFinite(sample.depth) && Number.isFinite(sample.speed) && sample.speed > 0)
+        const payload = portalParamsFor(params, {
+          range: params.range,
+          minFreq: params.minFreq,
+          maxFreq: params.maxFreq,
+          sector: params.sector,
+          lineCount: params.lineCount,
+          customSSP,
+        })
+        const response = await analyse3dTLRDByModel(payload, params.model, params.regionType === 'ice')
+        const field = parseAnalyse3DTlrd(response)
+        terrainRunTime.value = `${variant.label} SSP · ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`
+        await loadData({ response, regionType: params.regionType })
+        if (!soundField?.loaded || !raySourceData.value) throw new Error(`${variant.label}声速剖面声场未生成有效结果`)
+        completed.push({ id: variant.id, label: variant.label, profile: variant.profile, field, params: { ...params } })
+        soundProfileBatchResults.value = [...completed]
+        pendingArchive = true
+      } catch (error) {
+        failed.push({ id: variant.id, label: variant.label, message: error?.message || String(error) })
+      }
+    }
+    soundProfileBatchResults.value = completed
+    const summary = []
+    if (completed.length) summary.push(`已完成 ${completed.length} 个（${completed.map(item => item.label).join('、')}）`)
+    if (skipped.length) summary.push(`缺少${skipped.join('、')}剖面，已跳过`)
+    if (failed.length) summary.push(`${failed.map(item => item.label).join('、')}计算失败`)
+    statusText.value = summary.join('；') || '未生成声速剖面声场'
+    if (!completed.length) {
+      soundProfileFetchError.value = failed.length
+        ? `声速剖面声场计算失败：${failed.map(item => `${item.label}：${item.message}`).join('；')}`
+        : '未生成任何声速剖面声场'
+    }
+  } catch (error) {
+    soundProfileFetchError.value = error?.message || String(error)
+    errorText.value = `声速剖面批量计算失败：${error?.message || error}`
+  } finally {
+    soundProfileBatchRunning.value = false
+    loadingMessage.value = ''
+  }
+}
+
+function runWithSoundProfile(request) {
+  if (request?.batch) {
+    void runSoundProfileBatch(request.params, request.visibleProfiles, request.profiles)
+    return
+  }
+  if (loading.value) return
+  setSoundProfileSource(request)
+  runTerrainField()
+}
+
+async function exportSoundProfileBatch() {
+  if (soundProfileBatchExporting.value) return
+  const results = runHistoryLayers.value
+    .filter(layer => layer?.field)
+    .map((layer, index) => ({
+      id: layer.id || `scene-field-${index + 1}`,
+      label: layer.time ? `场景声场 ${layer.time}` : `场景声场 ${index + 1}`,
+      field: layer.field,
+      profile: layer.field?.soundProfile,
+      params: layer.params || {},
+      source: layer.source || null,
+      visible: layer.visible !== false,
+    }))
+  if (terrainField.value) {
+    results.push({
+      id: 'current-scene-field',
+      label: terrainRunTime.value ? `当前声场 ${terrainRunTime.value}` : '当前声场',
+      field: terrainField.value,
+      profile: terrainField.value.soundProfile,
+      params: JSON.parse(JSON.stringify(calcParams.value)),
+      source: sourcePoint.value || terrainSource.value || null,
+      visible: volumeVisible.value !== false,
+    })
+  }
+  if (!results.length) {
+    soundProfileFetchError.value = '当前场景没有可导出的声场体数据'
+    return
+  }
+  soundProfileBatchExporting.value = true
+  try {
+    const blob = await buildSspBatchExport(results)
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    downloadBlob(blob, `ssp_sound_fields_${stamp}.zip`)
+  } catch (error) {
+    soundProfileFetchError.value = `导出失败：${error?.message || error}`
+  } finally {
+    soundProfileBatchExporting.value = false
+  }
+}
+function soundProfileFromStationResponse(response) {
+  const raw = response?.Data?.Units?.[0]?.Response?.data
+  const samples = Array.isArray(raw) ? raw : []
+  const pairs = []
+  for (const sample of samples) {
+    const depth = Number(sample?.x)
+    const speed = Number(sample?.y)
+    if (Number.isFinite(depth) && depth >= 0 && Number.isFinite(speed) && speed > 0) pairs.push({ depth, speed })
+  }
+  return pairs.length >= 2
+    ? { depth: pairs.map(item => item.depth), speed: pairs.map(item => item.speed) }
+    : null
+}
+async function fetchSoundProfileAtTime(request) {
+  if (soundProfileFetching.value) return
+  const value = request && typeof request === 'object' ? request.time : request
+  const time = normalizePortalTime(value)
+  const coordX = Number(request?.lon ?? profileSourceLon.value)
+  const coordY = Number(request?.lat ?? profileSourceLat.value)
+  if (!Number.isFinite(coordX) || !Number.isFinite(coordY)) {
+    soundProfileFetchError.value = '当前声源经纬度无效'
+    return
+  }
+  soundProfileFetching.value = true
+  soundProfileFetchError.value = ''
+  try {
+    // GetEnvDataStation 的 DT_ENV_SOUND 路径只读取 HYCOM 温盐并用 Mackenzie 公式合成声速，
+    // 不进入 Analyse2DTLRD / Bellhop 传播损失计算。
+    const response = await getEnvDataStation({
+      dataSource: 'HYCOM',
+      dataType: 'DT_ENV_SOUND',
+      time,
+      timeRes: 0,
+      coordX,
+      coordY,
+      isReconstruct: false,
+      rdataSource: 'HYCOM',
+      rtime: time,
+      rtimeRes: 0,
+    })
+    const profile = soundProfileFromStationResponse(response)
+    if (!profile) throw new Error('该时间、该位置的 HYCOM 温盐数据未生成有效声速剖面')
+    fetchedSoundProfile.value = profile
+    calcParams.value.time = time
+    soundProfileSource.value = 'local'
+  } catch (error) {
+    soundProfileFetchError.value = error?.message || String(error)
+  } finally {
+    soundProfileFetching.value = false
+  }
+}
 const profileSourceLon = computed(() => Number(
   exactBearingProfile.value?.sourceLon
     ?? selectedProfileLayer.value?.source?.lon
@@ -4737,6 +5171,21 @@ const profileSeabedDepth = computed(() => {
   }
   const depth = Number(field.seabedDepthAt(sectorIndex, 0))
   return Number.isFinite(depth) && depth > 0 ? depth : NaN
+})
+const profileFieldMaxDepth = computed(() => {
+  const field = selectedProfileLayer.value?.field || terrainField.value
+  const bottomDepths = Array.isArray(field?.bottom)
+    ? field.bottom.flatMap((sector) => (
+        Array.isArray(sector)
+          ? sector.map(Number).filter(value => Number.isFinite(value) && value < 0).map(value => -value)
+          : []
+      ))
+    : []
+  if (bottomDepths.length) return Math.max(...bottomDepths)
+  const direct = Number(field?.depthMax)
+  if (Number.isFinite(direct) && direct > 0) return direct
+  const depths = Array.isArray(field?.grid?.depth) ? field.grid.depth.map(Number).filter(Number.isFinite) : []
+  return depths.length ? Math.max(...depths) : NaN
 })
 
 /* ── 侧边栏「垂直切面」控件 ↔ 本地状态双向同步 ── */
@@ -5260,7 +5709,10 @@ function portalParamsFor(sourceParams = calcParams.value, extra = {}) {
     maxFreq: Number(p.maxFreq),
     grazingAngle: (minAngle + maxAngle) / 2,
     beamWidth: maxAngle - minAngle,
-    isWaterChanged: true,
+    isWaterChanged: Boolean(p.waterChanged),
+    ...(soundProfileSource.value === 'custom' && customSoundProfile.value
+      ? { customSSP: customSoundProfile.value.depth.map((depth, index) => ({ depth, speed: customSoundProfile.value.speed[index] })) }
+      : {}),
     coherent: Boolean(p.coherent),
     ...extra,
   }
@@ -5525,14 +5977,35 @@ watch(
   }
 )
 
-// 顶部“运行”：按约定进入三维声场并使用当前默认参数直接提交计算。
+/** 根据运行入口加载场景：仿真配置使用输入经纬度中心的 100 km×100 km；顶部示例使用默认区域。 */
+function prepareTerrainRegionForRun(source) {
+  const configured = source === 'configured'
+  const center = configured
+    ? { lon: Number(calcParams.value.coordX), lat: Number(calcParams.value.coordY) }
+    : { lon: 116, lat: 16 }
+  if (![center.lon, center.lat].every(Number.isFinite)) return false
+  if (!configured) {
+    calcParams.value.coordX = center.lon
+    calcParams.value.coordY = center.lat
+  }
+  const targetBounds = normalizeTerrainBounds(acousticTerrainBounds(center, DEFAULT_TERRAIN_SPAN_KM / 6))
+  globeSelection.value = targetBounds
+  // 选区就是本次即将加载的有效场景范围。不能先清空再等待子组件回传：当区域
+  // 与当前地形相同时子组件会跳过重复加载，从而导致后续 SSP 校验把空范围误判为越界。
+  terrainSceneBounds.value = { ...targetBounds }
+  globeSelectionToken.value += 1
+  clearTerrainReturn()
+  cleanGlobeView.value = false
+  return true
+}
+
+// 顶部“运行”与仿真配置“运行仿真”共用计算入口，但场景区域来源不同。
 let pendingRun = false
 function executeRunRequest() {
   if (!pendingRun || !viewerReady.value) return
   pendingRun = false
-  const source = props.viewMode === 'terrain' ? { coordX: calcParams.value.coordX, coordY: calcParams.value.coordY } : null
+  prepareTerrainRegionForRun(props.runSource)
   if (analysisMode.value !== '3d') switchMode('3d')
-  if (source) Object.assign(calcParams.value, source)
   parameterPanelOpen.value = false
   resultPanelOpen.value = false
   nextTick(() => {
@@ -7530,7 +8003,9 @@ async function loadExactBearing2dSlice(source, params = null, options = {}) {
     srcDepth: Number.isFinite(sourceDepth) ? sourceDepth : Number(calcParams.value.srcDepth),
     range: rangeNm,
     azimuth: bearingCompass,
-    lineCount: Number(baseParams.lineCount) || Number(calcParams.value.lineCount) || 10,
+    lineCount: Number.isFinite(Number(baseParams.lineCount))
+      ? Math.max(0, Math.round(Number(baseParams.lineCount)))
+      : (Number(calcParams.value.lineCount) || 10),
     rtimeRes: 0,
   })
   const ice = String(baseParams.regionType || calcParams.value.regionType) === 'ice'
@@ -7549,11 +8024,15 @@ async function loadExactBearing2dSlice(source, params = null, options = {}) {
   }
   // 单独保存真实方位的二维剖面，不覆盖三维场的 raySourceData / 历史层 field，
   // 避免破坏三维体渲染；切面图表优先使用这份精确数据。
+  const adaptedData = adapt2dTlResponse(tlJson, bearingCompass)
+  const adaptedField = parseAnalyse3DTlrd(adaptedData)
   return {
-    data: adapt2dTlResponse(tlJson, bearingCompass),
+    data: adaptedData,
+    soundProfile: adaptedField.soundProfile,
     rayData: rayJson,
     animated: Boolean(rayJson) && verticalSliceControls.dynamicRays,
     azimuth: internalAzimuth,
+    lineCount: Math.max(0, Math.round(Number(payload.lineCount) || 0)),
     sourceLon,
     sourceLat,
     sourceDepthM: payload.srcDepth,
@@ -7606,16 +8085,30 @@ async function showActiveSignalFieldProfile(panel) {
     // 选中该声场体，让方向方位线跟随这个胶囊的声源，而不是当前运行的声源。
     selectedProfileLayerId.value = panel?.layerId || ''
     try {
+      // 二维切面按钮让最新“声线数”参与动态声线计算，其它参数仍沿用该声场参数。
+      const targetLineCount = Math.max(0, Math.round(Number(calcParams.value.lineCount) || 0))
+      const sliceParams = {
+        ...(layer?.params || panel?.params || calcParams.value),
+        lineCount: targetLineCount,
+      }
       const existingProfile = [...signalSliceWindows.value].reverse().find(window => window.fieldId === routeId)?.profile
-      const profile = existingProfile || await loadExactBearing2dSlice(source, layer?.params || panel?.params)
+      const profile = existingProfile
+        && Number(existingProfile.lineCount) === targetLineCount
+        ? existingProfile
+        : await loadExactBearing2dSlice(source, sliceParams)
       if (profile) {
+        if (layer && profile.rayData) layer.rayLineCount = targetLineCount
         openOrCreateSignalSliceWindow(routeId, {
           profile,
+          soundField: layer?.field || panel?.field || null,
+          soundProfile: layer?.field?.soundProfile || panel?.field?.soundProfile || null,
           // 航线切面标题与被点击胶囊的时间保持完全一致。
           label: panel?.time || '时间未记录',
           accent: panel?.accent || '#03d9cf',
           minimized: false,
           kind: 'route',
+          bottomTypeSegments: layer?.bottomTypeSegments || panel?.bottomTypeSegments || [],
+          bottomTypeState: layer?.bottomTypeState || panel?.bottomTypeState || 'idle',
         })
         removeTerrainWindowFromDock(signalSliceWindowId(routeId))
         verticalSliceControls.dynamicRays = true
@@ -8332,6 +8825,14 @@ function adapt2dTlResponse(tlJson, azimuthDeg) {
         y: colIndices.map((index) => rawAlt.y?.[index]),
       }
     : null
+  const rawSoundProfile = response?.reconstructDataVS
+  const rawSoundDepth = Array.isArray(rawSoundProfile?.x) ? rawSoundProfile.x : rawProfile.z
+  const rawSoundSpeed = Array.isArray(rawSoundProfile?.y) ? rawSoundProfile.y : []
+  const sampledSoundDepth = rowIndices.map((index) => Number(rawSoundDepth?.[index] ?? rawProfile.z[index]))
+  const sampledSoundSpeed = rowIndices.map((index) => {
+    const value = Number(rawSoundSpeed[index])
+    return Number.isFinite(value) && value > 0 ? value : null
+  })
   return {
     'Technical Support': tlJson?.['Technical Support'] || 'XWOcean',
     Data: {
@@ -8345,7 +8846,7 @@ function adapt2dTlResponse(tlJson, azimuthDeg) {
           Response: {
             calcFrequency: response.calcFrequency,
             altitudeList: { size: altitude ? 1 : 0, pairedDataVS: altitude ? [altitude] : [] },
-            reconstructDataVS: { size: row, x: profile.z, y: new Array(row).fill(null) },
+            reconstructDataVS: { size: row, x: sampledSoundDepth, y: sampledSoundSpeed },
             loadingTlv: {
               row,
               col,
@@ -10213,6 +10714,9 @@ async function loadTlrdData(precomputedResponse = null) {
 
   applyScatterPoints([], wedge.pathMaxM)
   scheduleBottomTypesForAzimuth(sliceAzimuthDeg.value, 0)
+  // 保住本次三维计算实际使用的参数；之后二维切面只在此基础上替换最新声线数，
+  // 避免把为下一次运行修改的其它参数带入二维切面。
+  currentFieldBaseParams.value = cloneWorkspacePlain(calcParams.value)
   if (completedJobId) {
     // 只记录当前会话中的任务号；工作区在用户点击“保存当前工作区”时才写入。
     currentJobId.value = completedJobId
@@ -12129,6 +12633,8 @@ input[type='range']:disabled {
 .terrain-slice-window,.terrain-profile-window { position: absolute; z-index: 15; background: #051321; border: 1px solid #267089; border-radius: 7px; overflow: hidden; box-shadow: 0 14px 30px #00101d60; }
 .terrain-slice-window { top: 60px; right: 24px; width: min(620px, 49%); }
 .terrain-profile-window { right: 18px; top: 390px; width: min(310px, 32%); max-height: calc(100% - 425px); overflow-y: auto; z-index: 16; }
+.terrain-profile-window.chart-only { height: min(470px, calc(100% - 425px)); overflow: hidden; }
+.terrain-profile-window.chart-only :deep(.ssp-chart) { width: 100%; height: calc(100% - 31px); }
 .terrain-window-title { display: flex; justify-content: space-between; align-items: center; height: 31px; padding: 0 6px 0 10px; background: #002434; color: #03cfc6; font: 11px 'Microsoft YaHei',sans-serif; cursor: move; touch-action: none; }
 .terrain-window-actions { display: flex; align-items: center; gap: 2px; }
 .terrain-window-title button { width: 25px; height: 25px; padding: 0; border: 0; color: #9ab3c8; background: transparent; cursor: pointer; font-size: 18px; line-height: 1; }

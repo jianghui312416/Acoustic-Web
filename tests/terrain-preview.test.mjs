@@ -21,12 +21,21 @@ const {
   normalizeTerrainBounds,
   panThumbView,
   resizeTerrainBounds,
+  terrainBoundsContainPoint,
   terrainBoundsKm,
   thumbPointToLonLat,
   viewPointToLonLat,
   zoomThumbView,
 } = await import('../src/utils/terrainPreview.js')
 const { createTerrainProjection } = await import('../src/utils/terrainScene.js')
+
+test('terrainBoundsContainPoint checks loaded bounds and dateline aliases', () => {
+  assert.equal(terrainBoundsContainPoint({ west: 115, east: 117, south: 15, north: 17 }, 116, 16), true)
+  assert.equal(terrainBoundsContainPoint({ west: 115, east: 117, south: 15, north: 17 }, 118, 16), false)
+  assert.equal(terrainBoundsContainPoint({ west: 179, east: 181, south: -1, north: 1 }, -179.5, 0), true)
+  assert.equal(terrainBoundsContainPoint(null, 116, 16), false)
+  assert.equal(terrainBoundsContainPoint(null, 0, 0), false)
+})
 
 test('terrain bounds are normalized and kept inside world limits', () => {
   const bounds = normalizeTerrainBounds({ west: 30, south: 20, east: 10, north: 5 })

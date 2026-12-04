@@ -5,6 +5,7 @@ import {
   planTerrainVolumeEntries,
   resolveTerrainVolumeSkips,
 } from '../src/utils/terrainVolumeEntries.js'
+import { terrainVolumeHidden } from '../src/utils/terrainScene.js'
 
 const terrain = await readFile(
   new URL('../src/components/terrain/TerrainPreviewMode.vue', import.meta.url), 'utf8',
@@ -140,6 +141,14 @@ test('地形绘制接到规划结果，并按 skipLayerIds 让 Canvas 跳过已�
   // Canvas 侧依据 skipLayerIds 跳过已被 GPU 光线步进绘制的历史层。
   assert.match(
     terrainScene,
-    /const skipVolumeFaces = \(fieldLayer\.primary && skipPrimaryVolume\) \|\| gpuLayerIds\.has\(fieldLayer\.id\)/,
+    /const skipVolumeFaces = hideVolumeFaces[\s\S]*?gpuLayerIds\.has\(fieldLayer\.id\)/,
   )
+})
+
+test('透明度为零时 GPU 和 Canvas 回退都隐藏全部体面片', () => {
+  assert.equal(terrainVolumeHidden({ opacity: 0 }), true)
+  assert.equal(terrainVolumeHidden({ opacity: 1, alphaScale: 0 }), true)
+  assert.equal(terrainVolumeHidden({ opacity: 1 }), false)
+  assert.equal(terrainVolumeHidden({ opacity: 1, volumeVisible: false }), true)
+  assert.doesNotMatch(terrainScene, /Number\(controls\.opacity\) \|\| 1\.7/)
 })

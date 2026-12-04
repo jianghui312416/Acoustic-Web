@@ -226,7 +226,7 @@ const props = defineProps({
   /** 参数卡片打开期间暂时隐藏站点卡片，关闭后恢复。 */
   stationParametersOpen: { type: Boolean, default: false },
 })
-const emit = defineEmits(['anchor', 'layer-anchors', 'bounds-change', 'load-terrain', 'request-globe', 'station-run', 'station-parameters', 'station-pick', 'noise', 'receiver-pick', 'receiver-select', 'receiver-move', 'receiver-update', 'receiver-delete', 'update:thumbnailCollapsed', 'arrow-azimuth'])
+const emit = defineEmits(['anchor', 'layer-anchors', 'bounds-change', 'scene-bounds-change', 'load-terrain', 'request-globe', 'station-run', 'station-parameters', 'station-pick', 'noise', 'receiver-pick', 'receiver-select', 'receiver-move', 'receiver-update', 'receiver-delete', 'update:thumbnailCollapsed', 'arrow-azimuth'])
 const station = ref(null)
 const trackPointAnchor = ref(null)
 const trackPointCardPoint = computed(() => {
@@ -1714,6 +1714,7 @@ async function loadTerrain(next) {
     if (request !== token || disposed) return
     grid.value = data
     loadedBounds.value = target
+    emit('scene-bounds-change', { ...target })
     status.value = 'ready'
     await nextTick()
     scheduleDraw()
@@ -1730,6 +1731,7 @@ function switchBathymetrySource(source) {
   setBathymetrySource(source)
   grid.value = null
   loadedBounds.value = null
+  emit('scene-bounds-change', null)
   loadTerrain(bounds.value)
 }
 

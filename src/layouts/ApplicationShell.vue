@@ -13,7 +13,7 @@
       @select-view-mode="$emit('select-view-mode', $event)"
       @toggle-collapse="$emit('toggle-collapse')"
       @toggle-thumbnail="$emit('toggle-thumbnail')"
-      @run="$emit('run')"
+      @run="$emit('run', $event)"
       @run-signal="$emit('run-signal')"
       @stop-signal="$emit('stop-signal')"
     />

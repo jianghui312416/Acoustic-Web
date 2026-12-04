@@ -182,6 +182,7 @@ uniform vec2 uValue;
 uniform vec2 uDb;
 // x = 基础透明度，y = 体密度倍率，z = TL 色彩对比度倍率，w = 边缘锐度倍率。
 uniform vec4 uAlpha;
+uniform int uOverallOpacity;
 uniform vec3 uClipInfo;
 uniform float uFeatherM;
 // 信号余量派生模式：x=启用, y=常数偏移(SL-NL-DT+AG), z=目标最小深度, w=最大深度
@@ -288,12 +289,54 @@ void main() {
   bool hasRangeOutsideSample = false;
   float rangeOutsideS = uSMax;
 
+  // Signal-excess target band. When min depth == max depth the band has zero
+  // thickness, so the ray-march would never land inside it and the layer would
+  // be invisible. Detect that degenerate band and solve for the exact ray
+  // parameter where the target depth plane is crossed; the normal per-sample
+  // pipeline below then renders that single depth layer.
+  float excessCellM = (uPath.w - uPath.z) / max(1.0, float(textureShape.z - 1));
+  bool excessSingleLayer = uExcess.x > 0.5
+    && (uExcess.w - uExcess.z) < max(0.001, excessCellM) * 0.5;
+  float excessTargetS = uSMax;
+  if (excessSingleLayer) {
+    float targetDepthM = clamp(0.5 * (uExcess.z + uExcess.w), uPath.z, uPath.w);
+    vec3 nearGeo;
+    vec3 farGeo;
+    bool nearOk = projectSample(uSMax, screen, nearGeo);
+    bool farOk = projectSample(uSMin, screen, farGeo);
+    if (!nearOk || !farOk) discard;
+    float fNear = nearGeo.z - targetDepthM;
+    float fFar = farGeo.z - targetDepthM;
+    if (fNear * fFar > 0.0) discard;
+    float sLo = uSMax;
+    float sHi = uSMin;
+    float fLo = fNear;
+    for (int it = 0; it < 24; it++) {
+      float sMid = 0.5 * (sLo + sHi);
+      vec3 midGeo;
+      if (!projectSample(sMid, screen, midGeo)) break;
+      float fMid = midGeo.z - targetDepthM;
+      if ((fMid < 0.0) == (fLo < 0.0)) {
+        sLo = sMid;
+        fLo = fMid;
+      } else {
+        sHi = sMid;
+      }
+    }
+    excessTargetS = 0.5 * (sLo + sHi);
+  }
+
   // March from near (uSMax) to far (uSMin) and composite front-to-back like
   // Cesium's wedge renderer. A first-hit opaque shell made the acoustic body
   // look like a solid slab; accumulating small per-step alpha instead reads as
   // a translucent cloud and lets the seabed transition fade out naturally.
   vec3 accumColor = vec3(0.0);
   float accumAlpha = 0.0;
+  // Keep the strongest geometric/voxel coverage seen along this ray. The
+  // optical integration below is normalised by the full proxy-box span, so an
+  // oblique ray can otherwise stay translucent merely because much of that
+  // span lies outside the actual acoustic body.
+  float maxCoverage = 0.0;
   float nearOrder = 0.0;
   bool hasNearDepth = false;
   float opacity = clamp(uAlpha.x, 0.0, 1.0);
@@ -307,6 +350,11 @@ void main() {
   for (int i = 0; i < ${MAX_VOLUME_STEPS}; i++) {
     if (float(i) >= steps) break;
     float s = uSMax - (float(i) + jitter) * ds;
+    // Degenerate SE band: render only the solved depth-plane sample.
+    if (excessSingleLayer) {
+      if (i > 0) break;
+      s = excessTargetS;
+    }
 
     vec3 geoDepth;
     if (!projectSample(s, screen, geoDepth)) continue;
@@ -400,9 +448,11 @@ void main() {
       pathNorm = 0.0;
       angleNorm = 0.0;
     }
-    if (depthM < uPath.z || depthM > uPath.w) continue;
+    if (depthM < uPath.z - 0.001 || depthM > uPath.w + 0.001) continue;
     // Signal-excess mode only keeps the target depth band, matching the SE field.
-    if (uExcess.x > 0.5 && (depthM < uExcess.z || depthM > uExcess.w)) continue;
+    // A collapsed single-depth band is handled by the plane solve above.
+    if (uExcess.x > 0.5 && !excessSingleLayer
+        && (depthM < uExcess.z || depthM > uExcess.w)) continue;
     float depthNorm = (depthM - uPath.z) / max(1.0, uPath.w - uPath.z);
 
     int rangeIndex = clamp(
@@ -475,14 +525,17 @@ void main() {
     float angleEdge = angleSpan >= 359.5 ? 1.0 : edgeLow.y * edgeHigh.y;
     float rangeEdge = uStrictNearest == 1 ? 1.0 : edgeHigh.x;
     // Feather both depth ends like Cesium so the water-surface cap and the deep
-    // cap are soft slices instead of hard discs.
-    coverage *= min(min(rangeEdge, angleEdge), edgeLow.z * edgeHigh.z);
+    // cap are soft slices instead of hard discs. A single-depth slab is a whole
+    // layer on its own, so it must not be faded away by the depth-end feather.
+    float depthEdge = excessSingleLayer ? 1.0 : edgeLow.z * edgeHigh.z;
+    coverage *= min(min(rangeEdge, angleEdge), depthEdge);
     // Feather the draped bottom into the seabed so the contact is soft and free
     // of z-fighting while still reaching the terrain.
     coverage *= bottomTaper * smoothstep(0.0, max(8.0, uFeatherM), visualBottomM - depthM);
     // Signal-excess band edges: keep only the target depth window but soften the
     // top/bottom so the switched-on SE body does not look like a hard slab.
-    if (uExcess.x > 0.5) {
+    // The single-depth slab already lies exactly on the target plane.
+    if (uExcess.x > 0.5 && !excessSingleLayer) {
       float bandFeather = max(8.0, uFeatherM);
       coverage *= smoothstep(0.0, bandFeather, depthM - uExcess.z);
       coverage *= smoothstep(0.0, bandFeather, uExcess.w - depthM);
@@ -519,6 +572,10 @@ void main() {
     } else {
       color = texture(uColorLut, vec2(displayRatio, 0.5)).rgb;
     }
+    // Only visible samples may strengthen the opaque endpoint. In three-color
+    // mode Pd < 25% was discarded above and must not turn an otherwise visible
+    // ray opaque merely because its geometric coverage was high.
+    maxCoverage = max(maxCoverage, coverage);
 
     // Remember the first contributing sample's projected depth so the terrain
     // depth buffer can still let foreground ridges occlude the acoustic body.
@@ -530,20 +587,33 @@ void main() {
       hasNearDepth = true;
     }
 
-    // Alpha is normalised by the marched span, so the total optical depth stays
-    // constant regardless of zoom or camera angle.
-    float stepAlpha = clamp(opacity * density * coverage * STEP_DENSITY * ds / span, 0.0, 1.0);
+    // Overall-opacity mode applies the slider once after compositing. Original
+    // mode retains the previous behaviour where opacity affects every step.
+    float integrationOpacity = uOverallOpacity == 1 ? 1.0 : opacity;
+    float stepAlpha = clamp(integrationOpacity * density * coverage * STEP_DENSITY * ds / span, 0.0, 1.0);
+    // The single-layer path only has one sample, so do not scale its alpha by
+    // the (tiny) full-ray step; otherwise overall-opacity mode would hide it.
+    if (excessSingleLayer) stepAlpha = clamp(integrationOpacity * coverage, 0.0, 1.0);
     accumColor += (1.0 - accumAlpha) * color * stepAlpha;
     accumAlpha += (1.0 - accumAlpha) * stepAlpha;
     if (accumAlpha >= 0.985) break;
   }
   if (accumAlpha <= 0.002) discard;
+  // First resolve an angle-stable opaque body from the composited ray, then use
+  // the UI value as one global alpha multiplier. Thus 0.90 is exactly the same
+  // visible black/yellow/red body as 1.00 at 90% opacity, rather than a different
+  // internal ray integration. Geometric and seabed feathering still shape edges.
+  float solidAlpha = smoothstep(0.0, 0.98, maxCoverage);
+  float bodyAlpha = max(accumAlpha, solidAlpha);
+  float outputAlpha = uOverallOpacity == 1
+    ? clamp(bodyAlpha * opacity, 0.0, 1.0)
+    : accumAlpha;
   // Terrain has already populated the depth buffer. Writing the near-entry
   // pseudo-depth keeps foreground relief in front while the composited body
   // stays visible through open water.
   gl_FragDepth = clamp(0.5 - nearOrder * 0.5, 0.0001, 0.9999);
   // Un-premultiply for straight-alpha blending.
-  fragColor = vec4(accumColor / accumAlpha, accumAlpha);
+  fragColor = vec4(accumColor / accumAlpha, outputAlpha);
 }
 `
 
@@ -553,7 +623,7 @@ const VOLUME_UNIFORM_NAMES = [
   'uCosYaw', 'uSinYaw', 'uCosPitch', 'uSinPitch',
   'uExaggeration', 'uHorizontalSpanM',
   'uScreenMin', 'uScreenMax', 'uSMin', 'uSMax', 'uSteps',
-  'uGeo', 'uTerrain', 'uWedge', 'uPath', 'uValue', 'uDb', 'uAlpha',
+  'uGeo', 'uTerrain', 'uWedge', 'uPath', 'uValue', 'uDb', 'uAlpha', 'uOverallOpacity',
   'uClipInfo', 'uFeatherM', 'uExcess', 'uExcessMode', 'uHasBottomDepth', 'uStrictNearest', 'uDebugNoTerrain',
 ]
 const UNIFORM_NAMES = [
@@ -1105,6 +1175,7 @@ export class TerrainWebGLRenderer {
     const contrast = clamp(Number(controls?.contrast) || 2, 0.5, 3)
     const edgeSharpness = clamp(Number(controls?.edgeSharpness) || 1, 0.5, 4)
     gl.uniform4f(u.uAlpha, opacity, density, contrast, edgeSharpness)
+    gl.uniform1i(u.uOverallOpacity, controls?.volumeOverallOpacity === false ? 0 : 1)
     const internalAzimuth = Number.isFinite(Number(clipAzimuthDeg))
       ? Number(clipAzimuthDeg)
       : Number(controls?.clipAzimuthDeg)

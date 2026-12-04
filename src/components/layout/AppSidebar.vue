@@ -1,7 +1,7 @@
 <template>
   <aside class="app-sidebar" :class="{ collapsed }" aria-label="主导航">
     <div class="sidebar-scroll">
-      <button type="button" class="run-button" title="运行示例位置的声场计算" aria-label="模拟运行" @click="$emit('run')">
+      <button type="button" class="run-button" title="运行示例位置的声场计算" aria-label="模拟运行" @click="$emit('run', { source: 'example' })">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor" />
         </svg>
@@ -252,6 +252,11 @@
               <span>透明度 α <b>{{ formatControl(visualControls.opacity, 2) }}</b></span>
               <input v-model.number="visualControls.opacity" type="range" min="0" max="1" step="0.01" @input="normalizeControls" />
             </label>
+            <label class="feature-switch" title="关闭后恢复透明度参与每一步射线累积的原始渲染方式">
+              <input v-model="visualControls.volumeOverallOpacity" type="checkbox" />
+              <span class="switch-track"><i></i></span>
+              <span class="feature-switch-label"><span aria-hidden="true">◩</span><span>整体透明度模式</span></span>
+            </label>
             <label class="feature-slider">
               <span title="提高沿视线累计的光学密度，使声场体更实、更容易辨认">体密度 <b>{{ formatControl(visualControls.density, 2) }}×</b></span>
               <input v-model.number="visualControls.density" type="range" min="0.25" max="8" step="0.05" title="声场体光学密度倍率" @input="normalizeControls" />
@@ -363,7 +368,7 @@
             <label class="feature-select">
               <span>声场计算模型</span>
               <select v-model="simulation.model" @change="normalizeSimulationControls">
-                <option v-for="item in simulationModels" :key="item.id" :value="item.id">🧠 {{ item.label }}</option>
+                <option v-for="item in simulationModels" :key="item.id" :value="item.id">{{ item.label }}</option>
               </select>
             </label>
 
@@ -459,7 +464,15 @@
               </select>
             </label>
 
-            <button type="button" class="simulation-run-button" @click="$emit('run')">
+            <label class="feature-select">
+              <span>环境变化</span>
+              <select v-model="simulation.waterChanged" aria-label="环境变化" @change="normalizeSimulationControls">
+                <option :value="false">水体不变</option>
+                <option :value="true">水体变化</option>
+              </select>
+            </label>
+
+            <button type="button" class="simulation-run-button" @click="$emit('run', { source: 'configured' })">
               <span aria-hidden="true">▶</span>
               {{ runSimulationLabel }}
             </button>
@@ -1357,17 +1370,19 @@ onBeforeUnmount(() => {
 .terrain-controls { padding-top: 5px; }
 .simulation-module-icon { color: #e0b36a; }
 .simulation-controls { padding-top: 5px; }
-.simulation-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 8px; margin: 2px 0 10px; }
-.simulation-grid label { display: grid; gap: 4px; min-width: 0; color: #7f9eaf; font-size: 9px; }
-.simulation-grid input { width: 100%; min-width: 0; height: 27px; padding: 0 7px; color: #d5ebf3; border: 1px solid #2b4960; border-radius: 4px; background: #172b40; outline: none; font: 10px ui-monospace, monospace; appearance: textfield; }
+.simulation-controls .feature-select { gap: 6px; margin-bottom: 11px; font-size: 10px; }
+.simulation-controls .feature-select select { height: 31px; font-size: 11px; }
+.simulation-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 8px; margin: 3px 0 12px; }
+.simulation-grid label { display: grid; gap: 5px; min-width: 0; color: #88a8b7; font-size: 10px; }
+.simulation-grid input { width: 100%; min-width: 0; height: 30px; padding: 0 8px; color: #d5ebf3; border: 1px solid #2b4960; border-radius: 4px; background: #172b40; outline: none; font: 11px ui-monospace, monospace; appearance: textfield; }
 .simulation-grid input::-webkit-inner-spin-button { appearance: none; }
 .simulation-grid input:focus { border-color: #3d7895; box-shadow: 0 0 0 1px rgba(61, 120, 149, 0.35); }
-.simulation-time-field { position: relative; width: 100%; height: 28px; }
+.simulation-time-field { position: relative; width: 100%; height: 31px; }
 .simulation-time-trigger { width: 100%; height: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 8px; color: #c5e1ec; border: 1px solid #28465f; border-radius: 5px; background: #182e43; cursor: pointer; font: 10px ui-monospace, monospace; }
 .simulation-time-trigger:hover { border-color: #3d7895; background: #1c3a50; }
 .simulation-time-icon { width: 15px; height: 15px; flex: none; color: #7bd9f3; }
 .simulation-time-native { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; }
-.simulation-run-button { width: 100%; height: 30px; display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 2px; color: #65f0d2; border: 1px solid #218b84; border-radius: 5px; background: #153b40; cursor: pointer; font-size: 10px; letter-spacing: 1px; }
+.simulation-run-button { width: 100%; height: 33px; display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 2px; color: #65f0d2; border: 1px solid #218b84; border-radius: 5px; background: #153b40; cursor: pointer; font-size: 11px; letter-spacing: .5px; }
 .simulation-run-button:hover { color: #eaffff; border-color: #37b8aa; background: #1a4b50; }
 .vertical-slice-controls { padding-top: 5px; }
 .ray-playback-fold { margin-top: 7px; }

@@ -8,6 +8,7 @@ const playbackPanel = await readFile(new URL('../src/components/acoustic/VesselN
 const signalControls = await readFile(new URL('../src/components/acoustic/SignalTransmissionControls.vue', import.meta.url), 'utf8')
 const signalState = await readFile(new URL('../src/modules/acoustic/signalTransmissionControls.js', import.meta.url), 'utf8')
 const appSidebar = await readFile(new URL('../src/components/layout/AppSidebar.vue', import.meta.url), 'utf8')
+const fieldSspWindow = await readFile(new URL('../src/components/terrain/SignalFieldSoundProfileWindow.vue', import.meta.url), 'utf8')
 
 test('terrain slice and SSP windows expose minimize controls and an ordered restore dock', () => {
   assert.match(source, /垂直切面 · \{\{ terrainSliceAngleLabel \}\}/)
@@ -22,6 +23,38 @@ test('restoring removes a window from the dock and keeps the chart mounted', () 
   assert.match(source, /terrainLossChartRef\.value\?\.refreshLayout\?\.\(\)/)
   assert.match(source, /v-show="viewMode === 'terrain' && terrainSliceOpen && !terrainSliceMinimized"/)
   assert.match(source, /v-show="viewMode === 'terrain' && terrainProfileOpen && !terrainProfileMinimized"/)
+})
+
+test('each field slice owns an independent sound-speed-profile window and dock item', () => {
+  assert.match(source, /v-for="\(window, index\) in visibleSignalProfileWindows"/)
+  assert.match(source, /signalProfileWindowId\(window\.id\)/)
+  assert.match(source, /profileOpen: true/)
+  assert.match(source, /sliceOpen: true/)
+  assert.match(source, /profileMinimized: false/)
+  assert.match(source, /updateSignalSliceWindow\(signalProfileId, \{ profileOpen: true, profileMinimized: true \}\)/)
+  assert.match(source, /return window \? `声速剖面 · \$\{window\.label\}` : '声速剖面'/)
+  assert.match(fieldSspWindow, /<SoundSpeedProfile/)
+  assert.match(fieldSspWindow, /bottom-type-segments/)
+  assert.match(fieldSspWindow, /props\.soundProfile/)
+  assert.match(fieldSspWindow, /props\.profile\?\.soundProfile/)
+  assert.match(fieldSspWindow, /props\.soundField\?\.soundProfile/)
+  assert.match(fieldSspWindow, /\.find\(hasUsableSamples\)/)
+  assert.match(fieldSspWindow, /props\.fallbackProfile/)
+  assert.match(source, /:fallback-profile="localSoundProfile"/)
+  assert.match(source, /soundField: layer\.field/)
+  assert.match(source, /soundProfile: layer\.field\?\.soundProfile \|\| null/)
+})
+
+test('paired slice windows open together but close independently', () => {
+  assert.match(source, /const next = \{ \.\.\.current, \.\.\.patch, sliceOpen: true,[^\n]*profileOpen: true/)
+  assert.match(source, /updateSignalSliceWindow\(signalRouteId, \{ sliceOpen: false, minimized: false \}\)/)
+  assert.doesNotMatch(source, /else if \(signalRouteId\) \{\s*removeSignalSliceWindow\(signalRouteId\)/)
+  assert.match(source, /window\.sliceOpen !== false/)
+})
+
+test('retrying a two-dimensional slice clears its stale failure banner', () => {
+  assert.match(source, /startsWith\('二维切面计算失败：'\)\) errorText\.value = ''/)
+  assert.match(source, /errorText\.value = `二维切面计算失败：\$\{error\?\.message \?\? error\}`/)
 })
 
 test('hydrophone spectrogram minimizes into the same terrain window dock', () => {

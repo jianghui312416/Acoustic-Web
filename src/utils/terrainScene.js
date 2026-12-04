@@ -10,6 +10,15 @@ export function bathymetryColor(height, min = -8000, max = 0) {
   return terrainColorAt(height, min, max)
 }
 
+/** GPU 不绘制体时，Canvas 回退也必须遵守同一个隐藏状态。 */
+export function terrainVolumeHidden(controls = {}) {
+  const alphaScale = Number(controls.alphaScale)
+  const opacity = Number(controls.opacity)
+  const effectiveOpacity = Number.isFinite(alphaScale) ? alphaScale : opacity
+  return controls.volumeVisible === false
+    || (Number.isFinite(effectiveOpacity) && effectiveOpacity <= 0)
+}
+
 export function createTerrainProjection(bounds, size, floor, camera = {}) {
   const yaw = camera.yaw || 0
   const pitch = camera.pitch ?? 0.68
@@ -458,6 +467,7 @@ export function drawTerrainScene(canvas, grid, {
   // Layers already rendered by the GPU volume pass must not be painted again by
   // the Canvas mesher, otherwise the blocky faces stack over the ray-marched body.
   const gpuLayerIds = new Set(Array.isArray(skipLayerIds) ? skipLayerIds : [])
+  const hideVolumeFaces = terrainVolumeHidden(controls)
   for (const fieldLayer of fieldLayers) {
     if (!fieldLayer?.field || !fieldLayer?.source || fieldLayer.visible === false) continue
     const field = fieldLayer.field
@@ -468,7 +478,8 @@ export function drawTerrainScene(canvas, grid, {
     // 松手后自动恢复完整分辨率，避免交互被数万面片拖慢。
     const radialStep = fullResolution ? 1 : Math.max(1, Math.ceil(Math.max(1, col - 1) / 54))
     const depthStep = fullResolution ? 1 : Math.max(1, Math.ceil(Math.max(1, row - 1) / 44))
-    const opacity = clamp((Number(controls.opacity) || 1.7) / 5, .04, 1)
+    const opacityValue = Number(controls.opacity)
+    const opacity = clamp((Number.isFinite(opacityValue) ? opacityValue : 1) / 5, 0, 1)
     const density = clamp(Number(controls.density) || 3, .25, 8)
     const contrast = clamp(Number(controls.contrast) || 2, .5, 3)
     const edgeSharpness = clamp(Number(controls.edgeSharpness) || 1, .5, 4)
@@ -642,7 +653,9 @@ export function drawTerrainScene(canvas, grid, {
       const hi = Math.min(row - 1, lo + 1)
       return Number(depth[lo]) + (Number(depth[hi]) - Number(depth[lo])) * (z - lo)
     }
-    const skipVolumeFaces = (fieldLayer.primary && skipPrimaryVolume) || gpuLayerIds.has(fieldLayer.id)
+    const skipVolumeFaces = hideVolumeFaces
+      || (fieldLayer.primary && skipPrimaryVolume)
+      || gpuLayerIds.has(fieldLayer.id)
     const pushFace = (points, values, baseAlpha) => {
       if (skipVolumeFaces) return
       if (points.some(point => !point) || values.some(value => !Number.isFinite(value))) return

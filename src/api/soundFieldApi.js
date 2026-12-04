@@ -54,7 +54,7 @@ export function defaultCommonParams() {
     minFreq: 100,
     grazingAngle: 0,
     beamWidth: 180,
-    isWaterChanged: true,
+    isWaterChanged: false,
   }
 }
 

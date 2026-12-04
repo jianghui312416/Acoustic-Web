@@ -222,7 +222,10 @@ test('多航线各自显示方向方位线并可计算真实方位二维切面�
   assert.match(view, /const visibleFieldDirectionLayers = computed\(/)
   assert.match(view, /for \(const layer of visibleFieldDirectionLayers\.value\)/)
   assert.match(view, /activeSignalSliceRouteId/)
-  assert.match(view, /loadExactBearing2dSlice\(source, layer\?\.params \|\| panel\?\.params\)/)
+  assert.match(view, /loadExactBearing2dSlice\(source, sliceParams\)/)
+  // 二维切面按钮让最新“声线数”参与动态声线重算。
+  assert.match(view, /lineCount: targetLineCount/)
+  assert.match(view, /Number\(existingProfile\.lineCount\) === targetLineCount/)
   assert.match(view, /sourceDepthM: payload\.srcDepth/)
   assert.match(view, /:ray-source="profileRaySource"/)
   assert.match(terrain, /directionLines: \{ type: Array, default: \(\) => \[\] \}/)

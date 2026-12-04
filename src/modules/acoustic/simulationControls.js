@@ -40,6 +40,7 @@ export const MODEL_3D_OPTIONS = Object.freeze([])
  *  - sector           方位数
  *  - lineCount        声线条数
  *  - coherent         相干性
+ *  - waterChanged     水体声速剖面是否随距离变化
  */
 export const simulationControls = reactive({
   /** 侧边栏「仿真配置」是否展开；运行面板参数按钮也通过它打开。 */
@@ -61,6 +62,7 @@ export const simulationControls = reactive({
   sector: 4,
   lineCount: 10,
   coherent: false,
+  waterChanged: false,
 })
 
 /** 归一化仿真配置数值，避免非法输入进入计算参数。 */
@@ -88,5 +90,6 @@ export function clampSimulationControls(controls = simulationControls) {
   controls.sector = Math.round(clamp(controls.sector, 1, 360, 4))
   controls.lineCount = Math.round(clamp(controls.lineCount, 0, 100000, 10))
   controls.coherent = Boolean(controls.coherent)
+  controls.waterChanged = Boolean(controls.waterChanged)
   return controls
 }

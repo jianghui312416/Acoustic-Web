@@ -8,6 +8,12 @@ const source = await readFile(
 const sidebar = await readFile(
   new URL('../src/components/layout/AppSidebar.vue', import.meta.url), 'utf8',
 )
+const workspace = await readFile(
+  new URL('../src/views/WorkspaceView.vue', import.meta.url), 'utf8',
+)
+const fieldView = await readFile(
+  new URL('../src/views/AcousticFieldView.vue', import.meta.url), 'utf8',
+)
 
 test('仿真配置新增噪声模型、目标模型和空的 3D 模型', () => {
   assert.match(source, /export const NOISE_MODELS = Object\.freeze\(\[\s*Object\.freeze\(\{ id: 'wenz', label: 'Wenz 噪声谱模型' \}\),/)
@@ -34,4 +40,16 @@ test('侧栏显示声场计算模型及新增三个下拉菜单', () => {
   assert.match(sidebar, /v-for="item in model3dOptions"/)
   assert.match(sidebar, /<option value="">（暂未设置）<\/option>/)
   assert.doesNotMatch(sidebar, /<span>仿真模型<\/span>/)
+})
+
+test('顶部示例运行与仿真配置运行使用不同区域来源', () => {
+  assert.match(sidebar, /\$emit\('run', \{ source: 'example' \}\)/)
+  assert.match(sidebar, /\$emit\('run', \{ source: 'configured' \}\)/)
+  assert.match(workspace, /:run-source="runSource"/)
+  assert.match(workspace, /runSource\.value = request\?\.source === 'configured'/)
+  assert.match(fieldView, /function prepareTerrainRegionForRun\(source\)/)
+  assert.match(fieldView, /acousticTerrainBounds\(center, DEFAULT_TERRAIN_SPAN_KM \/ 6\)/)
+  assert.match(fieldView, /terrainSceneBounds\.value = \{ \.\.\.targetBounds \}/)
+  assert.match(fieldView, /const activeSceneBounds = terrainSceneBounds\.value \|\| globeSelection\.value/)
+  assert.match(fieldView, /prepareTerrainRegionForRun\(props\.runSource\)/)
 })

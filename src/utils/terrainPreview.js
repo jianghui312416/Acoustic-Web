@@ -64,6 +64,21 @@ export function normalizeLongitude(value) {
   return ((number + 180) % 360 + 360) % 360 - 180
 }
 
+/** 判断经纬度是否位于已加载的地形范围内，并兼容跨日期变更线的展开经度。 */
+export function terrainBoundsContainPoint(bounds, lon, lat) {
+  if (!bounds) return false
+  const west = Number(bounds?.west)
+  const east = Number(bounds?.east)
+  const south = Number(bounds?.south)
+  const north = Number(bounds?.north)
+  const longitude = Number(lon)
+  const latitude = Number(lat)
+  if (![west, east, south, north, longitude, latitude].every(Number.isFinite)) return false
+  if (latitude < south || latitude > north) return false
+  return [longitude, longitude - 360, longitude + 360]
+    .some(value => value >= west && value <= east)
+}
+
 export function normalizeTerrainBounds(bounds = {}) {
   const rawWest = Number(bounds.west)
   const rawEast = Number(bounds.east)
