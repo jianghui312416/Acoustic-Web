@@ -186,6 +186,7 @@ uniform int uOverallOpacity;
 uniform vec3 uClipInfo;
 // x=启用, y=航线方位（罗盘）, z=半空间方向：0 为切面，-1/+1 保留航向后/前半体
 uniform vec3 uSlicePlane;
+uniform float uSliceThicknessM;
 uniform float uFeatherM;
 // 信号余量派生模式：x=启用, y=常数偏移(SL-NL-DT+AG), z=目标最小深度, w=最大深度
 uniform vec4 uExcess;
@@ -340,7 +341,9 @@ void main() {
 
   // 航迹三色体留迹只显示与航线垂直的竖直面：对每条光线求它与
   // “过声源、法线沿航线方位”的平面的交点，只在交点采样一次。
-  bool sliceActivePlane = uSlicePlane.x > 0.5 && abs(uSlicePlane.z) < 0.5;
+  bool sliceActive = uSlicePlane.x > 0.5 && abs(uSlicePlane.z) < 0.5;
+  bool sliceActiveSlab = sliceActive && uSliceThicknessM > 0.5;
+  bool sliceActivePlane = sliceActive && !sliceActiveSlab;
   bool sliceSingle = false;
   float sliceTargetS = uSMax;
   if (sliceActivePlane) {
@@ -412,6 +415,9 @@ void main() {
     // 航迹首尾余量体只保留航线外侧半体：首点保留航向后方，尾点保留航向前方。
     if (uSlicePlane.x > 0.5 && abs(uSlicePlane.z) > 0.5
         && sliceAlongM(lon, lat) * uSlicePlane.z < -0.001) continue;
+    // 正俯视时数学平面可能恰好落在像素中心之间。这里使用下方按当前缩放换算的
+    // 约 1.5 屏幕像素宽度抗消失；视觉上仍是一条线，而不是有物理宽度的带状面。
+    if (sliceActiveSlab && abs(sliceAlongM(lon, lat)) > uSliceThicknessM * 0.5) continue;
 
     float bearing = sampleBearing(lon, lat);
     if (isClippedBearing(bearing)) {
@@ -682,7 +688,7 @@ const VOLUME_UNIFORM_NAMES = [
   'uExaggeration', 'uHorizontalSpanM',
   'uScreenMin', 'uScreenMax', 'uSMin', 'uSMax', 'uSteps',
   'uGeo', 'uTerrain', 'uWedge', 'uPath', 'uValue', 'uDb', 'uAlpha', 'uOverallOpacity',
-  'uClipInfo', 'uSlicePlane', 'uFeatherM', 'uExcess', 'uExcessMode', 'uClassVisibility', 'uHasBottomDepth', 'uStrictNearest', 'uDebugNoTerrain',
+  'uClipInfo', 'uSlicePlane', 'uSliceThicknessM', 'uFeatherM', 'uExcess', 'uExcessMode', 'uClassVisibility', 'uHasBottomDepth', 'uStrictNearest', 'uDebugNoTerrain',
 ]
 const UNIFORM_NAMES = [
   'uWidth', 'uHeight', 'uScale', 'uPanX', 'uPanY',
@@ -1110,7 +1116,7 @@ export class TerrainWebGLRenderer {
     this.volumeGeometryKey = 'fullscreen'
   }
 
-  renderVolume(grid, volume, controls, view, clip = null, source = null, clipAzimuthDeg = null, detectionClassVisibility = null, sliceBearingDeg = null, halfSpaceSide = 0) {
+  renderVolume(grid, volume, controls, view, clip = null, source = null, clipAzimuthDeg = null, detectionClassVisibility = null, sliceBearingDeg = null, halfSpaceSide = 0, renderOpacityScale = 1, sliceThicknessM = 0) {
     const gl = this.gl
     if (!this.volumeProgram || !volume) return false
     // TerrainPreviewMode computes alphaScale with the same 0..1 normalizer used
@@ -1123,7 +1129,7 @@ export class TerrainWebGLRenderer {
       Number.isFinite(opacityValue) ? opacityValue : 1,
       0,
       1,
-    )
+    ) * clamp(Number(renderOpacityScale) || 0, 0, 1)
     if (opacity <= 0) return false
     const volumeTexture = this.ensureVolumeTexture(volume)
     if (!volumeTexture) return false
@@ -1248,14 +1254,21 @@ export class TerrainWebGLRenderer {
     const sliceBearing = sliceBearingDeg == null || sliceBearingDeg === ''
       ? NaN
       : Number(sliceBearingDeg)
+    const side = Number(halfSpaceSide) === -1 || Number(halfSpaceSide) === 1
+      ? Number(halfSpaceSide)
+      : 0
     if (Number.isFinite(sliceBearing)) {
-      const side = Number(halfSpaceSide) === -1 || Number(halfSpaceSide) === 1
-        ? Number(halfSpaceSide)
-        : 0
       gl.uniform3f(u.uSlicePlane, 1, ((sliceBearing % 360) + 360) % 360, side)
     } else {
       gl.uniform3f(u.uSlicePlane, 0, 0, 0)
     }
+    const requestedSliceThicknessM = Number.isFinite(Number(sliceThicknessM))
+      ? Math.max(0, Number(sliceThicknessM))
+      : 0
+    const screenLineThicknessM = Number.isFinite(sliceBearing) && side === 0
+      ? Math.max(0.01, view.horizontalSpanM / Math.max(1, view.width) * 1.5)
+      : 0
+    gl.uniform1f(u.uSliceThicknessM, Math.max(requestedSliceThicknessM, screenLineThicknessM))
     // Seabed contact feather. Keep it tight so the draped bottom actually
     // reaches the terrain; compositing already provides the soft falloff.
     const featherSpan = Math.max(1, depthMax - depthMin)
@@ -1489,6 +1502,8 @@ export class TerrainWebGLRenderer {
         entry.detectionClassVisibility,
         entry.sliceBearingDeg,
         entry.halfSpaceSide,
+        entry.renderOpacityScale,
+        entry.sliceThicknessM,
       )) {
         this.volumeActive = true
         if (entry.id != null) this.renderedVolumeIds.push(entry.id)

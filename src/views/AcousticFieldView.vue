@@ -2091,7 +2091,10 @@ const terrainRenderFields = computed(() => {
     signalExcessTrailState.yellowVisible,
     signalExcessTrailState.redVisible,
   ]
-  const trailRouteIds = new Set(signalExcessTrailRouteIds.value.map(String))
+  const trailShapeActive = signalExcessState.enabled && signalExcessState.threeColor
+  const trailRouteIds = new Set(
+    trailShapeActive ? signalExcessTrailRouteIds.value.map(String) : [],
+  )
   // 平移留迹与内部航迹点裁成垂直航线的切面；首尾航迹点只保留航线外侧半体。
   const withTrailSlice = (layer) => ({
     ...layer,
@@ -2103,6 +2106,7 @@ const terrainRenderFields = computed(() => {
     ? signalExcessTrailLayers.value.map(layer => withTrailSlice({
         ...layer,
         detectionClassVisibility,
+        renderOpacityScale: 0.5,
       }))
     : []
   const baseLayers = [...staticLayers, ...signalPlaybackActiveFields.value].map(layer => (
@@ -2111,7 +2115,11 @@ const terrainRenderFields = computed(() => {
       : layer
   ))
   const computedSlices = signalExcessState.enabled && signalExcessState.threeColor
-    ? signalExcessSliceLayers.value.map(layer => ({ ...layer, detectionClassVisibility }))
+    ? signalExcessSliceLayers.value.map(layer => ({
+        ...layer,
+        detectionClassVisibility,
+        renderOpacityScale: 0.5,
+      }))
     : []
   return [...baseLayers, ...computedSlices, ...retainedTrail].map(layer => (
     layer.field ? { ...layer, field: wrapSignalExcess(layer.field) } : layer
@@ -2183,18 +2191,27 @@ function signalExcessTrackPointShape(layer) {
   const index = Number(layer?.trackPointIndex)
   if (!Number.isInteger(index) || points.length < 2) return {}
   if (index === 0) {
-    return { sliceBearingDeg: compassBearingBetween(points[0], points[1]), halfSpaceSide: -1 }
+    return {
+      sliceBearingDeg: compassBearingBetween(points[0], points[1]),
+      halfSpaceSide: -1,
+      renderOpacityScale: 1,
+    }
   }
   if (index === points.length - 1) {
     return {
       sliceBearingDeg: compassBearingBetween(points[index - 1], points[index]),
       halfSpaceSide: 1,
+      renderOpacityScale: 1,
     }
   }
   const incoming = compassBearingBetween(points[index - 1], points[index])
   const outgoing = compassBearingBetween(points[index], points[index + 1])
   const delta = ((outgoing - incoming + 540) % 360) - 180
-  return { sliceBearingDeg: normalizeCompassBearing(incoming + delta / 2), halfSpaceSide: 0 }
+  return {
+    sliceBearingDeg: normalizeCompassBearing(incoming + delta / 2),
+    halfSpaceSide: 0,
+    renderOpacityScale: 0.5,
+  }
 }
 
 watch(signalExcessTrackFields, (layers) => {
@@ -2218,9 +2235,13 @@ async function requestSignalExcessSliceField(params) {
     range: Number(params.range),
     minFreq: Number(params.minFreq),
     maxFreq: Number(params.maxFreq),
-    sector: Number(params.sector),
+    // 一张完整竖直切面由横穿航线的两个反向径向剖面组成，无需计算 4 个扇面。
+    sector: 2,
+    azimuth: Number(params.signalExcessSliceAzimuthDeg),
   })
-  return analyse3dTLRDByModel(payload, params.model, params.regionType === 'ice')
+  return analyse3dTLRDByModel(payload, params.model, params.regionType === 'ice', {
+    executionProfile: 'signal-excess-slice',
+  })
 }
 
 /** 在原航迹点之间按 1 海里生成采样点；参数沿用航段起点，只插值声源深度。 */
@@ -2281,7 +2302,8 @@ async function computeSignalExcessSlices(specs, originalParams, runId) {
   const layers = []
   let completed = 0
   let failures = 0
-  const concurrency = Math.max(1, Math.min(3, Number(TRACK_FIELD_CONCURRENCY) || 2))
+  // 与后端 8 进程池一一对齐；每个后端进程内部再使用 2 个方位线程。
+  const concurrency = 8
   for (let start = 0; start < total; start += concurrency) {
     if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) return null
     const batch = specs.slice(start, start + concurrency)
@@ -2292,6 +2314,7 @@ async function computeSignalExcessSlices(specs, originalParams, runId) {
         spec.params,
         spec.centerFrequencyHz,
       )
+      params.signalExcessSliceAzimuthDeg = normalizeCompassBearing(spec.bearing + 90)
       const response = await requestSignalExcessSliceField(params)
       const parsed = parseAnalyse3DTlrd(response)
       if (!parsed?.grid || typeof parsed.at !== 'function') {

@@ -58,13 +58,14 @@ export function defaultCommonParams() {
   }
 }
 
-function buildPortalRequest(sn, plugin, requestPayload) {
+function buildPortalRequest(sn, plugin, requestPayload, executionProfile = '') {
   return {
     'Technical Support': 'XWOcean',
     Data: {
       SN: sn,
       TaskId: '',
       SelfOrder: 0,
+      ...(executionProfile ? { ExecutionProfile: executionProfile } : {}),
       Units: [
         {
           Plugin: plugin,
@@ -98,11 +99,11 @@ function portalOperationLabel(plugin) {
  * SDK 的 `parseAnalyse3DTlrd` / `parseAnalyse2DRtrd` 均按完整门户结构（Data.Units）解析，
  * 因此这里返回整包，保证与历史静态数据 response_Analyse3DTLRD-001.json / response_Analyse2DRTRD.json 结构一致。
  */
-async function callPortalOnce(sn, plugin, requestPayload) {
+async function callPortalOnce(sn, plugin, requestPayload, options = {}) {
   const operationLabel = portalOperationLabel(plugin)
   const { response: res, data: wrapped } = await postJson(
     portalApiUrl(),
-    buildPortalRequest(sn, plugin, requestPayload),
+    buildPortalRequest(sn, plugin, requestPayload, options.executionProfile),
     { timeoutMs: portalTimeoutMs(plugin) }
   )
 
@@ -144,11 +145,11 @@ const RETRY_DELAYS_MS = [700, 1600]
  * 并行执行一次门户计算；若后端临时文件恰好被释放较慢（WinError 32），
  * 自动退避重试，仍失败才把错误抛给界面。
  */
-async function callPortal(sn, plugin, requestPayload) {
+async function callPortal(sn, plugin, requestPayload, options = {}) {
   let lastError = null
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
     try {
-      return await callPortalOnce(sn, plugin, requestPayload)
+      return await callPortalOnce(sn, plugin, requestPayload, options)
     } catch (err) {
       lastError = err
       const retryable = PORTAL_RETRYABLE.test(err?.message || '')
@@ -222,13 +223,14 @@ export function analyse2dTLRDByModel(params, model = 'bellhop', ice = false) {
 }
 
 /** 按所选模型调用三维传播损失接口。 */
-export function analyse3dTLRDByModel(params, model = 'bellhop', ice = false) {
+export function analyse3dTLRDByModel(params, model = 'bellhop', ice = false, options = {}) {
   const { sn, plugin } = portalPluginForModel(model, '3d', ice)
   const request = ice ? iceParams(params) : withCommonParams(params)
+  const signalExcessSlice = options.executionProfile === 'signal-excess-slice'
   const removed = ice
-    ? ['azimuth', 'lineCount']
-    : ['rtimeRes', 'azimuth', 'lineCount']
-  return callPortal(sn, plugin, withoutFields(request, removed))
+    ? (signalExcessSlice ? ['lineCount'] : ['azimuth', 'lineCount'])
+    : (signalExcessSlice ? ['rtimeRes', 'lineCount'] : ['rtimeRes', 'azimuth', 'lineCount'])
+  return callPortal(sn, plugin, withoutFields(request, removed), options)
 }
 
 /** 三维传播损失 (SN=16 → Analyse3DTLRD)。params 覆盖 / 补充通用缺省字段。 */

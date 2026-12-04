@@ -138,6 +138,15 @@ test('GPU 队列把首尾余量半体方向传给体渲染器', () => {
   assert.equal(plan.entries[0].halfSpaceSide, -1)
 })
 
+test('GPU 队列保留余量切面的亮度归一系数', () => {
+  const a = texture('a')
+  const plan = planTerrainVolumeEntries({
+    layers: [{ ...layer('slice', a), renderOpacityScale: 0.5 }],
+  })
+  assert.equal(plan.entries[0].renderOpacityScale, 0.5)
+})
+
+
 test('GPU 已绘制共用纹理时 Canvas 跳过主声场与对应历史层', () => {
   const a = texture('a')
   const plan = planTerrainVolumeEntries({

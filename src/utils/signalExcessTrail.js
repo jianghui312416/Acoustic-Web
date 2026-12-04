@@ -82,7 +82,7 @@ export function buildSignalExcessTrailSnapshots(layers = [], {
       const desiredSpacingKm = Math.max(0.25, Math.min(radiusKm * 0.35, segmentKm / minSteps || 1))
       const requestedSpacingM = finite(spacingM)
       const steps = requestedSpacingM > 0
-        ? Math.max(minSteps, Math.min(maxSteps, Math.ceil(segmentKm * 1000 / requestedSpacingM)))
+        ? Math.max(1, Math.min(maxSteps, Math.ceil(segmentKm * 1000 / requestedSpacingM)))
         : Math.max(minSteps, Math.min(maxSteps, Math.ceil(segmentKm / desiredSpacingKm)))
       const segmentBearing = bearingDeg(from.source, to.source)
       for (let step = 1; step < steps; step += 1) {

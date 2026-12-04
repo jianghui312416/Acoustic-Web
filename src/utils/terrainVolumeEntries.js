@@ -75,6 +75,12 @@ export function planTerrainVolumeEntries({
       halfSpaceSide: Number(currentSource?.halfSpaceSide) === -1 || Number(currentSource?.halfSpaceSide) === 1
         ? Number(currentSource.halfSpaceSide)
         : 0,
+      renderOpacityScale: Number.isFinite(Number(currentSource?.renderOpacityScale))
+        ? Math.max(0, Math.min(1, Number(currentSource.renderOpacityScale)))
+        : 1,
+      sliceThicknessM: Number.isFinite(Number(currentSource?.sliceThicknessM))
+        ? Math.max(0, Number(currentSource.sliceThicknessM))
+        : 0,
     })
   }
   for (const layer of visibleLayers) {
@@ -103,6 +109,12 @@ export function planTerrainVolumeEntries({
           : null),
       halfSpaceSide: Number(layer.halfSpaceSide) === -1 || Number(layer.halfSpaceSide) === 1
         ? Number(layer.halfSpaceSide)
+        : 0,
+      renderOpacityScale: Number.isFinite(Number(layer.renderOpacityScale))
+        ? Math.max(0, Math.min(1, Number(layer.renderOpacityScale)))
+        : 1,
+      sliceThicknessM: Number.isFinite(Number(layer.sliceThicknessM))
+        ? Math.max(0, Number(layer.sliceThicknessM))
         : 0,
     })
   }
