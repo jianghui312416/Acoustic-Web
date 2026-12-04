@@ -79,7 +79,7 @@
               <option value="DT_ENV_CURRENT">海流</option>
             </select>
           </label>
-          <label><span>时间偏移</span><input value="0" disabled /><small>timeRes，协议固定为 0</small></label>
+          <!-- <label><span>时间偏移</span><input value="0" disabled /><small>timeRes，协议固定为 0</small></label> -->
         </template>
 
         <template v-if="activeMode === 'point'">
@@ -94,7 +94,7 @@
         <template v-else>
           <label><span>左下经度</span><input v-model.number="form.bottomLeftX" type="number" min="-180" max="180" step="0.01" /></label>
           <label><span>左下纬度</span><input v-model.number="form.bottomLeftY" type="number" min="-90" max="90" step="0.01" /></label>
-          <label><span>右上经度</span><input v-model.number="form.topRightX" type="number" min="-180" max="180" step="0.01" /></label>
+          <label><span>右上经度</span><input v-model.number="form.topRightX" type="number" min="-180" max="360" step="0.01" /></label>
           <label><span>右上纬度</span><input v-model.number="form.topRightY" type="number" min="-90" max="90" step="0.01" /></label>
           <label v-if="activeFeature.id === 'environment'"><span>查询深度 z (m)</span><input v-model.number="form.z" type="number" min="0" step="1" /></label>
         </template>
@@ -208,17 +208,19 @@ const mesoscaleEddyLegend = ref(null)
 const activeFeature = computed(() => FEATURES.find(item => item.id === activeFeatureId.value) || null)
 let mapHandler = null
 let mapSelectionEntity = null
+let mapSelectionSecondaryEntity = null
 let mapSelectionOutlineEntity = null
 let mapSelectionCornerEntities = []
 let dragStart = null
 let dragCurrent = null
 let selectedBounds = null
-let oceanFrontLayer = null
+let oceanFrontLayers = []
 let oceanFrontLayerToken = 0
 let oceanFrontAxisEntities = []
-let mesoscaleEddyLayer = null
+let mesoscaleEddyLayers = []
 let mesoscaleEddyLayerToken = 0
 let mesoscaleEddyContourEntities = []
+let mapPointMarker = null
 
 const form = reactive({
   dataSource: 'HYCOM', dataType: 'DT_ENV_SOUND', time: '2025-01-02T12:00:00',
@@ -250,12 +252,59 @@ function pickGlobe(position) {
 function removeMapSelection() {
   const current = liveViewer()
   if (current && mapSelectionEntity) current.entities?.remove?.(mapSelectionEntity)
+  if (current && mapSelectionSecondaryEntity) current.entities?.remove?.(mapSelectionSecondaryEntity)
   if (current && mapSelectionOutlineEntity) current.entities?.remove?.(mapSelectionOutlineEntity)
   if (current) mapSelectionCornerEntities.forEach(entity => current.entities?.remove?.(entity))
   mapSelectionEntity = null
+  mapSelectionSecondaryEntity = null
   mapSelectionOutlineEntity = null
   mapSelectionCornerEntities = []
   selectedBounds = null
+}
+
+function removeMapPointMarker() {
+  const current = liveViewer()
+  if (current && mapPointMarker) current.entities?.remove?.(mapPointMarker)
+  mapPointMarker = null
+}
+
+function showMapPointMarker(point) {
+  const current = liveViewer()
+  if (!current || !point) return
+  const lon = Number(point.lon)
+  const lat = Number(point.lat)
+  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return
+  removeMapPointMarker()
+  const color = Cesium.Color.fromCssColorString('#ffd166')
+  const lonLabel = `${Math.abs(lon).toFixed(4)}°${lon >= 0 ? 'E' : 'W'}`
+  const latLabel = `${Math.abs(lat).toFixed(4)}°${lat >= 0 ? 'N' : 'S'}`
+  mapPointMarker = current.entities.add({
+    name: '环境特征选点',
+    position: Cesium.Cartesian3.fromDegrees(lon, lat, 35),
+    point: {
+      pixelSize: 11,
+      color,
+      outlineColor: Cesium.Color.fromCssColorString('#062533'),
+      outlineWidth: 2,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    },
+    label: {
+      text: `${lonLabel}, ${latLabel}`,
+      font: '12px "Microsoft YaHei",sans-serif',
+      fillColor: Cesium.Color.WHITE,
+      outlineColor: Cesium.Color.fromCssColorString('#062533'),
+      outlineWidth: 3,
+      style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+      showBackground: true,
+      backgroundColor: Cesium.Color.fromCssColorString('#062533').withAlpha(0.78),
+      backgroundPadding: new Cesium.Cartesian2(6, 4),
+      pixelOffset: new Cesium.Cartesian2(0, -22),
+      horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+      verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    },
+  })
+  current.scene.requestRender?.()
 }
 
 function stopMapPick({ keepSelection = true } = {}) {
@@ -269,12 +318,50 @@ function stopMapPick({ keepSelection = true } = {}) {
   if (!keepSelection) removeMapSelection()
 }
 
+function continuousLongitudeSpan(startLon, endLon) {
+  let start = Number(startLon)
+  let end = Number(endLon)
+  const delta = end - start
+  if (delta > 180) end -= 360
+  else if (delta < -180) end += 360
+  let west = Math.min(start, end)
+  let east = Math.max(start, end)
+  if (west < -180) {
+    west += 360
+    east += 360
+  }
+  return { west, east }
+}
+
+function normalizeLongitude(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return number
+  return ((number + 180) % 360 + 360) % 360 - 180
+}
+
+/**
+ * 把连续经度区间拆成不跨 180° 的显示矩形。
+ * 跨日界线时拆成 [west, 180] 与 [-180, east] 两块，避免把越界矩形交给 Cesium。
+ */
+function displayLongitudeRanges(bounds) {
+  if (!bounds) return []
+  const west = normalizeLongitude(bounds.west)
+  const east = normalizeLongitude(bounds.east)
+  if (east === west) return []
+  if (east > west) return [{ west, east }]
+  return [
+    { west, east: 180 },
+    { west: -180, east },
+  ].filter(range => range.east > range.west)
+}
+
 function selectionDegrees() {
   if (!dragStart || !dragCurrent) return selectedBounds
+  const { west, east } = continuousLongitudeSpan(dragStart.lon, dragCurrent.lon)
   return {
-    west: Math.min(dragStart.lon, dragCurrent.lon),
+    west,
     south: Math.min(dragStart.lat, dragCurrent.lat),
-    east: Math.max(dragStart.lon, dragCurrent.lon),
+    east,
     north: Math.max(dragStart.lat, dragCurrent.lat),
   }
 }
@@ -292,18 +379,32 @@ function ensureSelectionEntity() {
       [bounds.east, bounds.north],
       [bounds.west, bounds.north],
     ]
-    return Cesium.Cartesian3.fromDegrees(corners[index][0], corners[index][1], 35)
+    return Cesium.Cartesian3.fromDegrees(normalizeLongitude(corners[index][0]), corners[index][1], 35)
   }, false)
   mapSelectionEntity = current.entities.add({
     name: '环境特征手动框选',
     rectangle: {
       coordinates: new Cesium.CallbackProperty(() => {
         const bounds = selectionDegrees()
-        return bounds ? Cesium.Rectangle.fromDegrees(bounds.west, bounds.south, bounds.east, bounds.north) : undefined
+        const range = displayLongitudeRanges(bounds)[0]
+        return range ? Cesium.Rectangle.fromDegrees(range.west, bounds.south, range.east, bounds.north) : undefined
       }, false),
       material: Cesium.Color.fromCssColorString('#20d8f4').withAlpha(0.22),
       // RectangleGraphics 的 outline 在部分 Windows/ANGLE 显卡上可能不显示，
       // 边框由下方独立的宽折线绘制。
+      outline: false,
+      height: 30,
+    },
+  })
+  mapSelectionSecondaryEntity = current.entities.add({
+    name: '环境特征手动框选（跨经线）',
+    rectangle: {
+      coordinates: new Cesium.CallbackProperty(() => {
+        const bounds = selectionDegrees()
+        const range = displayLongitudeRanges(bounds)[1]
+        return range ? Cesium.Rectangle.fromDegrees(range.west, bounds.south, range.east, bounds.north) : undefined
+      }, false),
+      material: Cesium.Color.fromCssColorString('#20d8f4').withAlpha(0.22),
       outline: false,
       height: 30,
     },
@@ -314,12 +415,14 @@ function ensureSelectionEntity() {
       positions: new Cesium.CallbackProperty(() => {
         const bounds = selectionDegrees()
         if (!bounds) return undefined
+        const west = normalizeLongitude(bounds.west)
+        const east = normalizeLongitude(bounds.east)
         return Cesium.Cartesian3.fromDegreesArrayHeights([
-          bounds.west, bounds.south, 35,
-          bounds.east, bounds.south, 35,
-          bounds.east, bounds.north, 35,
-          bounds.west, bounds.north, 35,
-          bounds.west, bounds.south, 35,
+          west, bounds.south, 35,
+          east, bounds.south, 35,
+          east, bounds.north, 35,
+          west, bounds.north, 35,
+          west, bounds.south, 35,
         ])
       }, false),
       width: 3,
@@ -372,6 +475,7 @@ function startMapPick() {
     return
   }
   stopMapPick({ keepSelection: false })
+  removeMapPointMarker()
   mapPickActive.value = true
   current.canvas.style.cursor = 'crosshair'
   mapHandler = new Cesium.ScreenSpaceEventHandler(current.canvas)
@@ -381,6 +485,7 @@ function startMapPick() {
       if (!point) return
       form.coordX = Number(point.lon.toFixed(4))
       form.coordY = Number(point.lat.toFixed(4))
+      showMapPointMarker(point)
       stopMapPick({ keepSelection: false })
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK)
     return
@@ -418,9 +523,9 @@ function toggleMapPick() {
 function clearOceanFrontLayer() {
   oceanFrontLayerToken += 1
   const current = liveViewer()
-  if (current && oceanFrontLayer) current.imageryLayers?.remove?.(oceanFrontLayer, true)
+  if (current) oceanFrontLayers.forEach(layer => current.imageryLayers?.remove?.(layer, true))
   if (current) oceanFrontAxisEntities.forEach(entity => current.entities?.remove?.(entity))
-  oceanFrontLayer = null
+  oceanFrontLayers = []
   oceanFrontAxisEntities = []
   oceanFrontLegend.value = null
   current?.scene?.requestRender?.()
@@ -451,16 +556,65 @@ function drawOceanFrontAxes(current, axes) {
   }
 }
 
-function resultRectangle(image, queryBounds) {
+function continuousQueryBounds(image, queryBounds) {
   const bounds = queryBounds || {
     bottomLeftX: image.west,
     bottomLeftY: image.south,
     topRightX: image.east,
     topRightY: image.north,
   }
-  return Cesium.Rectangle.fromDegrees(
-    bounds.bottomLeftX, bounds.bottomLeftY, bounds.topRightX, bounds.topRightY,
-  )
+  return {
+    west: Number(bounds.bottomLeftX),
+    south: Number(bounds.bottomLeftY),
+    east: Number(bounds.topRightX),
+    north: Number(bounds.topRightY),
+  }
+}
+
+/**
+ * 影像纹理按连续经度生成，但 Cesium 影像层无法显示跨 180° 的矩形。
+ * 这里把请求区间拆成不跨 180° 的显示段，并给出各段对应的纹理列范围。
+ */
+function imageDisplaySegments(image, queryBounds) {
+  const bounds = continuousQueryBounds(image, queryBounds)
+  const west = bounds.west
+  const east = bounds.east
+  if (!Number.isFinite(west) || !Number.isFinite(east) || !(east > west)) return []
+  const width = east - west
+  const columnAt = lon => Math.max(0, Math.min(image.cols, Math.round(((Number(lon) - west) / width) * image.cols)))
+  if (east <= 180.0) {
+    return [{
+      west, south: bounds.south, east, north: bounds.north,
+      colStart: 0, colEnd: image.cols,
+    }]
+  }
+  const split = Math.max(1, Math.min(image.cols - 1, columnAt(180.0)))
+  return [
+    { west, south: bounds.south, east: 180, north: bounds.north, colStart: 0, colEnd: split },
+    { west: -180, south: bounds.south, east: east - 360, north: bounds.north, colStart: split, colEnd: image.cols },
+  ].filter(segment => segment.east > segment.west && segment.colEnd > segment.colStart)
+}
+
+function cropImageCanvas(image, colStart, colEnd) {
+  const width = Math.max(1, colEnd - colStart)
+  const documentRef = image.canvas?.ownerDocument || globalThis.document
+  const canvas = documentRef?.createElement?.('canvas')
+  if (!canvas) throw new Error('当前环境无法裁剪海洋特征贴图。')
+  canvas.width = width
+  canvas.height = image.rows
+  const context = canvas.getContext('2d')
+  context.drawImage(image.canvas, colStart, 0, width, image.rows, 0, 0, width, image.rows)
+  return canvas
+}
+
+function buildWrappedImageProviders(image, queryBounds, credit) {
+  return imageDisplaySegments(image, queryBounds).map(segment => new Cesium.SingleTileImageryProvider({
+    url: cropImageCanvas(image, segment.colStart, segment.colEnd).toDataURL('image/png'),
+    tileWidth: segment.colEnd - segment.colStart,
+    tileHeight: image.rows,
+    rectangle: Cesium.Rectangle.fromDegrees(segment.west, segment.south, segment.east, segment.north),
+    credit,
+  }))
 }
 
 function renderOceanFrontLayer(payload, queryBounds) {
@@ -469,19 +623,15 @@ function renderOceanFrontLayer(payload, queryBounds) {
   const image = buildOceanFrontImage(payload)
   clearOceanFrontLayer()
   const token = oceanFrontLayerToken
-  const provider = new Cesium.SingleTileImageryProvider({
-    url: image.url,
-    tileWidth: image.cols,
-    tileHeight: image.rows,
-    // 响应经纬度是网格中心点，用其 min/max 当作影像外缘会缩进半个像元，
-    // 并在框选边界处留下缝隙。显示范围必须复用本次请求的原始边界。
-    rectangle: resultRectangle(image, queryBounds),
-    credit: '海洋锋强度伪彩图',
-  })
+  const providers = buildWrappedImageProviders(image, queryBounds, '海洋锋强度伪彩图')
+  if (!providers.length) return
   const attach = () => {
     if (token !== oceanFrontLayerToken || !liveViewer()) return
-    oceanFrontLayer = current.imageryLayers.addImageryProvider(provider)
-    oceanFrontLayer.alpha = 0.82
+    oceanFrontLayers = providers.map(provider => {
+      const layer = current.imageryLayers.addImageryProvider(provider)
+      layer.alpha = 0.82
+      return layer
+    })
     drawOceanFrontAxes(current, payload?.frontAxes)
     oceanFrontLegend.value = {
       min: image.min,
@@ -491,19 +641,20 @@ function renderOceanFrontLayer(payload, queryBounds) {
     restoreGlobeInteraction(current)
     current.scene.requestRender?.()
   }
-  if (provider.ready === true) attach()
-  else if (provider.readyPromise?.then) provider.readyPromise.then(attach, error => {
+  if (providers.every(provider => provider.ready === true)) attach()
+  else Promise.all(providers.map(provider => (
+    provider.ready === true || !provider.readyPromise ? Promise.resolve() : provider.readyPromise
+  ))).then(attach, error => {
     errorText.value = `海洋锋贴图加载失败：${error?.message || error}`
   })
-  else attach()
 }
 
 function clearMesoscaleEddyLayer() {
   mesoscaleEddyLayerToken += 1
   const current = liveViewer()
-  if (current && mesoscaleEddyLayer) current.imageryLayers?.remove?.(mesoscaleEddyLayer, true)
+  if (current) mesoscaleEddyLayers.forEach(layer => current.imageryLayers?.remove?.(layer, true))
   if (current) mesoscaleEddyContourEntities.forEach(entity => current.entities?.remove?.(entity))
-  mesoscaleEddyLayer = null
+  mesoscaleEddyLayers = []
   mesoscaleEddyContourEntities = []
   mesoscaleEddyLegend.value = null
   current?.scene?.requestRender?.()
@@ -556,28 +707,27 @@ function renderMesoscaleEddyLayer(payload, queryBounds) {
   const image = buildSeaLevelAnomalyImage(payload)
   clearMesoscaleEddyLayer()
   const token = mesoscaleEddyLayerToken
-  const provider = new Cesium.SingleTileImageryProvider({
-    url: image.url,
-    tileWidth: image.cols,
-    tileHeight: image.rows,
-    rectangle: resultRectangle(image, queryBounds),
-    credit: '海面高度异常伪彩图',
-  })
+  const providers = buildWrappedImageProviders(image, queryBounds, '海面高度异常伪彩图')
+  if (!providers.length) return
   const attach = () => {
     if (token !== mesoscaleEddyLayerToken || !liveViewer()) return
-    mesoscaleEddyLayer = current.imageryLayers.addImageryProvider(provider)
-    mesoscaleEddyLayer.alpha = 0.78
+    mesoscaleEddyLayers = providers.map(provider => {
+      const layer = current.imageryLayers.addImageryProvider(provider)
+      layer.alpha = 0.78
+      return layer
+    })
     drawEddyContours(current, payload?.eddies?.cyclonic, '#2495ff', '冷涡')
     drawEddyContours(current, payload?.eddies?.anticyclonic, '#ff4545', '暖涡')
     mesoscaleEddyLegend.value = { amplitude: image.amplitude, time: image.time }
     restoreGlobeInteraction(current)
     current.scene.requestRender?.()
   }
-  if (provider.ready === true) attach()
-  else if (provider.readyPromise?.then) provider.readyPromise.then(attach, error => {
+  if (providers.every(provider => provider.ready === true)) attach()
+  else Promise.all(providers.map(provider => (
+    provider.ready === true || !provider.readyPromise ? Promise.resolve() : provider.readyPromise
+  ))).then(attach, error => {
     errorText.value = `中尺度涡贴图加载失败：${error?.message || error}`
   })
-  else attach()
 }
 
 function openFeature(id) {
@@ -593,16 +743,19 @@ function toggleMotionPanel() {
 }
 function closePanel() {
   stopMapPick({ keepSelection: false })
+  removeMapPointMarker()
   activeFeatureId.value = ''
 }
 watch([activeFeatureId, activeMode], () => {
   stopMapPick({ keepSelection: false })
+  removeMapPointMarker()
   errorText.value = ''
   resultSummary.value = ''
   resultJson.value = ''
 })
 watch(() => props.viewer, () => {
   stopMapPick({ keepSelection: false })
+  removeMapPointMarker()
   clearOceanFrontLayer()
   clearMesoscaleEddyLayer()
 })
@@ -613,8 +766,10 @@ function boundsPayload() {
     bottomLeftX: Number(form.bottomLeftX), bottomLeftY: Number(form.bottomLeftY),
     topRightX: Number(form.topRightX), topRightY: Number(form.topRightY),
   }
+  // 手工输入 175° → -175° 时按跨 180° 经线理解，展开成 175° → 185°。
+  if (payload.topRightX < payload.bottomLeftX) payload.topRightX += 360
   if (!(payload.bottomLeftX < payload.topRightX) || !(payload.bottomLeftY < payload.topRightY)) {
-    throw new Error('区域范围必须满足左下角经纬度小于右上角。')
+    throw new Error('区域范围必须满足左下角经纬度小于右上角（跨 180° 时右上经度可填大于 180°）。')
   }
   return payload
 }
@@ -720,6 +875,7 @@ async function submitFeature() {
 
 onBeforeUnmount(() => {
   stopMapPick({ keepSelection: false })
+  removeMapPointMarker()
   clearOceanFrontLayer()
   clearMesoscaleEddyLayer()
 })
