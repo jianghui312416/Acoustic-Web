@@ -208,6 +208,8 @@ const mesoscaleEddyLegend = ref(null)
 const activeFeature = computed(() => FEATURES.find(item => item.id === activeFeatureId.value) || null)
 let mapHandler = null
 let mapSelectionEntity = null
+let mapSelectionOutlineEntity = null
+let mapSelectionCornerEntities = []
 let dragStart = null
 let dragCurrent = null
 let selectedBounds = null
@@ -248,7 +250,11 @@ function pickGlobe(position) {
 function removeMapSelection() {
   const current = liveViewer()
   if (current && mapSelectionEntity) current.entities?.remove?.(mapSelectionEntity)
+  if (current && mapSelectionOutlineEntity) current.entities?.remove?.(mapSelectionOutlineEntity)
+  if (current) mapSelectionCornerEntities.forEach(entity => current.entities?.remove?.(entity))
   mapSelectionEntity = null
+  mapSelectionOutlineEntity = null
+  mapSelectionCornerEntities = []
   selectedBounds = null
 }
 
@@ -276,6 +282,18 @@ function selectionDegrees() {
 function ensureSelectionEntity() {
   const current = liveViewer()
   if (!current || mapSelectionEntity) return
+  const cyan = Cesium.Color.fromCssColorString('#63ecff')
+  const cornerPosition = (index) => new Cesium.CallbackProperty(() => {
+    const bounds = selectionDegrees()
+    if (!bounds) return undefined
+    const corners = [
+      [bounds.west, bounds.south],
+      [bounds.east, bounds.south],
+      [bounds.east, bounds.north],
+      [bounds.west, bounds.north],
+    ]
+    return Cesium.Cartesian3.fromDegrees(corners[index][0], corners[index][1], 35)
+  }, false)
   mapSelectionEntity = current.entities.add({
     name: '环境特征手动框选',
     rectangle: {
@@ -283,24 +301,64 @@ function ensureSelectionEntity() {
         const bounds = selectionDegrees()
         return bounds ? Cesium.Rectangle.fromDegrees(bounds.west, bounds.south, bounds.east, bounds.north) : undefined
       }, false),
-      material: Cesium.Color.fromCssColorString('#20d8f4').withAlpha(0.16),
-      outline: true,
-      outlineColor: Cesium.Color.fromCssColorString('#63ecff').withAlpha(0.95),
-      height: 20,
+      material: Cesium.Color.fromCssColorString('#20d8f4').withAlpha(0.22),
+      // RectangleGraphics 的 outline 在部分 Windows/ANGLE 显卡上可能不显示，
+      // 边框由下方独立的宽折线绘制。
+      outline: false,
+      height: 30,
     },
   })
+  mapSelectionOutlineEntity = current.entities.add({
+    name: '环境特征框选边界',
+    polyline: {
+      positions: new Cesium.CallbackProperty(() => {
+        const bounds = selectionDegrees()
+        if (!bounds) return undefined
+        return Cesium.Cartesian3.fromDegreesArrayHeights([
+          bounds.west, bounds.south, 35,
+          bounds.east, bounds.south, 35,
+          bounds.east, bounds.north, 35,
+          bounds.west, bounds.north, 35,
+          bounds.west, bounds.south, 35,
+        ])
+      }, false),
+      width: 3,
+      material: cyan,
+      depthFailMaterial: cyan.withAlpha(0.95),
+      clampToGround: false,
+      arcType: Cesium.ArcType.RHUMB,
+    },
+  })
+  mapSelectionCornerEntities = [0, 1, 2, 3].map(index => current.entities.add({
+    name: '环境特征框选角点',
+    position: cornerPosition(index),
+    point: {
+      pixelSize: 7,
+      color: cyan,
+      outlineColor: Cesium.Color.fromCssColorString('#062533'),
+      outlineWidth: 2,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    },
+  }))
 }
 
 function applySelectedBounds() {
   const bounds = selectionDegrees()
   if (!bounds) return
-  selectedBounds = { ...bounds }
-  form.bottomLeftX = Number(bounds.west.toFixed(4))
-  form.bottomLeftY = Number(bounds.south.toFixed(4))
-  form.topRightX = Number(bounds.east.toFixed(4))
-  form.topRightY = Number(bounds.north.toFixed(4))
+  // 选框、表单和请求必须共用同一份精度；否则原始鼠标坐标与四位小数请求边界
+  // 会相差数米，在高缩放级别下表现为影像与边框之间的一条细缝。
+  selectedBounds = {
+    west: Number(bounds.west.toFixed(4)),
+    south: Number(bounds.south.toFixed(4)),
+    east: Number(bounds.east.toFixed(4)),
+    north: Number(bounds.north.toFixed(4)),
+  }
+  form.bottomLeftX = selectedBounds.west
+  form.bottomLeftY = selectedBounds.south
+  form.topRightX = selectedBounds.east
+  form.topRightY = selectedBounds.north
   if (activeFeatureId.value === 'ocean-front'
-    && (bounds.east - bounds.west < 0.5 || bounds.north - bounds.south < 0.5)) {
+    && (selectedBounds.east - selectedBounds.west < 0.5 || selectedBounds.north - selectedBounds.south < 0.5)) {
     errorText.value = '海洋锋查询区域的经纬跨度均须不小于 0.5°，请重新框选。'
   } else {
     errorText.value = ''
@@ -393,28 +451,31 @@ function drawOceanFrontAxes(current, axes) {
   }
 }
 
-function renderOceanFrontLayer(payload) {
-  const current = liveViewer()
-  if (!current) throw new Error('数字地球尚未准备好，无法绘制海洋锋。')
-  const image = buildOceanFrontImage(payload)
-  // 与中尺度涡一致：贴图范围使用响应网格的真实经纬度范围，而不是用户框选范围。
-  // 框选区域包含陆地时，后端网格可能只覆盖有效海域或与框选范围存在偏移，
-  // 若强行拉伸到框选矩形，会把海洋数据错位覆盖到陆地上。
-  const rectangle = {
+function resultRectangle(image, queryBounds) {
+  const bounds = queryBounds || {
     bottomLeftX: image.west,
     bottomLeftY: image.south,
     topRightX: image.east,
     topRightY: image.north,
   }
+  return Cesium.Rectangle.fromDegrees(
+    bounds.bottomLeftX, bounds.bottomLeftY, bounds.topRightX, bounds.topRightY,
+  )
+}
+
+function renderOceanFrontLayer(payload, queryBounds) {
+  const current = liveViewer()
+  if (!current) throw new Error('数字地球尚未准备好，无法绘制海洋锋。')
+  const image = buildOceanFrontImage(payload)
   clearOceanFrontLayer()
   const token = oceanFrontLayerToken
   const provider = new Cesium.SingleTileImageryProvider({
     url: image.url,
     tileWidth: image.cols,
     tileHeight: image.rows,
-    rectangle: Cesium.Rectangle.fromDegrees(
-      rectangle.bottomLeftX, rectangle.bottomLeftY, rectangle.topRightX, rectangle.topRightY,
-    ),
+    // 响应经纬度是网格中心点，用其 min/max 当作影像外缘会缩进半个像元，
+    // 并在框选边界处留下缝隙。显示范围必须复用本次请求的原始边界。
+    rectangle: resultRectangle(image, queryBounds),
     credit: '海洋锋强度伪彩图',
   })
   const attach = () => {
@@ -489,7 +550,7 @@ function drawEddyContours(current, product, color, name) {
   }
 }
 
-function renderMesoscaleEddyLayer(payload) {
+function renderMesoscaleEddyLayer(payload, queryBounds) {
   const current = liveViewer()
   if (!current) throw new Error('数字地球尚未准备好，无法绘制中尺度涡。')
   const image = buildSeaLevelAnomalyImage(payload)
@@ -499,7 +560,7 @@ function renderMesoscaleEddyLayer(payload) {
     url: image.url,
     tileWidth: image.cols,
     tileHeight: image.rows,
-    rectangle: Cesium.Rectangle.fromDegrees(image.west, image.south, image.east, image.north),
+    rectangle: resultRectangle(image, queryBounds),
     credit: '海面高度异常伪彩图',
   })
   const attach = () => {
@@ -642,10 +703,12 @@ async function submitFeature() {
   try {
     const submittedFeatureId = activeFeatureId.value
     const submittedFeature = activeFeature.value
+    // 在异步请求前冻结本次查询边界，避免等待期间表单变化导致结果与框选范围错位。
+    const submittedBounds = activeMode.value === 'region' ? boundsPayload() : null
     const response = await dispatchFeature()
     const data = unwrap(response)
-    if (submittedFeatureId === 'ocean-front') renderOceanFrontLayer(data)
-    if (submittedFeatureId === 'eddy') renderMesoscaleEddyLayer(data)
+    if (submittedFeatureId === 'ocean-front') renderOceanFrontLayer(data, submittedBounds)
+    if (submittedFeatureId === 'eddy') renderMesoscaleEddyLayer(data, submittedBounds)
     resultSummary.value = `${submittedFeature?.label || '环境特征'}查询完成。`
     resultJson.value = responseJsonForDisplay(data)
   } catch (error) {

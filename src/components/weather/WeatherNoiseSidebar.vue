@@ -147,7 +147,7 @@
       </div>
       <table>
         <thead>
-          <tr><th>#</th><th>经度</th><th>纬度</th></tr>
+          <tr><th>#</th><th>经度</th><th>纬度</th><th aria-label="删除"></th></tr>
         </thead>
         <tbody>
           <tr
@@ -159,6 +159,12 @@
             <td>{{ row.routeIndex + 1 }}-{{ row.index + 1 }}</td>
             <td>{{ formatTrackLon(row.point.lon) }}</td>
             <td>{{ formatTrackLat(row.point.lat) }}</td>
+            <td class="track-point-delete-cell">
+              <button type="button" class="track-point-delete"
+                :title="`删除航线 ${row.routeIndex + 1} 的航迹点 ${row.index + 1}`"
+                :aria-label="`删除航线 ${row.routeIndex + 1} 的航迹点 ${row.index + 1}`"
+                @click.stop="deleteFieldPoint(row)">❌</button>
+            </td>
           </tr>
         </tbody>
       </table>
@@ -195,6 +201,7 @@ import { signalTransmissionControls } from '@/modules/acoustic/signalTransmissio
 import { selectedAisVessel } from '@/modules/ais/aisMonitorStore.js'
 import {
   finishAllTrackRoutes,
+  removeTrackPointAt,
   requestTrackFieldRun,
   selectTrackPoint,
   selectTrackRoute,
@@ -250,6 +257,11 @@ function selectFieldPoint(row) {
   if (!row) return
   selectTrackRoute(row.routeId)
   selectTrackPoint(row.index)
+}
+
+function deleteFieldPoint(row) {
+  if (!row) return
+  removeTrackPointAt(row.routeId, row.index)
 }
 
 function runTrackField() {
@@ -381,6 +393,9 @@ button { color:#9fd9e9; border:1px solid #2e6078; border-radius:5px; background:
 .track-point-table tbody tr:hover td{background:#123247;color:#e3f7ff}
 .track-point-table tbody tr.selected td{background:#174966;color:#eafaff}
 .track-point-table th:first-child,.track-point-table td:first-child{width:22px;color:#6f96a9;text-align:center}
+.track-point-table th:last-child,.track-point-table td:last-child{width:25px;padding-right:3px;padding-left:1px;text-align:center;overflow:visible}
+.track-point-delete{width:21px;height:21px;padding:0;border:0;border-radius:4px;color:#9cb3bf;background:transparent;cursor:pointer;font-size:10px;line-height:21px;filter:grayscale(.55);opacity:.68}
+.track-point-delete:hover{color:#fff;background:#5b2430;filter:none;opacity:1}
 .track-point-finish{width:100%;height:26px;margin-top:6px;color:#8fe4ff;border:1px solid #2f6f8d;border-radius:5px;background:#102b40;font-size:9px;cursor:pointer}
 .track-point-finish:hover{background:#154a66}
 .track-field-run{width:100%;height:28px;margin-top:8px;display:inline-flex;align-items:center;justify-content:center;gap:5px;color:#00d4b5;border:1px solid rgba(53,205,163,0.55);border-radius:5px;background:#10373c;font-size:10px;cursor:pointer}

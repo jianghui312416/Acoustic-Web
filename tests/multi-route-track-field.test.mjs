@@ -153,6 +153,13 @@ test('天气与环境噪声的航线声场计算覆盖所有航线', () => {
   assert.match(view, /function reusableTrackFieldLayer\(point, index, routeId = ''\)/)
 })
 
+test('航迹点表格每行右侧可以单独删除对应点', () => {
+  assert.match(weatherSidebar, /<th aria-label="删除"><\/th>/)
+  assert.match(weatherSidebar, /class="track-point-delete"/)
+  assert.match(weatherSidebar, /@click\.stop="deleteFieldPoint\(row\)"/)
+  assert.match(weatherSidebar, /removeTrackPointAt\(row\.routeId, row\.index\)/)
+})
+
 test('未预先计算声场时，完整链路按播放站位现场计算并随航速移动', () => {
   // 不再因缺少归档声场而拒绝运行完整传输链路。
   assert.doesNotMatch(view, /尚无可复用声场/)

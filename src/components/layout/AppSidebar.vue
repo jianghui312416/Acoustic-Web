@@ -491,7 +491,7 @@
             <span class="module-icon terrain-module-icon" aria-hidden="true">
               <span class="module-icon-emoji">⛰️</span>
             </span>
-            <span class="module-label">场景</span>
+            <span class="module-label">地形</span>
             <span class="module-chevron" :class="{ open: terrainControlsOpen }" aria-hidden="true">›</span>
           </button>
 
