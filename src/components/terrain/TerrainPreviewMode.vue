@@ -75,6 +75,14 @@
       @update-transmit-time="updateRouteTransmitTime($event.routeId, $event.value)"
       @update-route-signal="updateRouteSignal($event.routeId, $event.patch)"
     />
+    <TrackBathymetryProfile
+      v-if="bathymetryProfileOpen && bathymetryProfileRoutes.length"
+      :routes="bathymetryProfileRoutes"
+      :focus-id="bathymetryProfileFocusId"
+      :dataset="dataset"
+      :time="time"
+      @close="bathymetryProfileOpen = false"
+    />
     <ReceiverPositionCard
       v-if="receiverEditing && selectedReceiverPoint"
       :receiver="selectedReceiverPoint"
@@ -118,6 +126,7 @@ import UserMenu from '@/components/layout/UserMenu.vue'
 import TerrainPreviewDock from './TerrainPreviewDock.vue'
 import TerrainStationCard from './TerrainStationCard.vue'
 import TrackPointCard from './TrackPointCard.vue'
+import TrackBathymetryProfile from './TrackBathymetryProfile.vue'
 import ReceiverPositionCard from './ReceiverPositionCard.vue'
 import SeafloorFeatureLabels from './SeafloorFeatureLabels.vue'
 import { pickTerrainPoint } from '@/utils/terrainPicking.js'
@@ -229,6 +238,54 @@ const props = defineProps({
 const emit = defineEmits(['anchor', 'layer-anchors', 'bounds-change', 'scene-bounds-change', 'load-terrain', 'request-globe', 'station-run', 'station-parameters', 'station-pick', 'noise', 'receiver-pick', 'receiver-select', 'receiver-move', 'receiver-update', 'receiver-delete', 'update:thumbnailCollapsed', 'arrow-azimuth'])
 const station = ref(null)
 const trackPointAnchor = ref(null)
+/** 选完航迹线后自动弹出的海深地形剖面窗口。 */
+const bathymetryProfileOpen = ref(false)
+const bathymetryProfileFocusId = ref('')
+const finishedRouteState = new Map()
+const bathymetryProfileRoutes = computed(() => (
+  trackPointState.routes
+    .map((route, index) => ({ route, index }))
+    .filter(({ route }) => route.points.length && route.finished)
+    .map(({ route, index }) => ({
+      id: route.id,
+      label: `航迹 ${index + 1}`,
+      signature: route.points
+        .map(point => `${Number(point.lon).toFixed(5)},${Number(point.lat).toFixed(5)},${Number(point.elevation).toFixed(1)}`)
+        .join(';'),
+      points: route.points.map(point => ({
+        lon: Number(point.lon),
+        lat: Number(point.lat),
+        elevation: Number(point.elevation),
+      })),
+    }))
+))
+
+function openBathymetryProfile(route) {
+  if (!route?.points?.length) return
+  bathymetryProfileOpen.value = true
+  bathymetryProfileFocusId.value = route.id
+}
+
+function watchFinishedRoutes() {
+  const activeId = trackPointState.activeRouteId
+  const newlyFinished = []
+  const seen = new Set()
+  for (const route of trackPointState.routes) {
+    seen.add(route.id)
+    const wasFinished = finishedRouteState.get(route.id)
+    const isFinished = Boolean(route.finished)
+    finishedRouteState.set(route.id, isFinished)
+    // 第一次观察到的航线（例如工作区恢复）不自动弹窗，只记录状态。
+    if (wasFinished === undefined) continue
+    if (!wasFinished && isFinished && route.points.length) newlyFinished.push(route)
+  }
+  for (const routeId of [...finishedRouteState.keys()]) {
+    if (!seen.has(routeId)) finishedRouteState.delete(routeId)
+  }
+  if (!newlyFinished.length) return
+  const target = newlyFinished.find(route => route.id === activeId) || newlyFinished[newlyFinished.length - 1]
+  openBathymetryProfile(target)
+}
 const trackPointCardPoint = computed(() => {
   const index = trackPointState.selectedIndex
   const point = trackPointState.points[index]
@@ -2438,7 +2495,10 @@ watch(() => aisMonitorState.displayEnabled, (enabled) => {
   }
   scheduleDraw()
 })
-watch(() => trackPointState.revision, () => scheduleDraw())
+watch(() => trackPointState.revision, () => {
+  scheduleDraw()
+  watchFinishedRoutes()
+})
 watch(() => trackPointState.selectedIndex, (index) => {
   if (index >= 0) station.value = null
   scheduleDraw()

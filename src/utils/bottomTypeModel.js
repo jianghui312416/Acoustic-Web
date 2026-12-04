@@ -285,6 +285,20 @@ export function extractBottomTypePositions(payload) {
 }
 
 /**
+ * 从 GetEnvDataRoute 响应中提取每个采样点的海底深度（米，正值）。
+ * 响应 `Depths` 与 `SamplingPoints` 等长；9999/缺测返回 NaN。
+ */
+export function extractRouteDepths(payload) {
+  const response = unwrapResponse(payload)
+  const depths = response?.Depths
+  if (!Array.isArray(depths)) return []
+  return depths.map((value) => {
+    const number = toFiniteNumber(value)
+    return Number.isFinite(number) && number > 0 ? number : NaN
+  })
+}
+
+/**
  * 求每个 class id 对应的沿航线距离（米）。
  * 优先使用响应采样点位置；没有位置时按请求航线点 / 索引均分到总距离。
  */
