@@ -149,4 +149,5 @@ test('Pd range is editable and three-color detection classes reach volume and pr
   assert.match(terrain, /threeColor: signalExcessState\.threeColor === true/)
   assert.match(profile, /detectionClassColor\(probability\)/)
   assert.match(profile, /imageSmoothingEnabled = !threeColor/)
+  assert.match(profile, /heat\.push\(\[maps\.get\(col\), d, v\]\)/)
 })

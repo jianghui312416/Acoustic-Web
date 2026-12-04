@@ -42,7 +42,8 @@ test('terrain raymarch samples the polar volume and preserves Cesium addressing'
   assert.match(fragment, /sin\(dLonRad\) \* cos\(latRad\)/)
   assert.match(fragment, /cos\(srcLatRad\) \* sin\(latRad\)/)
   assert.match(fragment, /int\(floor\(angleNorm \* float\(angleRows\) \+ 0\.5\)\) % angleRows/)
-  assert.match(source, /uniform1i\(u\.uStrictNearest, volume\.strictNearest === true \? 1 : 0\)/)
+  assert.match(source, /const forceStrictNearest = excess\?\.enabled === true && excess\.threeColor === true/)
+  assert.match(source, /uniform1i\(u\.uStrictNearest, forceStrictNearest \|\| volume\.strictNearest === true \? 1 : 0\)/)
   assert.match(fragment, /if \(rangeM > uPath\.y\) \{[\s\S]*hasRangeOutsideSample = true/)
   assert.match(fragment, /rangeM <= max\(uPath\.x, firstCellM \* 0\.5\)/)
   assert.match(fragment, /for \(int rangeStep = 0; rangeStep < 8; rangeStep\+\+\)/)
@@ -108,7 +109,7 @@ test('terrain raymarch composites front-to-back like Cesium', () => {
 
 test('terrain raymarch uses voxel-aware steps and feathers volume edges', () => {
   assert.match(source, /const MAX_VOLUME_STEPS = 1024/)
-  assert.match(renderVolume, /terrainVolumeMarchStepCount\(volume\)/)
+  assert.match(renderVolume, /terrainVolumeMarchStepCount\(volume, forceStrictNearest\)/)
   assert.match(fragment, /float jitter = uStrictNearest == 1 \? 0\.5 : blueNoiseJitter/)
   assert.match(fragment, /vec3 edgeWidth = min/)
   assert.match(fragment, /float angleEdge = angleSpan >= 359\.5 \? 1\.0/)
@@ -117,6 +118,7 @@ test('terrain raymarch uses voxel-aware steps and feathers volume edges', () => 
   assert.match(fragment, /coverage \*= min\(min\(rangeEdge, angleEdge\), depthEdge\)/)
   assert.equal(terrainVolumeMarchStepCount({ width: 301, height: 24, depth: 101 }), 441)
   assert.equal(terrainVolumeMarchStepCount({ width: 301, height: 24, depth: 101, strictNearest: true }), 661)
+  assert.equal(terrainVolumeMarchStepCount({ width: 301, height: 24, depth: 101 }, true), 661)
   assert.equal(terrainVolumeMarchStepCount({ width: 1024, height: 360, depth: 512 }), 512)
   assert.equal(terrainVolumeMarchStepCount({ width: 1024, height: 360, depth: 512, strictNearest: true }), 1024)
   assert.equal(terrainVolumeMarchStepCount({ width: 2, height: 2, depth: 2 }), 64)

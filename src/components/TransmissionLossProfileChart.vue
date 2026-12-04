@@ -350,7 +350,9 @@ const profile = computed(() => {
       if (!Number.isFinite(tl)) continue
       const v = se ? signalExcessValueForTl(tl, se, seOffset) : tl
       if (!Number.isFinite(v)) continue
-      heat.push([maps.get(col), d, Math.round(v * 10) / 10])
+      // 分类始终使用原始浮点结果；读数标签再单独格式化。三色阈值附近若先保留
+      // 一位小数，Margin/Pd 可能被推到相邻类别，造成与三维体不一致。
+      heat.push([maps.get(col), d, v])
     }
   }
 

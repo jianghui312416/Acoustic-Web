@@ -128,12 +128,12 @@ const MAX_VOLUME_STEPS = 1024
  * Matching the Cesium marcher here prevents range/azimuth cells from being
  * skipped when the depth dimension happens to be much smaller.
  */
-export function terrainVolumeMarchStepCount(volume = {}) {
+export function terrainVolumeMarchStepCount(volume = {}, forceStrictNearest = false) {
   const rangeCells = Math.max(1, (Number(volume.width) || 2) - 1)
   const angleCells = Math.max(1, (Number(volume.height) || 2) - 1)
   const depthCells = Math.max(1, (Number(volume.depth) || 2) - 1)
   const crossedCells = Math.hypot(rangeCells, angleCells, depthCells)
-  const strictNearest = volume.strictNearest === true
+  const strictNearest = forceStrictNearest || volume.strictNearest === true
   const cellStep = strictNearest ? 0.48 : 0.72
   const maxSteps = strictNearest ? MAX_VOLUME_STEPS : 512
   return clamp(Math.ceil(crossedCells / cellStep), 64, maxSteps)
@@ -1144,7 +1144,11 @@ export class TerrainWebGLRenderer {
     gl.uniform1f(u.uSMax, sMax)
     // 交互期间减半采样步数：拖动方向线 / 切面时体渲染仍是主要开销，
     // 多声场会做多次全屏光线步进，降采样可显著恢复帧率，松手后恢复全质量。
-    const fullStepCount = terrainVolumeMarchStepCount(volume)
+    const excess = controls?.signalExcess
+    // 三色模式按离散 Pd 阈值分类。若先对 TL 做三线性插值，边界会生成原网格中
+    // 不存在的中间类别，导致三维体与同方位垂直切面不一致，因此强制最近邻。
+    const forceStrictNearest = excess?.enabled === true && excess.threeColor === true
+    const fullStepCount = terrainVolumeMarchStepCount(volume, forceStrictNearest)
     const stepCount = controls?.volumeInteraction === true
       ? Math.max(8, Math.round(fullStepCount * 0.5))
       : fullStepCount
@@ -1188,7 +1192,6 @@ export class TerrainWebGLRenderer {
     const featherSpan = Math.max(1, depthMax - depthMin)
     gl.uniform1f(u.uFeatherM, Math.max(8, Math.min(60, featherSpan * 0.12)))
     // Signal-excess derivation uniforms (disabled => plain TL rendering).
-    const excess = controls?.signalExcess
     if (excess?.enabled) {
       const low = Number.isFinite(Number(excess.low)) ? Number(excess.low) : depthMin
       const high = Number.isFinite(Number(excess.high)) ? Number(excess.high) : depthMax
@@ -1209,7 +1212,7 @@ export class TerrainWebGLRenderer {
     }
     gl.uniform1i(u.uHasBottomDepth, volume.hasBottomDepth ? 1 : 0)
     const debug = globalThis.__acousticVolumeDebug ?? {}
-    gl.uniform1i(u.uStrictNearest, volume.strictNearest === true ? 1 : 0)
+    gl.uniform1i(u.uStrictNearest, forceStrictNearest || volume.strictNearest === true ? 1 : 0)
     gl.uniform1i(u.uDebugNoTerrain, debug.disableTerrainClip === true ? 1 : 0)
 
     gl.activeTexture(gl.TEXTURE0)
