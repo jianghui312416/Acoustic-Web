@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   buildSignalExcessTrailSnapshots,
-  interpolateTrailSource,
+  translateTrailSource,
 } from '../src/utils/signalExcessTrail.js'
 import { readFile } from 'node:fs/promises'
 
@@ -56,7 +56,7 @@ test('中间站位缺少声场时不跨点伪造连续航段', () => {
 })
 
 test('跨日期变更线时采用最短经度方向插值', () => {
-  const source = interpolateTrailSource(
+  const source = translateTrailSource(
     { lon: 179, lat: 10, depth: 100 },
     { lon: -179, lat: 12, depth: 200 },
     0.5,
@@ -64,6 +64,32 @@ test('跨日期变更线时采用最短经度方向插值', () => {
   assert.equal(Math.abs(source.lon), 180)
   assert.equal(source.lat, 11)
   assert.equal(source.depth, 150)
+})
+
+test('1 海里切面之间可按约 0.1 海里生成密集平移切面', () => {
+  const first = routeLayer('route-a', 0, 120)
+  const second = routeLayer('route-a', 1, 120.0192)
+  const snapshots = buildSignalExcessTrailSnapshots([first, second], {
+    minSteps: 10,
+    maxSteps: 12,
+    spacingM: 185.2,
+    maxSnapshots: 30,
+  })
+  assert.ok(snapshots.length >= 9)
+})
+
+test('累计里程锚点会补齐首尾端帽与 1 海里切面之间的平移', () => {
+  const start = { ...routeLayer('route-a', 0, 120), trailDistanceM: 0 }
+  const slice = { ...routeLayer('route-a', 7, 120.01), trailDistanceM: 1000 }
+  const end = { ...routeLayer('route-a', 1, 120.02), trailDistanceM: 2000 }
+  const snapshots = buildSignalExcessTrailSnapshots([end, slice, start], {
+    minSteps: 2,
+    maxSteps: 2,
+    maxSnapshots: 30,
+  })
+  assert.equal(snapshots.length, 2)
+  assert.equal(snapshots[0].texture, start.texture)
+  assert.equal(snapshots[1].texture, slice.texture)
 })
 
 test('留迹快照数量受上限约束', () => {
@@ -78,7 +104,9 @@ test('留迹控制区提供黑黄红独立显隐并传入 GPU 分类过滤', () 
   assert.match(panelSource, /trail\.redVisible/)
   assert.match(viewSource, /const detectionClassVisibility = \[/)
   assert.match(viewSource, /trailRouteIds\.has\(String\(layer\.routeId \|\| ''\)\)/)
-  assert.match(viewSource, /端点仍会残留完整三色环/)
+  assert.match(viewSource, /halfSpaceSide: -1/)
+  assert.match(viewSource, /halfSpaceSide: 1/)
+  assert.match(webglSource, /保留航线外侧半体/)
   assert.match(webglSource, /uniform vec3 uClassVisibility/)
   assert.match(webglSource, /uClassVisibility\.x < 0\.5/)
   assert.match(webglSource, /uClassVisibility\.y < 0\.5/)

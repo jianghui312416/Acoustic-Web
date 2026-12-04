@@ -67,6 +67,14 @@ export function planTerrainVolumeEntries({
       // 裁剪体是全局开关，所有声场体都沿各自方向线裁剪。
       clip: clipBody,
       clipAzimuthDeg: resolveClipAzimuth('current'),
+      sliceBearingDeg: currentSource?.sliceBearingDeg == null
+        ? null
+        : (Number.isFinite(Number(currentSource.sliceBearingDeg))
+          ? Number(currentSource.sliceBearingDeg)
+          : null),
+      halfSpaceSide: Number(currentSource?.halfSpaceSide) === -1 || Number(currentSource?.halfSpaceSide) === 1
+        ? Number(currentSource.halfSpaceSide)
+        : 0,
     })
   }
   for (const layer of visibleLayers) {
@@ -88,6 +96,14 @@ export function planTerrainVolumeEntries({
       clipAzimuthDeg: resolveClipAzimuth(
         representsCurrent && activeLayerId === 'current' ? 'current' : layer.id
       ),
+      sliceBearingDeg: layer.sliceBearingDeg == null
+        ? null
+        : (Number.isFinite(Number(layer.sliceBearingDeg))
+          ? Number(layer.sliceBearingDeg)
+          : null),
+      halfSpaceSide: Number(layer.halfSpaceSide) === -1 || Number(layer.halfSpaceSide) === 1
+        ? Number(layer.halfSpaceSide)
+        : 0,
     })
   }
   return {

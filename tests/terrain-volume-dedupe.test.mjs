@@ -125,6 +125,19 @@ test('GPU 队列保留航迹体自己的三色分类显隐设置', () => {
   assert.deepEqual(plan.entries[0].detectionClassVisibility, [false, true, false])
 })
 
+test('GPU 队列把首尾余量半体方向传给体渲染器', () => {
+  const a = texture('a')
+  const plan = planTerrainVolumeEntries({
+    layers: [{
+      ...layer('cap', a),
+      sliceBearingDeg: 42,
+      halfSpaceSide: -1,
+    }],
+  })
+  assert.equal(plan.entries[0].sliceBearingDeg, 42)
+  assert.equal(plan.entries[0].halfSpaceSide, -1)
+})
+
 test('GPU 已绘制共用纹理时 Canvas 跳过主声场与对应历史层', () => {
   const a = texture('a')
   const plan = planTerrainVolumeEntries({

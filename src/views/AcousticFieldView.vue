@@ -1596,6 +1596,7 @@ import {
   BOTTOM_TYPE_DATA_TYPE,
   buildRoutePoints,
   buildBottomTypeSegments,
+  distanceBetween,
   enrichBottomTypeSegments,
 } from '@/utils/bottomTypeModel.js'
 // 声场计算接口：提交参数后直接调用后端 portal 同步计算（不再读取静态 JSON）
@@ -1784,7 +1785,11 @@ const terrainRadiusKm = ref(DEFAULT_TERRAIN_SPAN_KM / 6)
 const runHistoryLayers = shallowRef([])
 /** 已经过位置的三色声场体快照；纹理复用归档层，只改变各自声源中心。 */
 const signalExcessTrailLayers = shallowRef([])
+const signalExcessTrailRouteIds = shallowRef([])
+/** 每 1 海里按后端重新计算得到的、与航线垂直的三色切面。 */
+const signalExcessSliceLayers = shallowRef([])
 let signalExcessTrailRaf = 0
+let signalExcessSliceRunId = 0
 /** 当前新计算结果对应的后端工作号；归档后转移到历史图层。 */
 const currentJobId = ref('')
 /** 当前垂直切面 / 动态声线所展示的历史声场；空表示当前运行结果。 */
@@ -2086,21 +2091,29 @@ const terrainRenderFields = computed(() => {
     signalExcessTrailState.yellowVisible,
     signalExcessTrailState.redVisible,
   ]
-  const trailRouteIds = new Set(signalExcessTrailLayers.value.map(layer => String(layer.routeId || '')))
+  const trailRouteIds = new Set(signalExcessTrailRouteIds.value.map(String))
+  // 平移留迹与内部航迹点裁成垂直航线的切面；首尾航迹点只保留航线外侧半体。
+  const withTrailSlice = (layer) => ({
+    ...layer,
+    sliceBearingDeg: Number.isFinite(Number(layer.sliceBearingDeg))
+      ? Number(layer.sliceBearingDeg)
+      : routeBearingForLayer(layer),
+  })
   const retainedTrail = signalExcessState.enabled && signalExcessState.threeColor
-    ? signalExcessTrailLayers.value.map(layer => ({
+    ? signalExcessTrailLayers.value.map(layer => withTrailSlice({
         ...layer,
         detectionClassVisibility,
       }))
     : []
-  // 航迹端点的原始归档体也是留迹的一部分，必须与插值快照使用同一组
-  // 黑/黄/红分类开关；否则“仅红色”时端点仍会残留完整三色环。
   const baseLayers = [...staticLayers, ...signalPlaybackActiveFields.value].map(layer => (
     trailRouteIds.has(String(layer.routeId || ''))
-      ? { ...layer, detectionClassVisibility }
+      ? { ...layer, ...signalExcessTrackPointShape(layer), detectionClassVisibility }
       : layer
   ))
-  return [...baseLayers, ...retainedTrail].map(layer => (
+  const computedSlices = signalExcessState.enabled && signalExcessState.threeColor
+    ? signalExcessSliceLayers.value.map(layer => ({ ...layer, detectionClassVisibility }))
+    : []
+  return [...baseLayers, ...computedSlices, ...retainedTrail].map(layer => (
     layer.field ? { ...layer, field: wrapSignalExcess(layer.field) } : layer
   ))
 })
@@ -2132,6 +2145,58 @@ function signalExcessTrailAvailability(layers) {
   }
 }
 
+function normalizeCompassBearing(value) {
+  const number = Number(value)
+  return Number.isFinite(number) ? ((number % 360) + 360) % 360 : 0
+}
+
+function compassBearingBetween(from, to) {
+  const lat1 = Number(from?.lat) * Math.PI / 180
+  const lat2 = Number(to?.lat) * Math.PI / 180
+  const dLon = ((Number(to?.lon) - Number(from?.lon) + 540) % 360 - 180) * Math.PI / 180
+  if (![lat1, lat2, dLon].every(Number.isFinite)) return 0
+  const y = Math.sin(dLon) * Math.cos(lat2)
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon)
+  return normalizeCompassBearing(Math.atan2(y, x) * 180 / Math.PI)
+}
+
+/** 取归档航迹点所在航段的罗盘方位；切面据此与航线垂直。 */
+function routeBearingForLayer(layer) {
+  const route = trackPointState.routes.find(item => item.id === String(layer?.routeId || ''))
+  const points = Array.isArray(route?.points) ? route.points : []
+  const index = Number(layer?.trackPointIndex)
+  if (points.length >= 2) {
+    const current = Number.isInteger(index)
+      ? Math.max(0, Math.min(points.length - 1, index))
+      : 0
+    const from = current > 0 ? points[current - 1] : points[0]
+    const to = current > 0 ? points[current] : points[1]
+    return compassBearingBetween(from, to)
+  }
+  return normalizeCompassBearing(layer?.sliceBearingDeg)
+}
+
+/** 首尾形成管道圆帽，内部已计算航迹点只留下垂直切面。 */
+function signalExcessTrackPointShape(layer) {
+  const route = trackPointState.routes.find(item => item.id === String(layer?.routeId || ''))
+  const points = Array.isArray(route?.points) ? route.points : []
+  const index = Number(layer?.trackPointIndex)
+  if (!Number.isInteger(index) || points.length < 2) return {}
+  if (index === 0) {
+    return { sliceBearingDeg: compassBearingBetween(points[0], points[1]), halfSpaceSide: -1 }
+  }
+  if (index === points.length - 1) {
+    return {
+      sliceBearingDeg: compassBearingBetween(points[index - 1], points[index]),
+      halfSpaceSide: 1,
+    }
+  }
+  const incoming = compassBearingBetween(points[index - 1], points[index])
+  const outgoing = compassBearingBetween(points[index], points[index + 1])
+  const delta = ((outgoing - incoming + 540) % 360) - 180
+  return { sliceBearingDeg: normalizeCompassBearing(incoming + delta / 2), halfSpaceSide: 0 }
+}
+
 watch(signalExcessTrackFields, (layers) => {
   const availability = signalExcessTrailAvailability(layers)
   signalExcessTrailState.availableFieldCount = layers.length
@@ -2139,9 +2204,200 @@ watch(signalExcessTrackFields, (layers) => {
   signalExcessTrailState.availableSegmentCount = availability.segments
 }, { immediate: true })
 
+const SIGNAL_EXCESS_SLICE_STEP_M = 1852
+const MAX_SIGNAL_EXCESS_SLICES = 360
+
+function waitMs(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+/** 计算单个 1 海里采样位置的三维声场；仅用于后续取垂直航线切面，不归档。 */
+async function requestSignalExcessSliceField(params) {
+  params.regionType = detectedSeaIce.value ? 'ice' : 'normal'
+  const payload = portalParamsFor(params, {
+    range: Number(params.range),
+    minFreq: Number(params.minFreq),
+    maxFreq: Number(params.maxFreq),
+    sector: Number(params.sector),
+  })
+  return analyse3dTLRDByModel(payload, params.model, params.regionType === 'ice')
+}
+
+/** 在原航迹点之间按 1 海里生成采样点；参数沿用航段起点，只插值声源深度。 */
+function buildSignalExcessSliceSpecs(routes) {
+  const specs = []
+  routes.forEach((route, routeIndex) => {
+    const points = Array.isArray(route.points) ? route.points : []
+    if (points.length < 2) return
+    const centerFrequencyHz = routeCenterFrequencyHz(route)
+    let order = 0
+    let routeDistanceM = 0
+    for (let segmentIndex = 0; segmentIndex < points.length - 1; segmentIndex += 1) {
+      const from = points[segmentIndex]
+      const to = points[segmentIndex + 1]
+      const lengthM = distanceBetween(from.lon, from.lat, to.lon, to.lat)
+      if (!(lengthM > 1)) continue
+      const bearing = compassBearingBetween(from, to)
+      const fromParams = route.params?.[segmentIndex] || {}
+      const toParams = route.params?.[segmentIndex + 1] || {}
+      const fromDepth = Number(fromParams.sourceDepthM)
+      const toDepth = Number(toParams.sourceDepthM)
+      const count = Math.floor((lengthM - 1e-6) / SIGNAL_EXCESS_SLICE_STEP_M)
+      for (let step = 1; step <= count; step += 1) {
+        const distance = step * SIGNAL_EXCESS_SLICE_STEP_M
+        if (distance >= lengthM - 1e-6) break
+        const ratio = distance / lengthM
+        const point = destinationLonLat(from.lon, from.lat, bearing, distance)
+        if (!Number.isFinite(point.lon) || !Number.isFinite(point.lat)) continue
+        const sourceDepthM = Number.isFinite(fromDepth) && Number.isFinite(toDepth)
+          ? fromDepth + (toDepth - fromDepth) * ratio
+          : (Number.isFinite(fromDepth) ? fromDepth : undefined)
+        order += 1
+        specs.push({
+          routeId: route.id,
+          routeIndex,
+          order,
+          segmentIndex,
+          step,
+          lon: point.lon,
+          lat: point.lat,
+          bearing,
+          trailDistanceM: routeDistanceM + distance,
+          centerFrequencyHz,
+          params: {
+            ...fromParams,
+            ...(Number.isFinite(sourceDepthM) ? { sourceDepthM } : {}),
+          },
+        })
+      }
+      routeDistanceM += lengthM
+    }
+  })
+  return specs
+}
+
+async function computeSignalExcessSlices(specs, originalParams, runId) {
+  const total = specs.length
+  const layers = []
+  let completed = 0
+  let failures = 0
+  const concurrency = Math.max(1, Math.min(3, Number(TRACK_FIELD_CONCURRENCY) || 2))
+  for (let start = 0; start < total; start += concurrency) {
+    if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) return null
+    const batch = specs.slice(start, start + concurrency)
+    const results = await Promise.allSettled(batch.map(async (spec) => {
+      const params = trackPointCalculationParams(
+        originalParams,
+        { lon: spec.lon, lat: spec.lat },
+        spec.params,
+        spec.centerFrequencyHz,
+      )
+      const response = await requestSignalExcessSliceField(params)
+      const parsed = parseAnalyse3DTlrd(response)
+      if (!parsed?.grid || typeof parsed.at !== 'function') {
+        throw new Error('1 海里切面数据为空')
+      }
+      const strictNearest = volumeRenderingControls.strictNearest === true
+      const texture = decodeTlrdPolarVolume(parsed, {
+        sourceLon: Number(params.coordX),
+        sourceLat: Number(params.coordY),
+        angleInterp: strictNearest ? 1 : TLRD_ANGLE_INTERP,
+        strictNearest,
+      })
+      return {
+        id: `se-slice-${spec.routeId}-${spec.order}`,
+        field: parsed,
+        texture,
+        source: {
+          lon: Number(params.coordX),
+          lat: Number(params.coordY),
+          depth: Number(params.srcDepth),
+        },
+        visible: true,
+        accent: JOB_LAYER_ACCENTS[spec.routeIndex % JOB_LAYER_ACCENTS.length],
+        radiusKm: Math.max(0.1, Number(params.range) * 1.852),
+        routeId: spec.routeId,
+        routeIndex: spec.routeIndex,
+        trackPointIndex: spec.order,
+        sliceBearingDeg: spec.bearing,
+        computedSlice: true,
+        trailDistanceM: spec.trailDistanceM,
+      }
+    }))
+    for (const result of results) {
+      if (result.status === 'fulfilled') layers.push(result.value)
+      else failures += 1
+    }
+    completed += batch.length
+    if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) return null
+    signalExcessTrailState.progress = Math.round(completed / Math.max(1, total) * 100)
+    signalExcessTrailState.message = `正在按 1 海里计算垂直航线切面（${completed}/${total}）…`
+    if (failures === completed) {
+      throw results.find(result => result.status === 'rejected')?.reason
+        || new Error('1 海里切面计算失败')
+    }
+  }
+  return layers
+}
+
+/** 把原始航迹点声场放回累计里程序列，供最后阶段填满端帽到相邻切面的间隙。 */
+function signalExcessTrackAnchorLayers(routes) {
+  const routeDistanceByPoint = new Map()
+  for (const route of routes) {
+    const points = Array.isArray(route.points) ? route.points : []
+    let distanceM = 0
+    points.forEach((point, index) => {
+      routeDistanceByPoint.set(`${route.id}:${index}`, distanceM)
+      if (index < points.length - 1) {
+        distanceM += distanceBetween(point.lon, point.lat, points[index + 1].lon, points[index + 1].lat)
+      }
+    })
+  }
+  return signalExcessTrackFields.value
+    .filter(layer => routeDistanceByPoint.has(`${layer.routeId}:${Number(layer.trackPointIndex)}`))
+    .map(layer => ({
+      ...layer,
+      trailDistanceM: routeDistanceByPoint.get(`${layer.routeId}:${Number(layer.trackPointIndex)}`),
+    }))
+}
+
+/** 逐帧显示平移快照；返回 Promise 以便整体流程等待动画结束。 */
+function revealSignalExcessSnapshots(snapshots, runId, prefix = '正在平移切面') {
+  return new Promise((resolve) => {
+    let index = 0
+    let previousTime = 0
+    const advance = (time) => {
+      if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) {
+        signalExcessTrailRaf = 0
+        resolve()
+        return
+      }
+      if (previousTime && time - previousTime < 90) {
+        signalExcessTrailRaf = requestAnimationFrame(advance)
+        return
+      }
+      previousTime = time
+      signalExcessTrailLayers.value = [...signalExcessTrailLayers.value, snapshots[index]]
+      index += 1
+      signalExcessTrailState.retainedCount = index
+      signalExcessTrailState.progress = Math.round(index / Math.max(1, snapshots.length) * 100)
+      signalExcessTrailState.message = `${prefix}（${index}/${snapshots.length}）`
+      viewer?.scene?.requestRender?.()
+      if (index >= snapshots.length) {
+        signalExcessTrailRaf = 0
+        resolve()
+        return
+      }
+      signalExcessTrailRaf = requestAnimationFrame(advance)
+    }
+    signalExcessTrailRaf = requestAnimationFrame(advance)
+  })
+}
+
 function stopSignalExcessTrailSimulation(message = '已停止，当前留迹已保留') {
   if (signalExcessTrailRaf) cancelAnimationFrame(signalExcessTrailRaf)
   signalExcessTrailRaf = 0
+  signalExcessSliceRunId += 1
   if (signalExcessTrailState.running) signalExcessTrailState.message = message
   signalExcessTrailState.running = false
 }
@@ -2149,6 +2405,8 @@ function stopSignalExcessTrailSimulation(message = '已停止，当前留迹已�
 function clearSignalExcessTrailSimulation() {
   stopSignalExcessTrailSimulation('')
   signalExcessTrailLayers.value = []
+  signalExcessSliceLayers.value = []
+  signalExcessTrailRouteIds.value = []
   signalExcessTrailState.retainedCount = 0
   signalExcessTrailState.progress = 0
   signalExcessTrailState.message = ''
@@ -2156,7 +2414,7 @@ function clearSignalExcessTrailSimulation() {
   viewer?.scene?.requestRender?.()
 }
 
-function startSignalExcessTrailSimulation() {
+async function startSignalExcessTrailSimulation() {
   clearSignalExcessTrailSimulation()
   if (!signalExcessState.enabled || !signalExcessState.threeColor) {
     signalExcessTrailState.error = '请先开启信号余量与三色模式'
@@ -2166,38 +2424,68 @@ function startSignalExcessTrailSimulation() {
     signalExcessTrailState.error = '请先在天气与环境噪声中加载预报以获取环境噪声'
     return
   }
-  const snapshots = buildSignalExcessTrailSnapshots(signalExcessTrackFields.value)
-  if (!snapshots.length) {
+  const routes = trackPointState.routes.filter(route => (
+    Array.isArray(route.points) && route.points.length >= 2 && route.finished
+  ))
+  if (!routes.length) {
     signalExcessTrailState.error = '同一航线至少需要两个已完成的航迹点声场'
     return
   }
+  const runId = signalExcessSliceRunId
+  const originalParams = JSON.parse(JSON.stringify(calcParams.value))
   signalExcessTrailState.running = true
   signalExcessTrailState.error = ''
-  signalExcessTrailState.message = `正在保留航迹经过位置的三色体（0/${snapshots.length}）`
-  let index = 0
-  let previousTime = 0
-  const advance = (time) => {
-    if (!signalExcessTrailState.running) return
-    if (previousTime && time - previousTime < 90) {
-      signalExcessTrailRaf = requestAnimationFrame(advance)
-      return
+  signalExcessTrailState.retainedCount = 0
+  signalExcessTrailState.progress = 0
+  signalExcessTrailRouteIds.value = routes.map(route => String(route.id))
+  signalExcessTrailState.message = '先显示首尾余量半体与航迹点余量切面…'
+  try {
+    // 阶段 1：先显示首尾外侧半体，以及内部航迹点的垂直余量切面。
+    await waitMs(650)
+    if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) return
+    const specs = buildSignalExcessSliceSpecs(routes)
+    if (!specs.length) throw new Error('航段长度不足 1 海里，无法生成垂直切面')
+    if (specs.length > MAX_SIGNAL_EXCESS_SLICES) {
+      throw new Error(`1 海里切面数量 ${specs.length} 超过上限 ${MAX_SIGNAL_EXCESS_SLICES}，请缩短航线`)
     }
-    previousTime = time
-    signalExcessTrailLayers.value = [...signalExcessTrailLayers.value, snapshots[index]]
-    index += 1
-    signalExcessTrailState.retainedCount = index
-    signalExcessTrailState.progress = Math.round(index / snapshots.length * 100)
-    signalExcessTrailState.message = `正在保留航迹经过位置的三色体（${index}/${snapshots.length}）`
+    signalExcessTrailState.message = `正在按 1 海里计算垂直航线切面（0/${specs.length}）…`
+    // 阶段 2：逐个位置重新调用后端计算，全部完成后再整体渲染。
+    const layers = await computeSignalExcessSlices(specs, originalParams, runId)
+    if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) return
+    if (!layers?.length) throw new Error('1 海里垂直切面计算失败')
+    signalExcessSliceLayers.value = layers
+    signalExcessTrailState.retainedCount = layers.length
+    signalExcessTrailState.progress = 100
+    signalExcessTrailState.message = `已计算 ${layers.length} 个 1 海里切面，整体渲染中…`
     viewer?.scene?.requestRender?.()
-    if (index >= snapshots.length) {
-      signalExcessTrailRaf = 0
+    await waitMs(900)
+    if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) return
+    // 阶段 3：在相邻 1 海里切面之间平移，显示切面运动。
+    const snapshots = buildSignalExcessTrailSnapshots([
+      ...signalExcessTrackAnchorLayers(routes),
+      ...layers,
+    ], {
+      minSteps: 10,
+      maxSteps: 12,
+      spacingM: 185.2,
+      maxSnapshots: 1200,
+    })
+    if (!snapshots.length) {
       signalExcessTrailState.running = false
-      signalExcessTrailState.message = `仿真完成，已保留 ${snapshots.length} 个路径位置`
+      signalExcessTrailState.message = `仿真完成：已显示 ${layers.length} 个 1 海里切面`
       return
     }
-    signalExcessTrailRaf = requestAnimationFrame(advance)
+    signalExcessTrailState.message = '正在平移切面…'
+    signalExcessTrailState.progress = 0
+    await revealSignalExcessSnapshots(snapshots, runId, '正在平移切面')
+    if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) return
+    signalExcessTrailState.running = false
+    signalExcessTrailState.message = `仿真完成：${layers.length} 个 1 海里切面`
+  } catch (error) {
+    if (runId !== signalExcessSliceRunId) return
+    signalExcessTrailState.running = false
+    signalExcessTrailState.error = error?.message || String(error)
   }
-  signalExcessTrailRaf = requestAnimationFrame(advance)
 }
 
 watch(() => signalExcessTrailState.requestToken, startSignalExcessTrailSimulation)

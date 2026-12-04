@@ -184,6 +184,8 @@ uniform vec2 uDb;
 uniform vec4 uAlpha;
 uniform int uOverallOpacity;
 uniform vec3 uClipInfo;
+// x=启用, y=航线方位（罗盘）, z=半空间方向：0 为切面，-1/+1 保留航向后/前半体
+uniform vec3 uSlicePlane;
 uniform float uFeatherM;
 // 信号余量派生模式：x=启用, y=常数偏移(SL-NL-DT+AG), z=目标最小深度, w=最大深度
 uniform vec4 uExcess;
@@ -265,6 +267,15 @@ float sampleRangeM(float lon, float lat) {
   return length(vec2(east, north));
 }
 
+// 采样点沿航线方向的位移（米）。=0 且垂直于航线的竖直面正好过声源。
+float sliceAlongM(float lon, float lat) {
+  float cosSrcLat = max(0.01, cos(radians(uWedge.y)));
+  float east = (lon - uWedge.x) * 111320.0 * cosSrcLat;
+  float north = (lat - uWedge.y) * 110574.0;
+  float b = radians(uSlicePlane.y);
+  return east * sin(b) + north * cos(b);
+}
+
 bool isClippedBearing(float bearing) {
   float compassDelta = mod(bearing - uClipInfo.y + 360.0, 360.0);
   return uClipInfo.x > 0.5 && compassDelta > 0.0001 && compassDelta < 180.0;
@@ -327,6 +338,41 @@ void main() {
     excessTargetS = 0.5 * (sLo + sHi);
   }
 
+  // 航迹三色体留迹只显示与航线垂直的竖直面：对每条光线求它与
+  // “过声源、法线沿航线方位”的平面的交点，只在交点采样一次。
+  bool sliceActivePlane = uSlicePlane.x > 0.5 && abs(uSlicePlane.z) < 0.5;
+  bool sliceSingle = false;
+  float sliceTargetS = uSMax;
+  if (sliceActivePlane) {
+    vec3 nearGeo;
+    vec3 farGeo;
+    bool nearOk = projectSample(uSMax, screen, nearGeo);
+    bool farOk = projectSample(uSMin, screen, farGeo);
+    if (!nearOk || !farOk) discard;
+    float fNear = sliceAlongM(nearGeo.x, nearGeo.y);
+    float fFar = sliceAlongM(farGeo.x, farGeo.y);
+    if (fNear * fFar > 0.0) discard;
+    float sLo = uSMax;
+    float sHi = uSMin;
+    float fLo = fNear;
+    for (int it = 0; it < 24; it++) {
+      float sMid = 0.5 * (sLo + sHi);
+      vec3 midGeo;
+      if (!projectSample(sMid, screen, midGeo)) break;
+      float fMid = sliceAlongM(midGeo.x, midGeo.y);
+      if ((fMid < 0.0) == (fLo < 0.0)) {
+        sLo = sMid;
+        fLo = fMid;
+      } else {
+        sHi = sMid;
+      }
+    }
+    sliceTargetS = 0.5 * (sLo + sHi);
+    sliceSingle = true;
+  }
+  bool singlePlaneSample = excessSingleLayer || sliceSingle;
+  bool pureExcessSingle = excessSingleLayer && !sliceSingle;
+
   // March from near (uSMax) to far (uSMin) and composite front-to-back like
   // Cesium's wedge renderer. A first-hit opaque shell made the acoustic body
   // look like a solid slab; accumulating small per-step alpha instead reads as
@@ -351,10 +397,10 @@ void main() {
   for (int i = 0; i < ${MAX_VOLUME_STEPS}; i++) {
     if (float(i) >= steps) break;
     float s = uSMax - (float(i) + jitter) * ds;
-    // Degenerate SE band: render only the solved depth-plane sample.
-    if (excessSingleLayer) {
+    // Degenerate SE band / 垂直航线切面：只渲染求解出的单层采样点。
+    if (singlePlaneSample) {
       if (i > 0) break;
-      s = excessTargetS;
+      s = sliceSingle ? sliceTargetS : excessTargetS;
     }
 
     vec3 geoDepth;
@@ -362,6 +408,10 @@ void main() {
     float lon = geoDepth.x;
     float lat = geoDepth.y;
     float depthM = geoDepth.z;
+
+    // 航迹首尾余量体只保留航线外侧半体：首点保留航向后方，尾点保留航向前方。
+    if (uSlicePlane.x > 0.5 && abs(uSlicePlane.z) > 0.5
+        && sliceAlongM(lon, lat) * uSlicePlane.z < -0.001) continue;
 
     float bearing = sampleBearing(lon, lat);
     if (isClippedBearing(bearing)) {
@@ -452,7 +502,7 @@ void main() {
     if (depthM < uPath.z - 0.001 || depthM > uPath.w + 0.001) continue;
     // Signal-excess mode only keeps the target depth band, matching the SE field.
     // A collapsed single-depth band is handled by the plane solve above.
-    if (uExcess.x > 0.5 && !excessSingleLayer
+    if (uExcess.x > 0.5 && !pureExcessSingle
         && (depthM < uExcess.z || depthM > uExcess.w)) continue;
     float depthNorm = (depthM - uPath.z) / max(1.0, uPath.w - uPath.z);
 
@@ -528,7 +578,7 @@ void main() {
     // Feather both depth ends like Cesium so the water-surface cap and the deep
     // cap are soft slices instead of hard discs. A single-depth slab is a whole
     // layer on its own, so it must not be faded away by the depth-end feather.
-    float depthEdge = excessSingleLayer ? 1.0 : edgeLow.z * edgeHigh.z;
+    float depthEdge = singlePlaneSample ? 1.0 : edgeLow.z * edgeHigh.z;
     coverage *= min(min(rangeEdge, angleEdge), depthEdge);
     // Feather the draped bottom into the seabed so the contact is soft and free
     // of z-fighting while still reaching the terrain.
@@ -536,7 +586,7 @@ void main() {
     // Signal-excess band edges: keep only the target depth window but soften the
     // top/bottom so the switched-on SE body does not look like a hard slab.
     // The single-depth slab already lies exactly on the target plane.
-    if (uExcess.x > 0.5 && !excessSingleLayer) {
+    if (uExcess.x > 0.5 && !pureExcessSingle) {
       float bandFeather = max(8.0, uFeatherM);
       coverage *= smoothstep(0.0, bandFeather, depthM - uExcess.z);
       coverage *= smoothstep(0.0, bandFeather, uExcess.w - depthM);
@@ -601,7 +651,7 @@ void main() {
     float stepAlpha = clamp(integrationOpacity * density * coverage * STEP_DENSITY * ds / span, 0.0, 1.0);
     // The single-layer path only has one sample, so do not scale its alpha by
     // the (tiny) full-ray step; otherwise overall-opacity mode would hide it.
-    if (excessSingleLayer) stepAlpha = clamp(integrationOpacity * coverage, 0.0, 1.0);
+    if (singlePlaneSample) stepAlpha = clamp(integrationOpacity * coverage, 0.0, 1.0);
     accumColor += (1.0 - accumAlpha) * color * stepAlpha;
     accumAlpha += (1.0 - accumAlpha) * stepAlpha;
     if (accumAlpha >= 0.985) break;
@@ -632,7 +682,7 @@ const VOLUME_UNIFORM_NAMES = [
   'uExaggeration', 'uHorizontalSpanM',
   'uScreenMin', 'uScreenMax', 'uSMin', 'uSMax', 'uSteps',
   'uGeo', 'uTerrain', 'uWedge', 'uPath', 'uValue', 'uDb', 'uAlpha', 'uOverallOpacity',
-  'uClipInfo', 'uFeatherM', 'uExcess', 'uExcessMode', 'uClassVisibility', 'uHasBottomDepth', 'uStrictNearest', 'uDebugNoTerrain',
+  'uClipInfo', 'uSlicePlane', 'uFeatherM', 'uExcess', 'uExcessMode', 'uClassVisibility', 'uHasBottomDepth', 'uStrictNearest', 'uDebugNoTerrain',
 ]
 const UNIFORM_NAMES = [
   'uWidth', 'uHeight', 'uScale', 'uPanX', 'uPanY',
@@ -1060,7 +1110,7 @@ export class TerrainWebGLRenderer {
     this.volumeGeometryKey = 'fullscreen'
   }
 
-  renderVolume(grid, volume, controls, view, clip = null, source = null, clipAzimuthDeg = null, detectionClassVisibility = null) {
+  renderVolume(grid, volume, controls, view, clip = null, source = null, clipAzimuthDeg = null, detectionClassVisibility = null, sliceBearingDeg = null, halfSpaceSide = 0) {
     const gl = this.gl
     if (!this.volumeProgram || !volume) return false
     // TerrainPreviewMode computes alphaScale with the same 0..1 normalizer used
@@ -1195,6 +1245,17 @@ export class TerrainWebGLRenderer {
       ? ((90 - internalAzimuth) % 360 + 360) % 360
       : 0
     gl.uniform3f(u.uClipInfo, clipVolume ? 1 : 0, compassAzimuth, 0)
+    const sliceBearing = sliceBearingDeg == null || sliceBearingDeg === ''
+      ? NaN
+      : Number(sliceBearingDeg)
+    if (Number.isFinite(sliceBearing)) {
+      const side = Number(halfSpaceSide) === -1 || Number(halfSpaceSide) === 1
+        ? Number(halfSpaceSide)
+        : 0
+      gl.uniform3f(u.uSlicePlane, 1, ((sliceBearing % 360) + 360) % 360, side)
+    } else {
+      gl.uniform3f(u.uSlicePlane, 0, 0, 0)
+    }
     // Seabed contact feather. Keep it tight so the draped bottom actually
     // reaches the terrain; compositing already provides the soft falloff.
     const featherSpan = Math.max(1, depthMax - depthMin)
@@ -1426,6 +1487,8 @@ export class TerrainWebGLRenderer {
         entry.source || null,
         entry.clipAzimuthDeg,
         entry.detectionClassVisibility,
+        entry.sliceBearingDeg,
+        entry.halfSpaceSide,
       )) {
         this.volumeActive = true
         if (entry.id != null) this.renderedVolumeIds.push(entry.id)

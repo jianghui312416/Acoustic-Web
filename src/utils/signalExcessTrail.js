@@ -23,7 +23,19 @@ function distanceM(a = {}, b = {}) {
   return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)))
 }
 
-export function interpolateTrailSource(from = {}, to = {}, progress = 0) {
+/** 航段罗盘方位角（正北 0°、顺时针）。用于把留迹体裁成与航线垂直的竖直面。 */
+function bearingDeg(a = {}, b = {}) {
+  const lat1 = finite(a.lat) * Math.PI / 180
+  const lat2 = finite(b.lat) * Math.PI / 180
+  const dLon = shortestLongitudeDelta(a.lon, b.lon) * Math.PI / 180
+  const y = Math.sin(dLon) * Math.cos(lat2)
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon)
+  const value = Math.atan2(y, x) * 180 / Math.PI
+  return ((value % 360) + 360) % 360
+}
+
+/** 仅平移声源/切面位置（不改变起点声场数值），用于航段之间的刚性平移。 */
+export function translateTrailSource(from = {}, to = {}, progress = 0) {
   const t = Math.max(0, Math.min(1, finite(progress)))
   const fromDepth = finite(from.depth ?? from.depth_m)
   const toDepth = finite(to.depth ?? to.depth_m, fromDepth)
@@ -35,13 +47,16 @@ export function interpolateTrailSource(from = {}, to = {}, progress = 0) {
 }
 
 /**
- * 把已经计算完成的航迹点声场转换成“移动体留迹”快照。
- * 每一段复用起点声场的体纹理，只改变声源中心位置；终点由原始归档层绘制。
+ * 把已经计算完成的航迹点声场转换成“移动留迹”快照。
+ * 段内只平移起点声场（复用同一份 field / texture，不插值场值）；
+ * 中间的平移部分在 GPU 中只保留与航线垂直的竖直切面；
+ * 航迹点自身的完整声场体由原始归档层绘制。
  */
 export function buildSignalExcessTrailSnapshots(layers = [], {
   minSteps = 8,
   maxSteps = 24,
   maxSnapshots = 96,
+  spacingM = 0,
 } = {}) {
   const groups = new Map()
   for (const layer of Array.isArray(layers) ? layers : []) {
@@ -53,27 +68,37 @@ export function buildSignalExcessTrailSnapshots(layers = [], {
 
   const snapshots = []
   for (const [routeId, routeLayers] of groups) {
-    routeLayers.sort((a, b) => finite(a.trackPointIndex) - finite(b.trackPointIndex))
+    const hasTrailDistance = routeLayers.every(layer => Number.isFinite(Number(layer.trailDistanceM)))
+    routeLayers.sort((a, b) => hasTrailDistance
+      ? Number(a.trailDistanceM) - Number(b.trailDistanceM)
+      : finite(a.trackPointIndex) - finite(b.trackPointIndex))
     for (let segmentIndex = 0; segmentIndex < routeLayers.length - 1; segmentIndex += 1) {
       const from = routeLayers[segmentIndex]
       const to = routeLayers[segmentIndex + 1]
-      if (finite(to.trackPointIndex) !== finite(from.trackPointIndex) + 1) continue
+      if (!hasTrailDistance && finite(to.trackPointIndex) !== finite(from.trackPointIndex) + 1) continue
+      if (hasTrailDistance && Number(to.trailDistanceM) <= Number(from.trailDistanceM) + 0.01) continue
       const segmentKm = distanceM(from.source, to.source) / 1000
       const radiusKm = Math.max(0.1, finite(from.radiusKm, 10))
       const desiredSpacingKm = Math.max(0.25, Math.min(radiusKm * 0.35, segmentKm / minSteps || 1))
-      const steps = Math.max(minSteps, Math.min(maxSteps, Math.ceil(segmentKm / desiredSpacingKm)))
+      const requestedSpacingM = finite(spacingM)
+      const steps = requestedSpacingM > 0
+        ? Math.max(minSteps, Math.min(maxSteps, Math.ceil(segmentKm * 1000 / requestedSpacingM)))
+        : Math.max(minSteps, Math.min(maxSteps, Math.ceil(segmentKm / desiredSpacingKm)))
+      const segmentBearing = bearingDeg(from.source, to.source)
       for (let step = 1; step < steps; step += 1) {
         snapshots.push({
           id: `se-trail-${routeId}-${segmentIndex}-${step}`,
           field: from.field,
           texture: from.texture,
-          source: interpolateTrailSource(from.source, to.source, step / steps),
+          source: translateTrailSource(from.source, to.source, step / steps),
           visible: true,
           accent: from.accent,
           routeId,
           segmentIndex,
           allowSharedTexture: true,
           signalExcessTrail: true,
+          // 体渲染据此只保留过声源、且与航线垂直的竖直面。
+          sliceBearingDeg: segmentBearing,
         })
       }
     }
