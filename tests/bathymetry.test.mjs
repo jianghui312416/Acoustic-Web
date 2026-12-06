@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { acousticTerrainBounds, buildLocalGebcoUrl, decodeTerrarium, loadBathymetry, terrainTilePoint } from '../src/utils/bathymetry.js'
+import { acousticTerrainBounds, buildLocalGebcoUrl, decodeTerrarium, loadBathymetry, squareTerrainBounds, terrainTilePoint } from '../src/utils/bathymetry.js'
 import { bathymetryColor, createTerrainProjection } from '../src/utils/terrainScene.js'
 
 test('local GEBCO request carries normalized bounds and a bounded resolution', () => {
@@ -137,6 +137,15 @@ test('workspace terrain uses a 100 km square centered on the sound field source'
   assert.ok(Math.abs(heightKm - 100) < 0.2)
   assert.ok(Math.abs((bounds.west + bounds.east) / 2 - source.lon) < 1e-9)
   assert.ok(Math.abs((bounds.south + bounds.north) / 2 - source.lat) < 1e-9)
+})
+
+test('explicit simulation scene span is not enlarged by the acoustic preview padding', () => {
+  const source = { lon: 116, lat: 16 }
+  const bounds = squareTerrainBounds(source, 60)
+  const widthKm = (bounds.east - bounds.west) * 110.574 * Math.cos(source.lat * Math.PI / 180)
+  const heightKm = (bounds.north - bounds.south) * 110.574
+  assert.ok(Math.abs(widthKm - 60) < 0.01)
+  assert.ok(Math.abs(heightKm - 60) < 0.01)
 })
 
 test('default terrain leaves room around the full acoustic radius at Arctic latitudes', () => {

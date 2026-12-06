@@ -296,6 +296,15 @@ export function acousticTerrainBounds(center, radiusKm) {
     south: center.lat - latSpan / 2, north: center.lat + latSpan / 2 })
 }
 
+/** Build an exact square scene span around a geographic center, without the preview minimum-size clamp. */
+export function squareTerrainBounds(center, spanKm) {
+  const sizeKm = Math.max(.1, Number(spanKm) || .1)
+  const latSpan = sizeKm / 110.574
+  const lonSpan = latSpan / Math.max(.05, Math.cos(center.lat * Math.PI / 180))
+  return normalizeTerrainBounds({ west: center.lon - lonSpan / 2, east: center.lon + lonSpan / 2,
+    south: center.lat - latSpan / 2, north: center.lat + latSpan / 2 })
+}
+
 export async function loadBathymetry(inputBounds, resolution = 96, options = {}) {
   const source = options.source === BATHYMETRY_SOURCES.online
     ? BATHYMETRY_SOURCES.online

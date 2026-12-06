@@ -41,7 +41,11 @@
 
     <!-- 全球视图本机 ERA5 风场：GPU 粒子图层 + 右侧控制面板。 -->
     <GlobalWindField :viewer="activeViewer" :active="viewMode === 'globe' && !terrainLeaving" />
-    <GlobeEnvironmentMenus v-if="viewMode === 'globe' && !terrainLeaving" :viewer="activeViewer" />
+    <GlobeEnvironmentMenus
+      v-if="viewMode === 'globe' && !terrainLeaving"
+      :viewer="activeViewer"
+      @load-terrain="loadGlobeTerrain"
+    />
     <WindFieldPanel v-if="viewMode === 'globe' && !terrainLeaving" />
 
     <TerrainPreviewMode
@@ -1574,7 +1578,7 @@ import {
   maskVolumeByTerrain,
   sampleTerrainProfile,
 } from '@/sdk/terrainVolumeMask.js'
-import { acousticTerrainBounds } from '@/utils/bathymetry.js'
+import { acousticTerrainBounds, squareTerrainBounds } from '@/utils/bathymetry.js'
 import { loadAcousticJob, loadAcousticJobParams, loadAcousticJobResult } from '@/api/jobWorkspaceApi.js'
 import {
   activateWorkspace,
@@ -3350,8 +3354,15 @@ async function toggleTerrainSlice() {
 }
 function runTerrainField() {
   if (loading.value) return
-  pendingRun = true
-  executeRunRequest()
+  // 场景内的声场胶囊只负责按当前参数重新计算。它不能复用侧栏/顶部的运行入口，
+  // 否则残留的 runSource 会再次生成仿真配置区域，覆盖用户已扩大的场景范围。
+  if (analysisMode.value !== '3d') switchMode('3d')
+  parameterPanelOpen.value = false
+  resultPanelOpen.value = false
+  nextTick(() => {
+    if (loading.value) return
+    submitCalculation()
+  })
 }
 /** 地形上单击取点后，同步侧边栏「仿真配置」的经纬度。 */
 function dismissSignalPlaybackForFieldRun() {
@@ -3377,25 +3388,43 @@ function syncSimulationLocationFromTerrain(point) {
   calcParams.value.coordY = Number(lat.toFixed(6))
 }
 
-function setSimulationCoordinates(coords) {
+function normalizedSimulationCoordinates(coords) {
   const lon = Number(coords?.lon)
   const lat = Number(coords?.lat)
-  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return false
-  calcParams.value.coordX = Number(lon.toFixed(6))
-  calcParams.value.coordY = Number(lat.toFixed(6))
+  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null
+  return { lon: Number(lon.toFixed(6)), lat: Number(lat.toFixed(6)) }
+}
+
+function setSimulationCoordinates(coords) {
+  const target = normalizedSimulationCoordinates(coords)
+  if (!target) return false
+  calcParams.value.coordX = target.lon
+  calcParams.value.coordY = target.lat
   return true
+}
+
+/** 胶囊内修改声源位置时只允许在当前已加载的场景边界内重新运行。 */
+function terrainRunCoordinates(coords) {
+  const target = normalizedSimulationCoordinates(coords)
+  if (target && terrainBoundsContainPoint(terrainSceneBounds.value, target.lon, target.lat)) return target
+  errorText.value = '输入位置超出场景范围，须重新加载场景再尝试'
+  return null
 }
 /** 当前运行面板中修改经纬度后直接运行。 */
 function runCurrentRunAt(coords) {
-  if (loading.value || !setSimulationCoordinates(coords)) return
+  if (loading.value) return
+  const target = terrainRunCoordinates(coords)
+  if (!target || !setSimulationCoordinates(target)) return
   runTerrainField()
 }
 /** 历史声场面板中修改经纬度后按该次参数运行。 */
 function runHistoryAt(id, coords) {
   if (loading.value) return
+  const target = terrainRunCoordinates(coords)
+  if (!target) return
   const layer = runHistoryLayers.value.find(item => item.id === id)
   if (layer?.params) Object.assign(calcParams.value, JSON.parse(JSON.stringify(layer.params)))
-  if (!setSimulationCoordinates(coords)) return
+  if (!setSimulationCoordinates(target)) return
   runTerrainField()
 }
 
@@ -6426,7 +6455,10 @@ watch(
   }
 )
 
-/** 根据运行入口加载场景：仿真配置使用输入经纬度中心的 100 km×100 km；顶部示例使用默认区域。 */
+/**
+ * 根据运行入口加载场景：仿真配置以输入声源为中心，场景边长为声场直径的两倍；
+ * 顶部示例运行仍使用固定默认区域。
+ */
 function prepareTerrainRegionForRun(source) {
   const configured = source === 'configured'
   const center = configured
@@ -6437,7 +6469,11 @@ function prepareTerrainRegionForRun(source) {
     calcParams.value.coordX = center.lon
     calcParams.value.coordY = center.lat
   }
-  const targetBounds = normalizeTerrainBounds(acousticTerrainBounds(center, DEFAULT_TERRAIN_SPAN_KM / 6))
+  const configuredFieldRadiusKm = Number(calcParams.value.range) * 1.852
+  const sceneSpanKm = configured && Number.isFinite(configuredFieldRadiusKm) && configuredFieldRadiusKm > 0
+    ? configuredFieldRadiusKm * 4
+    : DEFAULT_TERRAIN_SPAN_KM
+  const targetBounds = squareTerrainBounds(center, sceneSpanKm)
   globeSelection.value = targetBounds
   // 选区就是本次即将加载的有效场景范围。不能先清空再等待子组件回传：当区域
   // 与当前地形相同时子组件会跳过重复加载，从而导致后续 SSP 校验把空范围误判为越界。
