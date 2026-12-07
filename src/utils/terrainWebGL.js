@@ -277,6 +277,23 @@ float sliceAlongM(float lon, float lat) {
   return east * sin(b) + north * cos(b);
 }
 
+// 连续留迹段复用区间起点声场：把实际位置沿航线的分量投影回段中心横截面，
+// 再用投影后的横向距离/方位采样体纹理，相当于把垂直切面沿航线连续挤出。
+vec2 sliceSampleLonLat(float lon, float lat) {
+  if (uSliceThicknessM <= 0.5) return vec2(lon, lat);
+  float cosSrcLat = max(0.01, cos(radians(uWedge.y)));
+  float east = (lon - uWedge.x) * 111320.0 * cosSrcLat;
+  float north = (lat - uWedge.y) * 110574.0;
+  float b = radians(uSlicePlane.y);
+  float along = east * sin(b) + north * cos(b);
+  east -= along * sin(b);
+  north -= along * cos(b);
+  return vec2(
+    uWedge.x + east / (111320.0 * cosSrcLat),
+    uWedge.y + north / 110574.0
+  );
+}
+
 bool isClippedBearing(float bearing) {
   float compassDelta = mod(bearing - uClipInfo.y + 360.0, 360.0);
   return uClipInfo.x > 0.5 && compassDelta > 0.0001 && compassDelta < 180.0;
@@ -419,7 +436,8 @@ void main() {
     // 约 1.5 屏幕像素宽度抗消失；视觉上仍是一条线，而不是有物理宽度的带状面。
     if (sliceActiveSlab && abs(sliceAlongM(lon, lat)) > uSliceThicknessM * 0.5) continue;
 
-    float bearing = sampleBearing(lon, lat);
+    vec2 volumeLonLat = sliceActiveSlab ? sliceSampleLonLat(lon, lat) : vec2(lon, lat);
+    float bearing = sampleBearing(volumeLonLat.x, volumeLonLat.y);
     if (isClippedBearing(bearing)) {
       clippedS = s;
       hasClippedSample = true;
@@ -450,11 +468,12 @@ void main() {
       lon = geoDepth.x;
       lat = geoDepth.y;
       depthM = geoDepth.z;
-      bearing = sampleBearing(lon, lat);
+      volumeLonLat = sliceActiveSlab ? sliceSampleLonLat(lon, lat) : vec2(lon, lat);
+      bearing = sampleBearing(volumeLonLat.x, volumeLonLat.y);
       hasClippedSample = false;
     }
 
-    float rangeM = sampleRangeM(lon, lat);
+    float rangeM = sampleRangeM(volumeLonLat.x, volumeLonLat.y);
     if (rangeM > uPath.y) {
       rangeOutsideS = s;
       hasRangeOutsideSample = true;
@@ -470,11 +489,17 @@ void main() {
       for (int rangeStep = 0; rangeStep < 8; rangeStep++) {
         float middleS = mix(outsideS, insideS, 0.5);
         vec3 middleGeoDepth;
-        if (!projectSample(middleS, screen, middleGeoDepth)
-            || sampleRangeM(middleGeoDepth.x, middleGeoDepth.y) > uPath.y) {
+        if (!projectSample(middleS, screen, middleGeoDepth)) {
           outsideS = middleS;
         } else {
-          insideS = middleS;
+          vec2 middleVolumeLonLat = sliceActiveSlab
+            ? sliceSampleLonLat(middleGeoDepth.x, middleGeoDepth.y)
+            : middleGeoDepth.xy;
+          if (sampleRangeM(middleVolumeLonLat.x, middleVolumeLonLat.y) > uPath.y) {
+            outsideS = middleS;
+          } else {
+            insideS = middleS;
+          }
         }
       }
       s = insideS;
@@ -482,8 +507,9 @@ void main() {
       lon = geoDepth.x;
       lat = geoDepth.y;
       depthM = geoDepth.z;
-      bearing = sampleBearing(lon, lat);
-      rangeM = sampleRangeM(lon, lat);
+      volumeLonLat = sliceActiveSlab ? sliceSampleLonLat(lon, lat) : vec2(lon, lat);
+      bearing = sampleBearing(volumeLonLat.x, volumeLonLat.y);
+      rangeM = sampleRangeM(volumeLonLat.x, volumeLonLat.y);
       hasRangeOutsideSample = false;
     }
 

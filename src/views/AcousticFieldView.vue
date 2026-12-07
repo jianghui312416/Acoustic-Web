@@ -1544,7 +1544,10 @@ import {
 } from '@/utils/vesselNoiseSimulation.js'
 import { signalExcessState } from '@/modules/acoustic/signalExcessState.js'
 import { signalExcessTrailState } from '@/modules/acoustic/signalExcessTrailState.js'
-import { buildSignalExcessTrailSnapshots } from '@/utils/signalExcessTrail.js'
+import {
+  buildSignalExcessTrailSegments,
+  buildSignalExcessTrailSnapshots,
+} from '@/utils/signalExcessTrail.js'
 import {
   buildDetectionClassGradient,
   createSignalExcessField,
@@ -1787,7 +1790,7 @@ const TRACK_FIELD_CONCURRENCY = 4
 const terrainRadiusKm = ref(DEFAULT_TERRAIN_SPAN_KM / 6)
 /** 历史声场与工作区声场共用同一套胶囊 / 垂直切面 / 动态声线数据。 */
 const runHistoryLayers = shallowRef([])
-/** 已经过位置的三色声场体快照；纹理复用归档层，只改变各自声源中心。 */
+/** 已经过位置的三色连续留迹段；动画时末尾可附带一个移动切面。 */
 const signalExcessTrailLayers = shallowRef([])
 const signalExcessTrailRouteIds = shallowRef([])
 /** 每 1 海里按后端重新计算得到的、与航线垂直的三色切面。 */
@@ -2388,11 +2391,19 @@ function signalExcessTrackAnchorLayers(routes) {
     }))
 }
 
-/** 逐帧显示平移快照；返回 Promise 以便整体流程等待动画结束。 */
-function revealSignalExcessSnapshots(snapshots, runId, prefix = '正在平移切面') {
+/**
+ * 逐帧显示平移切面。完成一个区间后立即用单个连续段替换该区间的全部动画快照，
+ * 使常驻 GPU 绘制数始终约等于 1 海里区间数，而不是 0.1 海里快照数。
+ */
+function revealSignalExcessSnapshots(snapshots, segments, runId, prefix = '正在平移切面') {
   return new Promise((resolve) => {
     let index = 0
     let previousTime = 0
+    const completedKeys = new Set()
+    const segmentByKey = new Map(segments.map(segment => (
+      [`${segment.routeId}:${segment.segmentIndex}`, segment]
+    )))
+    let currentKey = ''
     const advance = (time) => {
       if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) {
         signalExcessTrailRaf = 0
@@ -2404,13 +2415,25 @@ function revealSignalExcessSnapshots(snapshots, runId, prefix = '正在平移切
         return
       }
       previousTime = time
-      signalExcessTrailLayers.value = [...signalExcessTrailLayers.value, snapshots[index]]
+      const snapshot = snapshots[index]
+      const nextKey = `${snapshot.routeId}:${snapshot.segmentIndex}`
+      if (currentKey && nextKey !== currentKey) completedKeys.add(currentKey)
+      currentKey = nextKey
+      const completed = [...completedKeys]
+        .map(key => segmentByKey.get(key))
+        .filter(Boolean)
+      signalExcessTrailLayers.value = [...completed, snapshot]
       index += 1
-      signalExcessTrailState.retainedCount = index
+      signalExcessTrailState.retainedCount = completed.length + 1
       signalExcessTrailState.progress = Math.round(index / Math.max(1, snapshots.length) * 100)
       signalExcessTrailState.message = `${prefix}（${index}/${snapshots.length}）`
       viewer?.scene?.requestRender?.()
       if (index >= snapshots.length) {
+        if (currentKey) completedKeys.add(currentKey)
+        signalExcessTrailLayers.value = [...completedKeys]
+          .map(key => segmentByKey.get(key))
+          .filter(Boolean)
+        signalExcessTrailState.retainedCount = signalExcessTrailLayers.value.length
         signalExcessTrailRaf = 0
         resolve()
         return
@@ -2497,17 +2520,31 @@ async function startSignalExcessTrailSimulation() {
       spacingM: 185.2,
       maxSnapshots: 1200,
     })
+    const segments = buildSignalExcessTrailSegments([
+      ...signalExcessTrackAnchorLayers(routes),
+      ...layers,
+    ])
     if (!snapshots.length) {
+      signalExcessTrailLayers.value = segments
+      signalExcessSliceLayers.value = []
+      signalExcessTrailState.retainedCount = segments.length
       signalExcessTrailState.running = false
-      signalExcessTrailState.message = `仿真完成：已显示 ${layers.length} 个 1 海里切面`
+      signalExcessTrailState.message = `仿真完成：已合并为 ${segments.length} 个连续留迹段`
       return
     }
     signalExcessTrailState.message = '正在平移切面…'
     signalExcessTrailState.progress = 0
-    await revealSignalExcessSnapshots(snapshots, runId, '正在平移切面')
+    // 动画开始后由“已完成连续段 + 当前移动切面”接管显示，避免 1 海里
+    // 独立切面与连续段同时常驻，绘制层数始终控制在区间数附近。
+    signalExcessSliceLayers.value = []
+    await revealSignalExcessSnapshots(snapshots, segments, runId, '正在平移切面')
     if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) return
+    // 连续段已经覆盖相邻站位之间的体留迹，移除独立 1 海里切面，避免重复绘制。
+    signalExcessSliceLayers.value = []
+    signalExcessTrailLayers.value = segments
+    signalExcessTrailState.retainedCount = segments.length
     signalExcessTrailState.running = false
-    signalExcessTrailState.message = `仿真完成：${layers.length} 个 1 海里切面`
+    signalExcessTrailState.message = `仿真完成：${segments.length} 个连续留迹段`
   } catch (error) {
     if (runId !== signalExcessSliceRunId) return
     signalExcessTrailState.running = false

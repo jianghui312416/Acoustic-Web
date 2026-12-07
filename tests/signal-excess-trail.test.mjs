@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  buildSignalExcessTrailSegments,
   buildSignalExcessTrailSnapshots,
   translateTrailSource,
 } from '../src/utils/signalExcessTrail.js'
@@ -96,6 +97,27 @@ test('留迹快照数量受上限约束', () => {
   const layers = Array.from({ length: 12 }, (_, index) => routeLayer('route-a', index, 120 + index * 0.1))
   const snapshots = buildSignalExcessTrailSnapshots(layers, { maxSnapshots: 9 })
   assert.equal(snapshots.length, 9)
+})
+
+test('密集动画快照最终合并为每区间一个连续 GPU 留迹段', () => {
+  const first = { ...routeLayer('route-a', 0, 120), trailDistanceM: 0 }
+  const middle = { ...routeLayer('route-a', 7, 120.01), trailDistanceM: 1000 }
+  const last = { ...routeLayer('route-a', 1, 120.02), trailDistanceM: 2000 }
+  const segments = buildSignalExcessTrailSegments([last, first, middle])
+
+  assert.equal(segments.length, 2)
+  assert.equal(segments[0].texture, first.texture)
+  assert.equal(segments[1].texture, middle.texture)
+  assert.equal(segments.every(item => item.allowSharedTexture), true)
+  assert.equal(segments.every(item => item.sliceThicknessM > 900), true)
+  assert.ok(Math.abs(segments[0].source.lon - 120.005) < 1e-9)
+})
+
+test('连续留迹段在着色器中按横截面挤出采样', () => {
+  assert.match(webglSource, /vec2 sliceSampleLonLat/)
+  assert.match(webglSource, /sliceActiveSlab \? sliceSampleLonLat/)
+  assert.match(viewSource, /signalExcessSliceLayers\.value = \[\]/)
+  assert.match(viewSource, /buildSignalExcessTrailSegments/)
 })
 
 test('留迹控制区提供黑黄红独立显隐并传入 GPU 分类过滤', () => {

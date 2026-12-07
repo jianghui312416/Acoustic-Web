@@ -1,0 +1,43 @@
+{
+  "description": "天气与环境噪声离线模式固定响应快照；字段命名与线上接口一致。",
+  "captured_location": { "longitude": 116.0, "latitude": 16.0 },
+  "ais": {
+    "source": "AISStream offline captured snapshot",
+    "collection_started_at_utc": "2026-10-30T09:09:37Z",
+    "collection_ended_at_utc": "2026-10-30T09:14:37Z",
+    "history_window_seconds": 300,
+    "history_complete": true,
+    "vessel_count": 6,
+    "vessels": [
+      { "mmsi": 413112000, "ship_name": "NAN HAI 01", "latitude": 16.082, "longitude": 115.874, "speed_over_ground_kn": 11.8, "course_over_ground_deg": 126.4 },
+      { "mmsi": 477998800, "ship_name": "PACIFIC TRADER", "latitude": 15.923, "longitude": 116.144, "speed_over_ground_kn": 13.2, "course_over_ground_deg": 292.1 },
+      { "mmsi": 636021400, "ship_name": "OCEAN BRIDGE", "latitude": 16.214, "longitude": 116.305, "speed_over_ground_kn": 9.7, "course_over_ground_deg": 184.6 },
+      { "mmsi": 412376890, "ship_name": "HAI XUN 16", "latitude": 15.771, "longitude": 115.681, "speed_over_ground_kn": 8.4, "course_over_ground_deg": 44.8 },
+      { "mmsi": 563145700, "ship_name": "EASTERN STAR", "latitude": 16.331, "longitude": 115.552, "speed_over_ground_kn": 14.1, "course_over_ground_deg": 101.2 },
+      { "mmsi": 413905677, "ship_name": "YUAN HAI 7", "latitude": 15.646, "longitude": 116.392, "speed_over_ground_kn": 10.5, "course_over_ground_deg": 337.5 }
+    ]
+  },
+  "forecast": {
+    "provider": "open-meteo/weathernext2-ensemble (offline captured snapshot)",
+    "start_time": "2026-10-30T09:00:00Z",
+    "fetched_at": "2026-10-30T09:14:37Z",
+    "ensemble_members": 63,
+    "grid_lat": 16.0,
+    "grid_lon": 116.0,
+    "hourly": {
+      "wind10": [6.4, 6.1, 5.8, 5.5, 5.2, 5.0, 4.9, 5.1, 5.5, 6.0, 6.7, 7.3, 7.8, 8.1, 8.3, 8.0, 7.6, 7.1, 6.7, 6.4, 6.2, 6.0, 5.9, 5.8, 5.7, 5.6, 5.8, 6.2, 6.8, 7.5, 8.2, 8.8, 9.1, 9.3, 9.0, 8.5, 7.9, 7.3, 6.8, 6.4, 6.1, 5.9, 5.8, 5.9, 6.2, 6.6, 7.0, 7.4],
+      "windDirection": [84, 82, 80, 78, 76, 74, 72, 70, 69, 68, 70, 72, 75, 78, 82, 86, 90, 94, 98, 102, 106, 110, 113, 116, 119, 122, 125, 128, 130, 132, 134, 136, 138, 140, 142, 144, 146, 148, 150, 152, 154, 156, 158, 160, 162, 164, 166, 168],
+      "rain": [0, 0, 0, 0, 0, 0, 0, 0.1, 0.2, 0.5, 0.9, 1.4, 1.1, 0.7, 0.3, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.1, 0.3, 0.8, 1.6, 2.4, 1.9, 1.1, 0.6, 0.2, 0.1, 0, 0, 0, 0, 0, 0, 0, 0.1, 0.2, 0.4, 0.3, 0.1],
+      "waveHeight": [1.2, 1.18, 1.16, 1.14, 1.12, 1.1, 1.08, 1.07, 1.08, 1.1, 1.14, 1.19, 1.25, 1.31, 1.36, 1.39, 1.4, 1.38, 1.35, 1.31, 1.27, 1.23, 1.2, 1.18, 1.17, 1.18, 1.2, 1.24, 1.29, 1.35, 1.42, 1.49, 1.55, 1.59, 1.61, 1.6, 1.57, 1.52, 1.46, 1.4, 1.35, 1.31, 1.28, 1.27, 1.28, 1.3, 1.33, 1.36]
+    }
+  },
+  "noise": {
+    "model": "Continuous Wenz Coates/Stojanovic composite driven by fixed AIS and 48-hour weather forecast",
+    "fixed_ais": {
+      "modeled_vessel_count": 156,
+      "effective_ais_activity": 3.92,
+      "activity_scale": 6,
+      "shipping_activity": 0.48
+    }
+  }
+}

@@ -112,3 +112,48 @@ export function buildSignalExcessTrailSnapshots(layers = [], {
     snapshots[Math.round(index * (snapshots.length - 1) / (limit - 1))]
   ))
 }
+
+/**
+ * 把相邻留迹站位合并成连续厚切面。每个航段只需要一次 GPU 体绘制，着色器
+ * 会把声源中心处的垂直横截面沿航线挤出到整个区间，替代密集快照的常驻叠加。
+ */
+export function buildSignalExcessTrailSegments(layers = []) {
+  const groups = new Map()
+  for (const layer of Array.isArray(layers) ? layers : []) {
+    const routeId = String(layer?.routeId || '')
+    if (!routeId || !layer?.field || !layer?.texture?.data || !layer?.source) continue
+    if (!groups.has(routeId)) groups.set(routeId, [])
+    groups.get(routeId).push(layer)
+  }
+
+  const segments = []
+  for (const [routeId, routeLayers] of groups) {
+    const hasTrailDistance = routeLayers.every(layer => Number.isFinite(Number(layer.trailDistanceM)))
+    routeLayers.sort((a, b) => hasTrailDistance
+      ? Number(a.trailDistanceM) - Number(b.trailDistanceM)
+      : finite(a.trackPointIndex) - finite(b.trackPointIndex))
+    for (let segmentIndex = 0; segmentIndex < routeLayers.length - 1; segmentIndex += 1) {
+      const from = routeLayers[segmentIndex]
+      const to = routeLayers[segmentIndex + 1]
+      if (!hasTrailDistance && finite(to.trackPointIndex) !== finite(from.trackPointIndex) + 1) continue
+      if (hasTrailDistance && Number(to.trailDistanceM) <= Number(from.trailDistanceM) + 0.01) continue
+      const lengthM = distanceM(from.source, to.source)
+      if (!(lengthM > 0.5)) continue
+      segments.push({
+        id: `se-trail-segment-${routeId}-${segmentIndex}`,
+        field: from.field,
+        texture: from.texture,
+        source: translateTrailSource(from.source, to.source, 0.5),
+        visible: true,
+        accent: from.accent,
+        routeId,
+        segmentIndex,
+        allowSharedTexture: true,
+        signalExcessTrail: true,
+        sliceBearingDeg: bearingDeg(from.source, to.source),
+        sliceThicknessM: lengthM,
+      })
+    }
+  }
+  return segments
+}

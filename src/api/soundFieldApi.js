@@ -20,7 +20,13 @@
  */
 
 import { getJson, postJson } from './httpClient.js'
-import { portalApiUrl } from '../config/runtimeConfig.js'
+import { portalApiUrl, weatherNoiseMode } from '../config/runtimeConfig.js'
+import {
+  offlineAisSnapshot,
+  offlineForecastEnvironmentNoise,
+  offlineRegionalEnvironmentNoise,
+  offlineRegionalWeather,
+} from '../mocks/offlineWeatherNoise.js'
 
 /**
  * 声场/声线求解可能明显长于普通数据接口，单独给 10 分钟等待时间。
@@ -294,6 +300,7 @@ function directApiError(name, response, data) {
  * 参数留空时查询全球范围，密钥不会下发到浏览器。
  */
 export async function getRealtimeAis(params = {}) {
+  if (weatherNoiseMode() === 'offline') return offlineAisSnapshot()
   const url = new URL(directEndpoint('GetRealtimeAIS'))
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value))
@@ -317,6 +324,7 @@ export async function getRealtimeAisTrack(mmsi, params = {}, options = {}) {
 
 /** 固定前端 AIS 快照，并由后端天气接口生成 48 小时 Wenz 噪声帧。 */
 export async function analyseForecastEnvironmentNoise(params) {
+  if (weatherNoiseMode() === 'offline') return offlineForecastEnvironmentNoise(params)
   const { response, data } = await postJson(
     directEndpoint('AnalyseForecastEnvironmentNoise'),
     params,
@@ -330,6 +338,7 @@ export async function analyseForecastEnvironmentNoise(params) {
 
 /** 获取一个预报整点、按天气模型0.25°原生分辨率对齐的区域风、雨与海况网格。 */
 export async function getRegionalWeatherForecast(params) {
+  if (weatherNoiseMode() === 'offline') return offlineRegionalWeather(params)
   const { response, data } = await postJson(
     directEndpoint('GetRegionalWeatherForecast'),
     params,
@@ -343,6 +352,7 @@ export async function getRegionalWeatherForecast(params) {
 
 /** 获取一个预报整点、指定频带并按0.25°原生分辨率对齐的区域环境噪声网格。 */
 export async function analyseRegionalForecastEnvironmentNoise(params) {
+  if (weatherNoiseMode() === 'offline') return offlineRegionalEnvironmentNoise(params)
   const { response, data } = await postJson(
     directEndpoint('AnalyseRegionalForecastEnvironmentNoise'),
     params,
