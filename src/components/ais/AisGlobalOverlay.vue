@@ -21,6 +21,7 @@ import {
   selectAisVessel,
   selectedAisVessel,
 } from '@/modules/ais/aisMonitorStore.js'
+import { trackPointDrawing } from '@/modules/acoustic/trackPointState.js'
 
 const props = defineProps({
   active: { type: Boolean, default: true },
@@ -167,7 +168,7 @@ function ensureLayer() {
     syncHalo()
   }, Cesium.ScreenSpaceEventType.MOUSE_MOVE)
   clickHandler.setInputAction((movement) => {
-    if (!props.active) return
+    if (!props.active || trackPointDrawing.value) return
     const vessel = pickVessel(movement?.position)
     if (!vessel) return
     selectedScreen.value = clampTooltip(movement.position)

@@ -130,7 +130,7 @@
       @settings="openActiveSignalFieldSettings(panel)"
       @minimize="minimizeActiveSignalField(panel.id)"
       @restore="restoreActiveSignalField(panel.id)"
-      @close="hideActiveSignalField(panel.routeId)" />
+      @close="hideActiveSignalField(panel)" />
 
     <StationPositionCard
       v-if="viewMode === 'terrain' && stationPositionOpen && stationPositionPoint"
@@ -1545,6 +1545,12 @@ import {
 import { signalExcessState } from '@/modules/acoustic/signalExcessState.js'
 import { signalExcessTrailState } from '@/modules/acoustic/signalExcessTrailState.js'
 import {
+  beginComputeProgress,
+  computeProgressState,
+  finishComputeProgress,
+  updateComputeProgress,
+} from '@/modules/acoustic/computeProgressState.js'
+import {
   buildSignalExcessTrailSegments,
   buildSignalExcessTrailSnapshots,
 } from '@/utils/signalExcessTrail.js'
@@ -1765,14 +1771,24 @@ function removeSignalSliceWindow(windowId) {
     activeSignalSliceRouteId.value = signalSliceWindows.value.at(-1)?.fieldId || ''
   }
 }
-function removeSignalSliceWindowsForField(fieldId) {
-  const id = String(fieldId || '')
-  for (const window of signalSliceWindows.value.filter(item => item.fieldId === id)) {
+function removeSignalSliceWindowsForFields(fieldIds) {
+  const ids = new Set(
+    (Array.isArray(fieldIds) ? fieldIds : [fieldIds])
+      .map(value => String(value || ''))
+      .filter(Boolean),
+  )
+  if (!ids.size) return
+  for (const window of signalSliceWindows.value.filter(item => ids.has(item.fieldId))) {
     removeTerrainWindowFromDock(signalSliceWindowId(window.id))
     removeTerrainWindowFromDock(signalProfileWindowId(window.id))
   }
-  signalSliceWindows.value = signalSliceWindows.value.filter(window => window.fieldId !== id)
-  if (activeSignalSliceRouteId.value === id) activeSignalSliceRouteId.value = signalSliceWindows.value.at(-1)?.fieldId || ''
+  signalSliceWindows.value = signalSliceWindows.value.filter(window => !ids.has(window.fieldId))
+  if (ids.has(activeSignalSliceRouteId.value)) {
+    activeSignalSliceRouteId.value = signalSliceWindows.value.at(-1)?.fieldId || ''
+  }
+}
+function removeSignalSliceWindowsForField(fieldId) {
+  removeSignalSliceWindowsForFields([fieldId])
 }
 const terrainNoiseMinimized = ref(false)
 const terrainSource = ref({ lon: 116, lat: 16, depth: 150 })
@@ -1818,10 +1834,13 @@ const CURRENT_RUN_PANEL_ID = 'current-run'
 const runPanelDockOrder = ref([])
 /** 多航线播放中最小化的附加声场胶囊（与当前/历史声场共用新顶部任务条）。 */
 const signalFieldPanelMinimizedIds = ref([])
-const currentFieldSliceOpen = computed(() => {
-  const id = signalPlaybackMode.value && signalPlaybackPrimaryRouteId.value
+function currentFieldWindowId() {
+  return signalPlaybackMode.value && signalPlaybackPrimaryRouteId.value
     ? signalPlaybackPrimaryRouteId.value
     : `current:${currentJobId.value || CURRENT_RUN_PANEL_ID}`
+}
+const currentFieldSliceOpen = computed(() => {
+  const id = currentFieldWindowId()
   return signalSliceWindows.value.some(window => window.fieldId === id && window.sliceOpen !== false)
 })
 const openingJobIds = ref([])
@@ -3245,8 +3264,14 @@ async function showHistoryLayerProfile(id) {
 }
 /** 关闭当前正在展示该声场的垂直切面与声速剖面窗口。 */
 function closeProfileWindowsForLayer(id) {
-  removeSignalSliceWindowsForField(`history:${id}`)
-  if (selectedProfileLayerId.value !== id) return
+  const layer = runHistoryLayers.value.find(item => item.id === id)
+  const owners = [`history:${id}`]
+  if (layer?.windowOwnerId) owners.push(layer.windowOwnerId)
+  if (layer?.jobId) owners.push(`current:${layer.jobId}`)
+  const wasActive = owners.includes(String(activeSignalSliceRouteId.value || ''))
+  const profileActive = selectedProfileLayerId.value === id
+  removeSignalSliceWindowsForFields(owners)
+  if (!wasActive && !profileActive) return
   selectedProfileLayerId.value = ''
   terrainSliceOpen.value = false
   terrainSliceMinimized.value = false
@@ -3267,7 +3292,11 @@ function closeRunHistoryLayer(id) {
   viewer?.scene?.requestRender?.()
 }
 function closeTerrainRun() {
-  removeSignalSliceWindowsForField(`current:${currentJobId.value || CURRENT_RUN_PANEL_ID}`)
+  removeSignalSliceWindowsForFields([
+    currentFieldWindowId(),
+    `current:${currentJobId.value || CURRENT_RUN_PANEL_ID}`,
+    `current:${CURRENT_RUN_PANEL_ID}`,
+  ])
   if (currentJobId.value) markJobClosed(currentJobId.value)
   currentJobId.value = ''
   terrainRunVisible.value = false
@@ -3378,7 +3407,9 @@ async function toggleTerrainSlice() {
     if (String(errorText.value || '').startsWith('二维切面计算失败：')) errorText.value = ''
     viewer?.scene?.requestRender?.()
   } catch (error) {
-    errorText.value = `二维切面计算失败：${error?.message ?? error}`
+    if (!computeProgressState.stopRequested) {
+      errorText.value = `二维切面计算失败：${error?.message ?? error}`
+    }
   } finally {
     currentSliceLoading.value = false
   }
@@ -3671,7 +3702,13 @@ async function runTrackPointFields() {
     trackFieldRunState.message = routes.length > 1
       ? `准备计算 ${routes.length} 条航线 / ${total} 个航迹点声场…`
       : `准备计算 ${total} 个航迹点声场…`
+    updateComputeProgress({
+      label: '航迹点声场计算',
+      percent: 0,
+      message: trackFieldRunState.message,
+    })
     for (let batchStart = 0; batchStart < total; batchStart += TRACK_FIELD_CONCURRENCY) {
+      if (computeProgressState.stopRequested) break
       const batch = jobs.slice(batchStart, batchStart + TRACK_FIELD_CONCURRENCY)
       const batchEnd = batchStart + batch.length
       trackFieldRunState.message = `并行计算航迹点 ${batchStart + 1}–${batchEnd}/${total}…`
@@ -3679,10 +3716,12 @@ async function runTrackPointFields() {
         batch.map(job => requestTrackPointField(job.params, job.index))
       )
       for (let offset = 0; offset < results.length; offset += 1) {
+        if (computeProgressState.stopRequested) break
         const job = batch[offset]
         const label = trackPointJobLabel(job)
         const result = results[offset]
         if (result.status === 'rejected') {
+          if (computeProgressState.stopRequested) break
           failures.push({
             label,
             message: result.reason?.message || String(result.reason),
@@ -3728,6 +3767,10 @@ async function runTrackPointFields() {
           }
           completedCount += 1
           trackFieldRunState.completedCount = completedCount
+          updateComputeProgress({
+            percent: total ? Math.round((completedCount / total) * 100) : null,
+            message: `已完成 ${completedCount}/${total} 个航迹点声场`,
+          })
 
           // 归档层已经持有解析结果与体纹理。立即清空临时 current 引用，避免后续点
           // 失败并结束 loading 后，最后一个成功点同时以 current 和历史层出现：GPU
@@ -3738,6 +3781,7 @@ async function runTrackPointFields() {
           currentVolumeTexture = null
           terrainTexture.value = null
         } catch (error) {
+          if (computeProgressState.stopRequested) break
           failures.push({ label, message: error?.message || String(error) })
           trackFieldRunState.error = `${label} 处理失败：${failures.at(-1).message}`
         } finally {
@@ -3750,7 +3794,10 @@ async function runTrackPointFields() {
       }
     }
     terrainRunVisible.value = false
-    if (failures.length) {
+    if (computeProgressState.stopRequested) {
+      trackFieldRunState.error = ''
+      trackFieldRunState.message = `已停止计算，已完成 ${completedCount}/${total} 个航迹点声场`
+    } else if (failures.length) {
       trackFieldRunState.error = `${failures.map(item => item.label).join('、')} 计算失败，其余声场已继续完成`
       trackFieldRunState.message = `已完成 ${completedCount}/${total} 个航迹点声场`
     } else {
@@ -4086,6 +4133,7 @@ const activeSignalFieldPanels = computed(() => signalPlaybackActiveFields.value
     id: field.id,
     routeId: field.routeId,
     layerId: field.layerId || '',
+    jobId: field.jobId || '',
     field: field.field || null,
     params: field.params || null,
     source: field.source,
@@ -5080,6 +5128,32 @@ const buildProgress = ref(0)
 const statusText = ref('')
 const errorText = ref('')
 const runtimeError = ref('')
+let computeProgressFinishTimer = null
+watch([loading, loadingMessage], ([busy, message]) => {
+  if (busy) {
+    if (computeProgressFinishTimer) {
+      clearTimeout(computeProgressFinishTimer)
+      computeProgressFinishTimer = null
+    }
+    if (!computeProgressState.active) {
+      beginComputeProgress({ message: message || '准备计算…' })
+    } else {
+      updateComputeProgress({ message: message || '计算中…' })
+    }
+    return
+  }
+  if (!computeProgressState.active) return
+  if (computeProgressFinishTimer) clearTimeout(computeProgressFinishTimer)
+  if (computeProgressState.stopping) {
+    computeProgressFinishTimer = null
+    finishComputeProgress('计算已停止')
+    return
+  }
+  computeProgressFinishTimer = setTimeout(() => {
+    computeProgressFinishTimer = null
+    finishComputeProgress()
+  }, 600)
+})
 
 const bounds = ref(null)
 const sourcePoint = ref(null)
@@ -5143,6 +5217,20 @@ const dynamicRaysActivated = ref(false)
 const dynamicRayLoading = ref(false)
 /** 当前声场点击「二维切面」后的独立计算状态（不影响运行按钮）。 */
 const currentSliceLoading = ref(false)
+let sliceComputeProgressActive = false
+watch(currentSliceLoading, (busy) => {
+  if (busy) {
+    sliceComputeProgressActive = true
+    beginComputeProgress({
+      label: '二维切面计算',
+      message: '正在计算当前声场的二维切面…',
+    })
+    return
+  }
+  if (!sliceComputeProgressActive) return
+  sliceComputeProgressActive = false
+  finishComputeProgress(computeProgressState.stopping ? '计算已停止' : '')
+})
 /** 当前三维声场计算时使用的参数快照；二维切面只用它 + 最新声线数。 */
 const currentFieldBaseParams = ref(null)
 const rayRequestByKey = new Map()
@@ -7097,7 +7185,8 @@ watch(
   () => [selectedAisVessel.value?.mmsi, selectedAisVessel.value?.longitude, selectedAisVessel.value?.latitude,
     selectedAisVessel.value?.cog_deg, selectedAisVessel.value?.heading_deg],
   () => {
-    signalTransmissionControls.selectTrackPoints = false
+    // 正在布设航迹点时，即使船舶信息发生更新也不能结束当前航线选取。
+    if (!trackPointDrawing.value) signalTransmissionControls.selectTrackPoints = false
     renderTrackPointFeatures()
     syncHydrophonePreviewPlayback()
   },
@@ -8428,6 +8517,7 @@ function updateSignalPlaybackFields(globalTimeS) {
       timeLabel: `航线${state.order + 1} · 点${position.index + 1}`,
       headingDeg: signalRouteHeadingDeg(state, position.index),
       layerId: record.layerId || '',
+      jobId: record.jobId || '',
       // 整条航线已提前计算时，不再额外显示一个实时声场胶囊。
       showPanel: !state.precomputed,
       field: record.parsed,
@@ -8449,8 +8539,13 @@ function updateSignalPlaybackFields(globalTimeS) {
 }
 
 /** 关闭某条附加航线的声场胶囊与对应移动声场；重新运行链路后恢复。 */
-function hideActiveSignalField(routeId) {
-  const id = String(routeId || '')
+function hideActiveSignalField(panelOrRouteId) {
+  const panel = panelOrRouteId && typeof panelOrRouteId === 'object' ? panelOrRouteId : null
+  const id = String(
+    panel?.routeId
+      || (typeof panelOrRouteId === 'string' ? panelOrRouteId : '')
+      || '',
+  )
   if (!id) return
   if (!hiddenSignalPlaybackRouteIds.value.includes(id)) {
     hiddenSignalPlaybackRouteIds.value = [...hiddenSignalPlaybackRouteIds.value, id]
@@ -8459,9 +8554,15 @@ function hideActiveSignalField(routeId) {
   removeRunPanelFromDock(panelId)
   signalFieldPanelMinimizedIds.value = signalFieldPanelMinimizedIds.value.filter(item => item !== panelId)
   signalPlaybackActiveFields.value = signalPlaybackActiveFields.value.filter(field => field.routeId !== id)
-  removeSignalSliceWindowsForField(id)
-  if (activeSignalSliceRouteId.value === id) {
-    activeSignalSliceRouteId.value = ''
+  const owners = [id]
+  if (panel?.layerId) owners.push(`history:${panel.layerId}`)
+  if (panel?.jobId) owners.push(`current:${panel.jobId}`)
+  const wasActive = owners.includes(String(activeSignalSliceRouteId.value || ''))
+  removeSignalSliceWindowsForFields(owners)
+  if (panel?.layerId && selectedProfileLayerId.value === panel.layerId) {
+    selectedProfileLayerId.value = ''
+  }
+  if (wasActive) {
     clearExactBearingProfile()
     terrainSliceOpen.value = false
     terrainProfileOpen.value = false
@@ -10307,6 +10408,7 @@ function archiveCurrent3dRun() {
   const layer = shallowReactive({
     id,
     jobId: currentJobId.value || undefined,
+    windowOwnerId: currentFieldWindowId(),
     field,
     // 保留本次声场的 GPU 体纹理，归档后仍由 GPU 光线步进渲染，不再退回 Canvas 面片。
     texture: currentVolumeTexture || null,
@@ -10783,7 +10885,9 @@ async function loadData(precomputed = null) {
     resultPanelOpen.value = true
   } catch (err) {
     console.error('[NcVolume]', err)
-    errorText.value = err?.message || String(err)
+    if (!computeProgressState.stopRequested) {
+      errorText.value = err?.message || String(err)
+    }
     soundField?.destroy()
     volumeData.value = null
     raySourceData.value = null

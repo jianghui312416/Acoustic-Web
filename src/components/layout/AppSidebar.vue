@@ -476,6 +476,36 @@
               <span aria-hidden="true">▶</span>
               {{ runSimulationLabel }}
             </button>
+
+            <div v-if="computeProgressState.active" class="simulation-progress">
+              <div class="simulation-progress-head">
+                <span>{{ computeProgressState.label }}</span>
+                <span class="simulation-progress-meta">
+                  <b v-if="computeProgressState.percent != null">{{ computeProgressState.percent }}%</b>
+                  <b v-else>计算中</b>
+                  <i class="simulation-progress-time">{{ formatComputeElapsed(computeProgressState.elapsedMs) }}</i>
+                </span>
+              </div>
+              <div
+                class="simulation-progress-track"
+                :class="{ indeterminate: computeProgressState.percent == null }"
+              >
+                <span
+                  :style="computeProgressState.percent != null
+                    ? { width: `${computeProgressState.percent}%` }
+                    : {}"
+                ></span>
+              </div>
+              <p class="simulation-progress-message">{{ computeProgressState.message }}</p>
+              <button
+                type="button"
+                class="simulation-stop-button"
+                :disabled="computeProgressState.stopping"
+                @click="stopComputeProgress"
+              >
+                {{ computeProgressState.stopping ? '正在停止…' : '停止计算' }}
+              </button>
+            </div>
           </div>
         </section>
 
@@ -637,6 +667,7 @@ import {
 } from '@/modules/acoustic/simulationControls.js'
 import { rayFlowTimelinePositionMs, seekRayFlowClock } from '@/utils/rayFlowClock.js'
 import { deleteAcousticJob } from '@/api/jobWorkspaceApi.js'
+import { computeProgressState, formatComputeElapsed, stopComputeProgress } from '@/modules/acoustic/computeProgressState.js'
 import {
   deleteLocalWorkspaceDraft,
   jobWorkspace,
@@ -1384,6 +1415,19 @@ onBeforeUnmount(() => {
 .simulation-time-native { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; }
 .simulation-run-button { width: 100%; height: 33px; display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 2px; color: #65f0d2; border: 1px solid #218b84; border-radius: 5px; background: #153b40; cursor: pointer; font-size: 11px; letter-spacing: .5px; }
 .simulation-run-button:hover { color: #eaffff; border-color: #37b8aa; background: #1a4b50; }
+.simulation-progress { margin-top: 10px; padding: 8px; border: 1px solid #24506a; border-radius: 5px; background: #122638; }
+.simulation-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #b7d8e4; font-size: 10px; }
+.simulation-progress-head b { color: #65f0d2; font: 10px ui-monospace, monospace; }
+.simulation-progress-meta { display: flex; align-items: center; gap: 7px; flex: none; }
+.simulation-progress-time { color: #8fc3d6; font: 10px ui-monospace, monospace; font-style: normal; }
+.simulation-progress-track { position: relative; height: 6px; margin: 7px 0 6px; overflow: hidden; border-radius: 3px; background: #0d1d2a; }
+.simulation-progress-track span { display: block; height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, #218b84, #65f0d2); transition: width .25s ease; }
+.simulation-progress-track.indeterminate span { width: 38%; animation: simulation-progress-slide 1.15s ease-in-out infinite; }
+@keyframes simulation-progress-slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(300%); } }
+.simulation-progress-message { margin: 0 0 7px; overflow: hidden; color: #83a9b9; font-size: 9px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.simulation-stop-button { width: 100%; height: 29px; color: #f0b9c0; border: 1px solid #6a3e50; border-radius: 5px; background: #402735; cursor: pointer; font-size: 10px; }
+.simulation-stop-button:hover:not(:disabled) { color: #ffe3e7; border-color: #a75a70; background: #52303f; }
+.simulation-stop-button:disabled { opacity: .55; cursor: default; }
 .vertical-slice-controls { padding-top: 5px; }
 .ray-playback-fold { margin-top: 7px; }
 .ray-playback-fold .compact-switch { margin: 0 0 5px; padding: 0 9px; }

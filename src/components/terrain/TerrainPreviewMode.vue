@@ -2035,6 +2035,8 @@ function onPointerDown(event) {
   const aisVessel = event.button === 0 ? pickAisMarker(event) : null
   if (aisVessel) {
     event.preventDefault()
+    // 布设航迹点时，船舶图标不应截获点击，也不能结束当前航迹点选取。
+    if (trackPointDrawing.value) return
     canvasEl.value?.setPointerCapture?.(event.pointerId)
     dragState = { pointerId: event.pointerId, mode: 'ais', vessel: aisVessel, x: event.clientX, y: event.clientY, moved: false }
     return
