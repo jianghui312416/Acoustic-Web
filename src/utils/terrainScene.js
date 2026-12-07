@@ -6,6 +6,7 @@ import {
 } from './terrainRendering.js'
 import { detectionClassColor, standardNormalCdf } from './signalExcess.js'
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
+const TERRAIN_PICK_MESH_SEGMENTS = 48
 export function bathymetryColor(height, min = -8000, max = 0) {
   return terrainColorAt(height, min, max)
 }
@@ -291,7 +292,14 @@ export function drawTerrainScene(canvas, grid, {
   }
   const brightness = clamp(Number.isFinite(Number(controls.terrainBrightness))
     ? Number(controls.terrainBrightness) : 1, .5, 4)
-  const mesh = terrainMesh(grid, terrainSegments({ width, height }, camera?.zoom || 1, .75, meshMax))
+  // WebGL 已经绘制地形时，Canvas 不再生成完整的 CPU 绘制网格，但点选仍需
+  // 屏幕空间三角面来反算经纬度。保留一个固定上限的抽稀拾取网格，避免
+  // paintTerrain=false 时 faces 为空导致场景悬停、点击和加点全部失效。
+  const requestedSegments = terrainSegments({ width, height }, camera?.zoom || 1, .75, meshMax)
+  const meshSegments = paintTerrain
+    ? requestedSegments
+    : Math.min(requestedSegments, TERRAIN_PICK_MESH_SEGMENTS)
+  const mesh = terrainMesh(grid, meshSegments)
   const points = mesh.vertices.map(v => ({ ...v, ...project(v.lon, v.lat, v.elevation) }))
   const showBands = controls.terrainBands === true
   const showFog = controls.terrainFog !== false

@@ -1614,6 +1614,7 @@ import {
   analyseIce2dRTRD,
   analyse2dDynamicRTRD,
   analyseIce2dDynamicRTRD,
+  dynamicRayTransmissionLossResponse,
   analyse3dDynamicRTRD,
   analyseIce3dDynamicRTRD,
   portalPluginForModel,
@@ -3046,8 +3047,6 @@ function runRunHistoryLayer(id) {
 }
 /** 历史声场的动态声线请求，按图层去重，避免重复点击时并发调用接口。 */
 const historyRayRequests = new Map()
-/** 方位拖动时延迟补算历史 / 工作声场的动态声线。 */
-let historyRayTimer = 0
 /**
  * 历史声场按归档时的参数补算当前方位的动态声线。
  * 归档时若尚未点过「二维传播损失」，rayData 为空；此时按该次声源 / 方位补算，
@@ -3111,6 +3110,7 @@ async function ensureHistoryLayerDynamicRays(layer, options = {}) {
       lineCount: requestedLineCount,
       azimuth: portalBearing,
       rtimeRes: 0,
+      ...(layer.jobId ? { fieldTaskId: String(layer.jobId) } : {}),
     })
     await attachRayTerrainProfile(payload, layerParams, portalBearing, rangeNm)
     const ice = params.regionType === 'ice'
@@ -3147,21 +3147,13 @@ async function ensureHistoryLayerDynamicRays(layer, options = {}) {
     refreshRunHistoryLayers()
   }
 }
-/** 方位拖动时先撤掉旧方位声线，停止拖动后再按新方位补算。 */
-function scheduleHistoryLayerDynamicRays(layer, delay = 320) {
-  if (!isHistoryRayCapable(layer)) {
-    if (layer) layer.rayLoading = false
-    return
-  }
-  clearTimeout(historyRayTimer)
+/** 方位改变后撤下旧方位结果；只有再次点击“二维切面”才按新方位计算。 */
+function invalidateHistoryLayerBearing(layer) {
+  if (!layer) return
   layer.rayData = null
-  layer.rayLoading = true
+  layer.rayLoading = false
+  removeSignalSliceWindowsForField(`history:${layer.id}`)
   refreshRunHistoryLayers()
-  historyRayTimer = window.setTimeout(() => {
-    historyRayTimer = 0
-    if (!runHistoryLayers.value.some(item => item.id === layer.id)) return
-    void ensureHistoryLayerDynamicRays(layer)
-  }, Math.max(0, Number(delay) || 0))
 }
 /** 历史声场胶囊「二维传播损失」：打开该次声场的垂直切面。 */
 async function showHistoryLayerProfile(id) {
@@ -3206,6 +3198,7 @@ async function showHistoryLayerProfile(id) {
         {
           azimuthDeg: targetAzimuth,
           rangeM: (Number(layer.sourceRadiusKm || layer.radiusKm) || 0) * 1000,
+          fieldTaskId: layer.jobId,
         },
       )
     }
@@ -3341,6 +3334,7 @@ async function toggleTerrainSlice() {
       profile = await loadExactBearing2dSlice(source, sliceBaseParams, {
         azimuthDeg: targetAzimuth,
         rangeM: sourceRadiusKm.value * 1000,
+        fieldTaskId: currentJobId.value,
       })
     }
     if (!profile) {
@@ -5381,9 +5375,19 @@ const sceneSoundFieldExportReady = computed(() => (
 ))
 // 三维结果中的 soundProfile 是后端随该声场返回的声源位置 SSP；选中历史声场时
 // 必须优先使用该声场自身的数据，避免被当前切面或其它声场的剖面替换。
-const localSoundProfile = computed(() => (
-  selectedProfileLayer.value?.field?.soundProfile || terrainField.value?.soundProfile || null
-))
+const localSoundProfile = computed(() => {
+  const selected = selectedProfileLayer.value?.field?.soundProfile
+  if (selected?.depth?.length && selected?.speed?.length) return selected
+  const exact = exactBearingProfile.value?.soundProfile
+  if (exact?.depth?.length && exact?.speed?.length) return exact
+  const current = terrainField.value?.soundProfile
+  if (current?.depth?.length && current?.speed?.length) return current
+  try {
+    return raySourceData.value ? parseAnalyse3DTlrd(raySourceData.value).soundProfile : null
+  } catch {
+    return null
+  }
+})
 const profileSoundProfile = computed(() => (
   soundProfileSource.value === 'custom' && customSoundProfile.value
     ? customSoundProfile.value
@@ -8519,6 +8523,7 @@ async function loadExactBearing2dSlice(source, params = null, options = {}) {
     rangeNm = Math.max(0.1, (distanceM / 1852) * 1.08)
   }
   const sourceDepth = Number(source?.depth ?? source?.depthM ?? baseParams.srcDepth ?? calcParams.value.srcDepth)
+  const fieldTaskId = String(options?.fieldTaskId || baseParams?.fieldTaskId || '').trim()
   const payload = portalParamsFor(baseParams, {
     coordX: sourceLon,
     coordY: sourceLat,
@@ -8529,10 +8534,11 @@ async function loadExactBearing2dSlice(source, params = null, options = {}) {
       ? Math.max(0, Math.round(Number(baseParams.lineCount)))
       : (Number(calcParams.value.lineCount) || 10),
     rtimeRes: 0,
+    ...(fieldTaskId ? { fieldTaskId } : {}),
   })
   const ice = String(baseParams.regionType || calcParams.value.regionType) === 'ice'
   const model = String(baseParams.model || calcParams.value.model || 'bellhop').toLowerCase()
-  const tlJson = await analyse2dTLRDByModel(payload, model, ice)
+  let tlJson = null
   let rayJson = null
   if (model === 'bellhop') {
     const rayPayload = { ...payload }
@@ -8543,6 +8549,12 @@ async function loadExactBearing2dSlice(source, params = null, options = {}) {
       rangeNm,
     )
     rayJson = ice ? await analyseIce2dDynamicRTRD(rayPayload) : await analyse2dDynamicRTRD(rayPayload)
+    // Bellhop 动态声线接口已在同一次求解中返回二维 TL，禁止再调用 Analyse2DTLRD
+    // 重复计算同一方位的环境、声线和传播损失。
+    tlJson = dynamicRayTransmissionLossResponse(rayJson)
+  } else {
+    // Kraken / RAM 没有动态声线，只按需计算当前方位的二维 TL。
+    tlJson = await analyse2dTLRDByModel(payload, model, ice)
   }
   // 单独保存真实方位的二维剖面，不覆盖三维场的 raySourceData / 历史层 field，
   // 避免破坏三维体渲染；切面图表优先使用这份精确数据。
@@ -8559,12 +8571,13 @@ async function loadExactBearing2dSlice(source, params = null, options = {}) {
     sourceLat,
     sourceDepthM: payload.srcDepth,
     maxRadiusM: rangeNm * 1852,
+    fieldTaskId: String(tlJson?.Data?.TaskId || fieldTaskId || '').trim(),
   }
 }
 
 /** 兼容普通单声场入口：加载精确方位后写入原有切面状态。 */
 async function computeExactBearing2dSlice(source, params = null) {
-  const profile = await loadExactBearing2dSlice(source, params)
+  const profile = await loadExactBearing2dSlice(source, params, { fieldTaskId: currentJobId.value })
   if (!profile) return false
   exactBearingProfile.value = profile
   const { sourceLon, sourceLat, sourceDepthM, maxRadiusM, azimuth } = profile
@@ -8617,7 +8630,9 @@ async function showActiveSignalFieldProfile(panel) {
       const profile = existingProfile
         && Number(existingProfile.lineCount) === targetLineCount
         ? existingProfile
-        : await loadExactBearing2dSlice(source, sliceParams)
+        : await loadExactBearing2dSlice(source, sliceParams, {
+            fieldTaskId: layer?.jobId || panel?.jobId || '',
+          })
       if (profile) {
         if (layer && profile.rayData) layer.rayLineCount = targetLineCount
         openOrCreateSignalSliceWindow(routeId, {
@@ -9711,29 +9726,27 @@ function setupAzimuthPointer() {
     draggable: interactive,
     // 仅方位方向线驱动时只显示箭头/杆，不显示辅助圈，避免默认多出一整圈刻度。
     ringVisible: pointerRingVisible.value && (pointerEnabled.value || clipMode),
-    // 拖拽停靠到某个方位后刷新该方位的声线剖面
+    // 拖拽只更新方位与裁剪；二维 TL / 声线等待点击“二维切面”。
     onAzimuthChange: (deg) => {
       sliceAzimuthDeg.value = deg
+      invalidateCurrentBearingResult()
       if (clipMode) {
-        // 裁剪体：先即时更新体裁剪与方向线；声线 / 底质接口在停顿后再补算，
-        // 避免连续拖拽频繁请求门户，同时保证半声场体与动态声线方位一致。
+        // 裁剪体先即时更新体裁剪与方向线，底质仍可轻量刷新。
         lastClipAzimuthDeg = deg
         clearTimeout(azimuthSyncTimer)
         azimuthSyncTimer = setTimeout(() => {
           azimuthSyncTimer = null
           syncSoundField()
-          scheduleRayDataForAzimuth(deg)
           scheduleBottomTypesForAzimuth(deg)
         }, 30)
         return
       }
-      // 声线重建较重，快速拖拽时做一次节流合并
+      // 快速拖拽时只合并前端切面与底质刷新。
       clearTimeout(azimuthSyncTimer)
       azimuthSyncTimer = setTimeout(() => {
         azimuthSyncTimer = null
         syncSoundField()
         scheduleSliceCurtain()
-        scheduleRayDataForAzimuth(deg)
         scheduleBottomTypesForAzimuth(deg)
       }, 60)
     },
@@ -10066,12 +10079,25 @@ function toggleAzimuthRing() {
   soundField?.setAzimuthPointerRingVisible(pointerRingVisible.value)
 }
 
+/** 当前声场方位变化后撤下旧声线和旧切面，等待用户重新点击二维切面。 */
+function invalidateCurrentBearingResult() {
+  rayLoadToken += 1
+  clearTimeout(rayLoadTimer)
+  rayLoadTimer = 0
+  staticRayData.value = null
+  stopVolumeRayAnimation()
+  const fieldId = signalPlaybackMode.value && signalPlaybackPrimaryRouteId.value
+    ? signalPlaybackPrimaryRouteId.value
+    : `current:${currentJobId.value || CURRENT_RUN_PANEL_ID}`
+  removeSignalSliceWindowsForField(fieldId)
+}
+
 /** 上一 / 下一方位（dir = -1 / +1） */
 function stepPointerAzimuth(dir) {
   sliceAzimuthDeg.value = stepAzimuth(availableAzimuths.value, Number(sliceAzimuthDeg.value), dir)
   syncSoundField()
   scheduleSliceCurtain()
-  scheduleRayDataForAzimuth(sliceAzimuthDeg.value, 0)
+  invalidateCurrentBearingResult()
   scheduleBottomTypesForAzimuth(sliceAzimuthDeg.value, 0)
 }
 
@@ -10085,23 +10111,22 @@ function onProfileAzimuthChange(deg) {
     // 只改方位字段本身，不重建图层数组；否则 terrainRenderFields 每帧变化会触发
     // 所有声场体的整幅重绘，多声场时直接拖低帧率。
     layer.sliceAzimuthDeg = v
-    // 拖动过程中只更新方位线，停顿后再补算动态声线，避免每个指针事件都请求接口。
-    scheduleHistoryLayerDynamicRays(layer)
+    invalidateHistoryLayerBearing(layer)
     return
   }
   sliceAzimuthDeg.value = v
   // 地形沙盘由 props.fields 渲染，方位变化无需重建 Cesium 渲染器。
   if (props.viewMode !== 'terrain') syncSoundField()
   // 分析结果窗内的方位下拉也要同步体上的方位剖面帘；
-  // 声线 / 底质在拖动停顿后再补算，避免逐帧请求接口。
+  // 只更新前端方位显示；二维 TL / 声线由“二维切面”按钮显式触发。
   scheduleSliceCurtain()
-  scheduleRayDataForAzimuth(v)
+  invalidateCurrentBearingResult()
   scheduleBottomTypesForAzimuth(v)
 }
 
 /**
- * 地形模式拖动方向方位线箭头：裁剪体开启时只更新裁剪方位（保留上次裁剪角度），
- * 关闭时按普通切换方位处理，刷新剖面与声线。
+ * 地形模式拖动方向方位线箭头：只更新最终方位并撤下旧方位结果。
+ * 二维 TL 与声线统一等待用户点击“二维切面”后再计算。
  */
 function onTerrainArrowAzimuth(deg, layerId = '') {
   clearExactBearingProfile()
@@ -10112,19 +10137,16 @@ function onTerrainArrowAzimuth(deg, layerId = '') {
     : null
   if (historyLayer) {
     if (Math.abs((Number(historyLayer.sliceAzimuthDeg) || 0) - v) < 1e-6) return
-    // 拖哪条方向线就激活哪个声场，方向线 / 剖面 / 动态声线都跟随它。
+    // 拖哪条方向线就激活哪个声场，但不在拖动阶段调用二维计算接口。
     if (selectedProfileLayerId.value !== historyLayer.id) {
       selectedProfileLayerId.value = historyLayer.id
     }
     historyLayer.sliceAzimuthDeg = v
     if (verticalSliceControls.clipBody) {
-      // 裁剪体：拖拽时先更新体裁剪；停顿后再按新方位补算动态声线。
+      // 裁剪体只更新当前裁剪方位。
       lastClipAzimuthDeg = v
-      scheduleHistoryLayerDynamicRays(historyLayer, 240)
-    } else {
-      // 普通拖动同样延迟到停顿后再补算，避免逐帧请求动态声线。
-      scheduleHistoryLayerDynamicRays(historyLayer)
     }
+    invalidateHistoryLayerBearing(historyLayer)
     viewer?.scene?.requestRender?.()
     return
   }
@@ -10134,17 +10156,17 @@ function onTerrainArrowAzimuth(deg, layerId = '') {
   if (selectedProfileLayerId.value) selectedProfileLayerId.value = ''
   if (Math.abs(sliceAzimuthDeg.value - v) < 1e-6) return
   sliceAzimuthDeg.value = v
+  invalidateCurrentBearingResult()
   if (verticalSliceControls.clipBody) {
-    // 裁剪体：拖拽时先更新体裁剪；停顿后再按新方位补算动态声线与底质。
+    // 裁剪体：拖拽时只更新体裁剪与底质；TL / 声线等待点击二维切面。
     lastClipAzimuthDeg = v
-    scheduleRayDataForAzimuth(v)
     scheduleBottomTypesForAzimuth(v)
     return
   }
   onAzimuthUiChange()
 }
 
-/** 滑块/下拉改变切面方位：体渲染立即响应，声线接口在停止操作后再调用。 */
+/** 滑块/下拉改变切面方位：只更新显示，二维计算等待点击“二维切面”。 */
 function onAzimuthUiChange() {
   const layer = selectedProfileLayer.value
   if (layer) {
@@ -10152,7 +10174,7 @@ function onAzimuthUiChange() {
     if (azimuthDeltaDeg(layer.sliceAzimuthDeg, next) > 1e-6) {
       // 直接修改 shallowReactive 图层字段即可驱动方向线，无需重建图层数组。
       layer.sliceAzimuthDeg = next
-      scheduleHistoryLayerDynamicRays(layer)
+      invalidateHistoryLayerBearing(layer)
     }
     viewer?.scene?.requestRender?.()
     return
@@ -10160,7 +10182,7 @@ function onAzimuthUiChange() {
   // 地形沙盘渲染数据来自 props，拖动方位时无需逐帧释放/重建 Cesium 渲染器。
   if (props.viewMode !== 'terrain') syncSoundField()
   scheduleSliceCurtain()
-  scheduleRayDataForAzimuth(sliceAzimuthDeg.value)
+  invalidateCurrentBearingResult()
   scheduleBottomTypesForAzimuth(sliceAzimuthDeg.value)
 }
 
@@ -10514,12 +10536,17 @@ async function load2dData() {
       rtimeRes: 0,
     })
     const ice = calcParams.value.regionType === 'ice'
-    const tlJson = await analyse2dTLRDByModel(payload, calcParams.value.model, ice)
+    let tlJson = null
     let rayJson = null
     if (isRayModel.value) {
       const rayPayload = { ...payload }
       await attachRayTerrainProfile(rayPayload, calcParams.value, azimuth, fieldRangeNm)
-      rayJson = await request2dRay(rayPayload, ice)
+      // Bellhop 二维声场只执行一次动态声线求解；同一响应同时提供 TL 与声线，
+      // 因而只产生一个声场任务 ID 和一个方位目录。
+      rayJson = ice ? await analyseIce2dDynamicRTRD(rayPayload) : await analyse2dDynamicRTRD(rayPayload)
+      tlJson = dynamicRayTransmissionLossResponse(rayJson)
+    } else {
+      tlJson = await analyse2dTLRDByModel(payload, calcParams.value.model, ice)
     }
 
     raySourceData.value = adapt2dTlResponse(tlJson, azimuth)
@@ -10542,7 +10569,7 @@ async function load2dData() {
     receiverArrayMarker.value = { ...defaultReceiver }
     syncEnvironmentNoiseReceiver(defaultReceiver)
     publishPropagationLink({
-      bellhopJobId: isRayModel.value ? String(tlJson?.Data?.TaskId || '').trim() : '',
+      bellhopJobId: isRayModel.value ? String(rayJson?.Data?.TaskId || '').trim() : '',
       rayJobId: isRayModel.value ? String(rayJson?.Data?.TaskId || '').trim() : '',
       rayInterface: calcParams.value.rayInterface,
       reusable: isRayModel.value,
@@ -11542,8 +11569,6 @@ onBeforeUnmount(() => {
   azimuthSyncTimer = null
   clearTimeout(omni2dTimer)
   omni2dTimer = 0
-  clearTimeout(historyRayTimer)
-  historyRayTimer = 0
   clearTimeout(sliceCurtainTimer)
   sliceCurtainTimer = 0
   if (depthExagSyncRaf) cancelAnimationFrame(depthExagSyncRaf)

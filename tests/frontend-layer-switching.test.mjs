@@ -147,7 +147,7 @@ test('terrain volume uses connected top wall and seabed surfaces instead of hori
   assert.match(source, /const radialStep = fullResolution \? 1 :/)
   assert.match(source, /const depthStep = fullResolution \? 1 :/)
   const preview = await readSource('../src/components/terrain/TerrainPreviewMode.vue')
-  assert.match(preview, /fullResolution: true/)
+  assert.match(preview, /fullResolution: !interactionActive/)
   assert.match(source, /gradientPolygon\(ctx, face\.p, face\.colors, face\.alpha\)/)
   const volumePolygon = source.match(/function gradientPolygon\([\s\S]*?\n\}/)?.[0] ?? ''
   assert.doesNotMatch(volumePolygon, /ctx\.strokeStyle = gradient/)
@@ -168,11 +168,16 @@ test('one exaggeration control drives terrain and sound-field depth without auto
 
 test('terrain preview supports close-up zoom without rebuilding the scene', async () => {
   const source = await readSource('../src/components/terrain/TerrainPreviewMode.vue')
+  const scene = await readSource('../src/utils/terrainScene.js')
   assert.match(source, /const MAX_CAMERA_ZOOM = 30/)
   const wheel = source.match(/function onWheel\(event\) \{[\s\S]*?\n\}/)?.[0] ?? ''
   assert.match(wheel, /const nextZoom = clamp\(rawZoom, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM\)/)
   assert.match(wheel, /zoom: nextZoom/)
   assert.doesNotMatch(wheel, /loadTerrain|drawTerrainScene/)
+  assert.match(source, /fullResolution: !interactionActive/)
+  assert.match(scene, /const meshSegments = paintTerrain/)
+  assert.match(scene, /Math\.min\(requestedSegments, TERRAIN_PICK_MESH_SEGMENTS\)/)
+  assert.match(scene, /const faces = mesh\.faces\.map/)
 })
 
 test('a new 3d calculation archives the previous sound field as an independent layer', async () => {

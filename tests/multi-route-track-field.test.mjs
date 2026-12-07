@@ -229,7 +229,12 @@ test('多航线各自显示方向方位线并可计算真实方位二维切面�
   assert.match(view, /const visibleFieldDirectionLayers = computed\(/)
   assert.match(view, /for \(const layer of visibleFieldDirectionLayers\.value\)/)
   assert.match(view, /activeSignalSliceRouteId/)
-  assert.match(view, /loadExactBearing2dSlice\(source, sliceParams\)/)
+  assert.match(view, /loadExactBearing2dSlice\(source, sliceParams, \{[\s\S]*?fieldTaskId:/)
+  // Bellhop 一次动态声线请求同时返回 TL；Kraken/RAM 才单独请求二维 TL。
+  assert.match(view, /rayJson = ice \? await analyseIce2dDynamicRTRD[\s\S]*?tlJson = dynamicRayTransmissionLossResponse\(rayJson\)/)
+  assert.match(view, /else \{[\s\S]*?tlJson = await analyse2dTLRDByModel\(payload, model, ice\)/)
+  assert.match(view, /fieldTaskId: currentJobId\.value/)
+  assert.match(view, /fieldTaskId: layer\.jobId/)
   // 二维切面按钮让最新“声线数”参与动态声线重算。
   assert.match(view, /lineCount: targetLineCount/)
   assert.match(view, /Number\(existingProfile\.lineCount\) === targetLineCount/)
@@ -237,6 +242,24 @@ test('多航线各自显示方向方位线并可计算真实方位二维切面�
   assert.match(view, /:ray-source="profileRaySource"/)
   assert.match(terrain, /directionLines: \{ type: Array, default: \(\) => \[\] \}/)
   assert.match(terrain, /function drawSignalDirectionLines\(context\)/)
+})
+
+test('拖动方向方位线只更新角度，点击二维切面后才计算 TL 与声线', () => {
+  const arrowStart = view.indexOf('function onTerrainArrowAzimuth')
+  const arrowEnd = view.indexOf('/** 滑块/下拉改变切面方位', arrowStart)
+  const arrowHandler = view.slice(arrowStart, arrowEnd)
+  assert.match(arrowHandler, /invalidateHistoryLayerBearing\(historyLayer\)/)
+  assert.match(arrowHandler, /invalidateCurrentBearingResult\(\)/)
+  assert.doesNotMatch(arrowHandler, /scheduleRayDataForAzimuth|ensureHistoryLayerDynamicRays/)
+
+  const pointerStart = view.indexOf('function setupAzimuthPointer')
+  const pointerEnd = view.indexOf('/** 指针显隐', pointerStart)
+  const pointerHandler = view.slice(pointerStart, pointerEnd)
+  assert.match(pointerHandler, /invalidateCurrentBearingResult\(\)/)
+  assert.doesNotMatch(pointerHandler, /scheduleRayDataForAzimuth/)
+
+  assert.match(view, /async function showHistoryLayerProfile[\s\S]*?loadExactBearing2dSlice/)
+  assert.match(view, /async function toggleTerrainSlice[\s\S]*?loadExactBearing2dSlice/)
 })
 
 test('普通、历史和航线声场可以同时保留各自的二维传播损失与动态声线窗口', () => {

@@ -48,6 +48,7 @@ test('SSP window exposes synchronized depth range and source controls', () => {
   assert.doesNotMatch(profile, /纬度 \{\{ latText \}\}/)
   assert.doesNotMatch(profile, /经度 \{\{ lonText \}\}/)
   assert.match(view, /:field-max-depth="profileFieldMaxDepth"/)
+  assert.match(view, /const exact = exactBearingProfile\.value\?\.soundProfile/)
   assert.doesNotMatch(profile, /class="ssp-bottom-(?:mask|info)/)
   assert.doesNotMatch(profile, /class="ssp-terrain-band"/)
   assert.match(profile, /emit\('run-profile', source\)/)

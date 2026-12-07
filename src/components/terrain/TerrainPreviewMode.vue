@@ -724,7 +724,9 @@ function draw() {
       props.auvMarkers?.some(marker => marker?.role !== 'receiver')
       && (auvModel3D.value || auvSprite.value)
     ),
-    fullResolution: true,
+    // GPU 失效、需要回退到 Canvas 声场时，交互期间同样使用抽稀面片；
+    // 停止滚轮/拖动后 settleInteraction 会补画一帧完整分辨率。
+    fullResolution: !interactionActive,
     meshMax: interactionActive ? INTERACTIVE_MESH_SEGMENTS : TERRAIN_MAX_MESH_SEGMENTS,
     rayScene: null,
     raySource: props.raySource,

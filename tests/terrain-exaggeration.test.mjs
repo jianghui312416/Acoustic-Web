@@ -71,6 +71,23 @@ test('picking compensates perspective and exaggeration to recover real coordinat
   }
 })
 
+test('WebGL terrain keeps a lightweight CPU mesh for scene picking', () => {
+  const g = grid(64)
+  const scene = drawTerrainScene(canvas(), g, {
+    paintTerrain: false,
+    camera: { zoom: 12 },
+    controls: { terrainExaggeration: 3 },
+  })
+  const center = scene.project(115.5, 15.5, -1500)
+  const picked = pickTerrainPoint(scene, center.x, center.y)
+
+  assert.ok(scene.faces.length > 0)
+  assert.ok(scene.mesh.faces.length <= 48 ** 2)
+  assert.ok(picked)
+  assert.ok(picked.lon >= bounds.west && picked.lon <= bounds.east)
+  assert.ok(picked.lat >= bounds.south && picked.lat <= bounds.north)
+})
+
 test('regional exaggeration bypasses globe reconstruction and only schedules display', () => {
   const view = readFileSync(new URL('../src/views/AcousticFieldView.vue', import.meta.url), 'utf8')
   const handler = view.match(/function onDepthExagChange\(\) \{[\s\S]*?\n\}/)[0]
