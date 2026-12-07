@@ -22,21 +22,14 @@ npm run check
 npm run package:dist
 ```
 
-`package:dist` 会执行 `vite build`，并在 `dist/` 中附带：
+`package:dist` 会执行 `vite build`，并在 `dist/` 中生成 `start.bat`。它只使用
+Python 标准库托管前端静态文件，并打开 `http://127.0.0.1:8080`；不再加载
+GEBCO、ERA5、HYCOM 文件，也不要求安装 h5py、numpy 或 netCDF4。
 
-- `serve_dist.py`：同时托管前端静态文件和本地 GEBCO `/api/gebco` 接口。
-- `start.bat`：在 Windows 上双击启动。
-
-把整个 `dist/` 复制到另一台电脑（只需 Python，不需要 Node 或源码）。该电脑需安装：
-
-```bash
-pip install h5py numpy
-```
-
-默认读取 `D:\JD\HYdata\GEBCO_2026_sub_ice.nc`；如果文件在别处，用
-`python serve_dist.py --nc "实际路径"` 指定，或把 `.nc` 放在 `dist/` 目录下。
-启动后浏览器打开 `http://127.0.0.1:8080`。纯静态 `dist` 无法直接读取本地
-NetCDF，必须通过 `serve_dist.py` 同时提供页面和地形接口。
+把整个 `dist/` 复制到另一台电脑即可启动前端。地形、风场、海流、认证与声场
+计算等接口统一由 `VITE_PORTAL_API_URL`、`VITE_GEBCO_URL`、
+`VITE_ERA5_WIND_URL`、`VITE_HYCOM_CURRENT_URL` 指向的 Acoustic-Backend 提供。
+这些 `VITE_` 地址在构建时写入产物，因此修改地址后需要重新构建。
 
 ## 目录职责
 
@@ -94,6 +87,18 @@ VITE_ARRAY_FUSION_WS_URL=ws://127.0.0.1:8888/ws/array-fusion
 VITE_PORTAL_API_URL=http://127.0.0.1:8888/
 VITE_API_TIMEOUT_MS=120000
 ```
+
+### 免登录模式
+
+在前端 `.env.local` 中设置：
+
+```dotenv
+VITE_AUTH_ENABLED=false
+```
+
+页面将直接进入主界面，不显示登录、注册、个人中心和用户菜单；工作区记录保存在
+当前浏览器。后端 `config/data_config.json` 的 `AUTH.enabled` 也需设为 `false`，
+此时后端不会初始化认证数据库。修改 `VITE_` 配置后需要重启开发服务或重新构建。
 
 环境地址不写进组件或提交到仓库。`api/httpClient.js` 处理网络、JSON 和超时，
 `api/soundFieldApi.js` 处理声场门户的 SN、Plugin、ResultCode 和业务错误。
@@ -180,8 +185,8 @@ WebGL 上下文。
   不再每次加载整球高分辨率网格。
 - 服务端把区域网格裁剪出来，翻转为「南纬 → 北纬」；整球视图补齐 180° 接缝。
   相机移动结束后 0.7 s 才重新请求，避免拖动时抖动。
-- 开发环境由 Vite 中间件 `/api/era5/wind` 调用 Python/h5py 读取；`npm run
-  package:dist` 生成的 `serve_dist.py` 同样提供该接口，不需要外网。
+- 开发环境可由 Vite 中间件 `/api/era5/wind` 调用 Python/h5py 读取；发布后的
+  `dist` 不再内置数据服务，由 Acoustic-Backend 统一提供该接口。
 - 面板可切换 ERA5 时次（来自本机文件列表）、粒子数量、动画速度、拖尾长度和
   色标；网格精度随视野自动变化；图层关闭后停止连续渲染请求。
 
@@ -197,6 +202,6 @@ VITE_ERA5_WIND_URL=/api/era5/wind
 ```
 
 文件名需匹配 `ERA5-10m-YYYYMMDD_HH_0000_ws.nc`，文件内变量为 `u10`、`v10`。
-`serve_dist.py` 可用 `--era5-dir` 指定其他目录。
+发布环境的 ERA5 数据目录在 Acoustic-Backend 中配置。
 
 地形缩略图里的 Windy 天气层未改动；本次只替换全球视图右侧的 Windy 面板。

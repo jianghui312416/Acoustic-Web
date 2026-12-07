@@ -9,6 +9,26 @@ import {
 } from '@/api/jobWorkspaceApi.js'
 import { isWorkspaceFieldParams } from './workspaceJobFilter.js'
 import { recordJobIds, workspaceAttachedJobIds } from './workspaceAttachments.js'
+import { authEnabled } from '@/config/runtimeConfig.js'
+
+const LOCAL_WORKSPACE_KEY = 'acoustic_workspace_records:local'
+
+function loadLocalRecords() {
+  try {
+    const value = JSON.parse(globalThis.localStorage?.getItem(LOCAL_WORKSPACE_KEY) || '{}')
+    return Object.values(value?.records || {}).filter(record => record?.id)
+  } catch {
+    return []
+  }
+}
+
+function saveLocalRecords(records) {
+  try {
+    globalThis.localStorage?.setItem(LOCAL_WORKSPACE_KEY, JSON.stringify({ records }))
+  } catch {
+    /* localStorage 不可用时仍保留当前页面内的内存状态 */
+  }
+}
 
 export const jobWorkspace = reactive({
   jobs: [],
@@ -135,6 +155,14 @@ export function refreshJobWorkspace() {
     jobWorkspace.loading = true
     jobWorkspace.error = ''
     try {
+      if (!authEnabled()) {
+        const records = loadLocalRecords()
+        jobWorkspace.records = Object.fromEntries(
+          records.map(normalizeWorkspaceRecord).filter(Boolean).map(record => [record.id, record])
+        )
+        refreshLocalWorkspaceCards()
+        return
+      }
       const remoteRecords = await listWorkspaceRecords()
       const records = await migrateLegacyLocalRecords(remoteRecords)
       jobWorkspace.records = Object.fromEntries(
@@ -178,6 +206,19 @@ function newWorkspaceId() {
 
 async function persistWorkspaceRecord(id, record) {
   try {
+    if (!authEnabled()) {
+      const saved = normalizeWorkspaceRecord({
+        ...record,
+        id,
+        workspace_id: id,
+        updatedAt: Date.now(),
+      })
+      jobWorkspace.records = { ...jobWorkspace.records, [saved.id]: saved }
+      jobWorkspace.activeWorkspaceId = saved.id
+      saveLocalRecords(jobWorkspace.records)
+      refreshLocalWorkspaceCards()
+      return saved.id
+    }
     const saved = normalizeWorkspaceRecord(await saveWorkspaceRecordApi(id, {
       label: record.label,
       snapshot: record.snapshot,
@@ -252,12 +293,13 @@ export async function deleteLocalWorkspaceDraft(recordId) {
     return false
   }
   try {
-    await deleteWorkspaceRecordApi(id)
+    if (authEnabled()) await deleteWorkspaceRecordApi(id)
     if (jobWorkspace.activeWorkspaceId === id) jobWorkspace.activeWorkspaceId = ''
     markJobClosed(id)
     const records = { ...jobWorkspace.records }
     delete records[id]
     jobWorkspace.records = records
+    if (!authEnabled()) saveLocalRecords(records)
     refreshLocalWorkspaceCards()
     return true
   } catch (error) {

@@ -10,6 +10,12 @@ function normalizedUrl(value, fallback) {
   return url.endsWith('/') ? url : `${url}/`
 }
 
+/** 是否启用账号登录；默认启用，设为 false/0/no/off 时进入免登录模式。 */
+export function authEnabled(env = runtimeEnv()) {
+  const value = String(env.VITE_AUTH_ENABLED ?? 'true').trim().toLowerCase()
+  return !['false', '0', 'no', 'off'].includes(value)
+}
+
 /** 运行时配置统一入口，便于开发、测试和部署环境使用不同接口地址。 */
 export function portalApiUrl() {
   return normalizedUrl(runtimeEnv().VITE_PORTAL_API_URL, DEFAULT_PORTAL_API_URL)

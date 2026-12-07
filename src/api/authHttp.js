@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { apiTimeoutMs, portalApiUrl } from '@/config/runtimeConfig.js'
+import { apiTimeoutMs, authEnabled, portalApiUrl } from '@/config/runtimeConfig.js'
 
 const TOKEN_KEY = 'acoustic_access_token'
 const USER_KEY = 'acoustic_user'
@@ -45,6 +45,7 @@ export function clearAuthStorage() {
 }
 
 export function redirectToLogin() {
+  if (!authEnabled()) return
   clearAuthStorage()
   const current = (window.location.hash || '').replace(/^#/, '') || '/'
   if (current.startsWith('/login')) return
@@ -56,7 +57,7 @@ export function withAccessToken(url, token = getAccessToken()) {
   if (!url) return ''
   try {
     const target = new URL(String(url), portalApiUrl())
-    if (token) target.searchParams.set('access_token', token)
+    if (authEnabled() && token) target.searchParams.set('access_token', token)
     return target.toString()
   } catch {
     return String(url)
@@ -69,7 +70,7 @@ export const http = axios.create({
 })
 
 http.interceptors.request.use((config) => {
-  const token = getAccessToken()
+  const token = authEnabled() ? getAccessToken() : ''
   if (token) {
     config.headers = config.headers || {}
     config.headers.Authorization = `Bearer ${token}`
@@ -81,7 +82,7 @@ http.interceptors.response.use(
   (response) => response,
   (error) => {
     const status = error?.response?.status
-    if (status === 401 && !error.config?.skipAuthRedirect) {
+    if (authEnabled() && status === 401 && !error.config?.skipAuthRedirect) {
       redirectToLogin()
     }
     return Promise.reject(error)

@@ -1,5 +1,6 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { authState, isAdmin, restoreSession } from '@/modules/auth/authStore.js'
+import { authEnabled } from '@/config/runtimeConfig.js'
 
 const routes = [
   {
@@ -41,6 +42,13 @@ export const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
+  if (!authEnabled()) {
+    if (['login', 'register', 'profile', 'admin-users'].includes(String(to.name || ''))) {
+      return { path: '/' }
+    }
+    return true
+  }
+
   await restoreSession()
 
   if (to.meta.requiresAuth && !authState.token) {

@@ -1,5 +1,5 @@
 <template>
-  <div ref="root" class="user-menu" :class="{ 'is-inline': inline }" @keydown.esc="open = false">
+  <div v-if="loginEnabled" ref="root" class="user-menu" :class="{ 'is-inline': inline }" @keydown.esc="open = false">
     <span class="user-fps">帧率 <b>{{ fps }}</b></span>
     <button
       type="button"
@@ -37,6 +37,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useFrameRate } from '@/composables/useFrameRate.js'
 import { authState, isAdmin, logout } from '@/modules/auth/authStore.js'
+import { authEnabled } from '@/config/runtimeConfig.js'
 
 defineProps({
   inline: { type: Boolean, default: false },
@@ -47,6 +48,7 @@ const root = ref(null)
 const open = ref(false)
 const loggingOut = ref(false)
 const { fps } = useFrameRate()
+const loginEnabled = authEnabled()
 
 const displayName = computed(
   () => authState.user?.display_name || authState.user?.username || '未登录'
