@@ -62,7 +62,6 @@
         />
         <em>°</em>
       </label>
-      <template v-if="!dynamic">
       <span>Bathy:</span><b>{{ bathyText }}</b>
       <span>Src Depth:</span>
       <label class="inline-field">
@@ -102,7 +101,29 @@
         />
         <em>nmi</em>
       </label>
-      </template>
+      <span>计算模型:</span>
+      <label class="inline-field">
+        <select
+          v-model="simulation.model"
+          class="inline-select"
+          aria-label="计算模型"
+          @change="normalize"
+        >
+          <option v-for="item in simulationModels" :key="item.id" :value="item.id">{{ item.label }}</option>
+        </select>
+      </label>
+      <span>相干性:</span>
+      <label class="inline-field">
+        <select
+          v-model="simulation.coherent"
+          class="inline-select"
+          aria-label="相干性"
+          @change="normalize"
+        >
+          <option :value="true">相干</option>
+          <option :value="false">非相干</option>
+        </select>
+      </label>
       <span>俯角:</span>
       <label class="inline-field">
         <input
@@ -129,7 +150,6 @@
         />
         <em>°</em>
       </label>
-      <template v-if="!dynamic">
       <span>声线数:</span>
       <label class="inline-field">
         <input
@@ -153,13 +173,12 @@
           @change="normalize"
         />
       </label>
-      </template>
     </div>
 
     <DynamicAnalysisControls v-if="dynamic" @run="$emit('run-dynamic')" />
 
-    <nav v-if="!dynamic">
-      <button type="button" class="run-action" :disabled="busy" @click="$emit('run')">
+    <nav>
+      <button type="button" class="run-action" :disabled="busy" @click="dynamic ? $emit('run-dynamic') : $emit('run')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7Z" fill="currentColor" /></svg>
         <span>运行</span>
       </button>
@@ -169,7 +188,7 @@
 
 <script setup>
 import { computed, nextTick, ref } from 'vue'
-import { clampSimulationControls, simulationControls } from '@/modules/acoustic/simulationControls.js'
+import { clampSimulationControls, simulationControls, SIMULATION_MODELS } from '@/modules/acoustic/simulationControls.js'
 import { formatCoordPair, nextCoordFormat, parseCoordPair } from '@/utils/coordinateFormat.js'
 import DynamicAnalysisControls from '@/components/acoustic/DynamicAnalysisControls.vue'
 
@@ -184,6 +203,7 @@ const props = defineProps({
 const emit = defineEmits(['run', 'run-dynamic', 'close', 'settings'])
 
 const simulation = simulationControls
+const simulationModels = SIMULATION_MODELS
 const coordInputEl = ref(null)
 const coordEditing = ref(false)
 const coordDraft = ref('')
@@ -294,6 +314,8 @@ header > span { flex: 1; color: #d3eaf4; font-size: 10px; white-space: nowrap; o
 .inline-field { display: flex; align-items: center; gap: 3px; min-width: 0; }
 .inline-field input { width: 56px; height: 23px; padding: 0 5px; color: #d9edf6; border: 1px solid #2b5570; border-radius: 4px; background: #102b3d; outline: none; font: 9px ui-monospace, monospace; }
 .inline-field input:focus { border-color: #3fa5c3; }
+.inline-select { width: 100%; height: 23px; padding: 0 4px; color: #d9edf6; border: 1px solid #2b5570; border-radius: 4px; background: #102b3d; outline: none; font: 9px 'Microsoft YaHei', sans-serif; }
+.inline-select:focus { border-color: #3fa5c3; }
 .inline-field em { color: #7d9bae; font-style: normal; font-size: 8px; }
 .inline-field small { display: none; }
 nav { display: flex; margin-top: 8px; }

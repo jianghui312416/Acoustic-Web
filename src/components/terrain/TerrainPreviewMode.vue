@@ -10,6 +10,7 @@
     <canvas ref="aisCanvasEl" class="ais-canvas" aria-label="地形模式 AIS 船舶位置图层"></canvas>
     <canvas ref="aisDynamicCanvasEl" class="ais-dynamic-canvas" aria-hidden="true"></canvas>
     <canvas ref="trackCanvasEl" class="track-canvas" aria-hidden="true"></canvas>
+    <canvas ref="measureCanvasEl" class="measure-canvas" aria-hidden="true"></canvas>
     <canvas ref="auvCanvasEl" class="auv-canvas" aria-hidden="true"></canvas>
     <SeafloorFeatureLabels
       v-if="active"
@@ -91,6 +92,122 @@
       @close="receiverEditing = false"
       @update="onReceiverUpdate"
     />
+    <button v-if="active && !measurePanelOpen" type="button" class="measure-launch"
+      title="标绘与量测" aria-label="标绘与量测" @click="measurePanelOpen = true">
+      <svg class="measure-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16L16 3l5 5L8 21zM7 12l3 3M11 8l3 3M15 4l3 3" /></svg>
+      <span>量测</span>
+    </button>
+
+    <aside v-if="active && measurePanelOpen" class="measure-panel" aria-label="标绘与量测工具"
+      @pointerdown.stop @wheel.stop @mousedown.stop>
+      <div class="measure-head">
+        <h3>{{ MEASURE_TITLES[measureTab] || '标绘与量测' }}</h3>
+        <button type="button" class="measure-close" title="收起面板" aria-label="收起面板" @click="measurePanelOpen = false">×</button>
+      </div>
+      <nav class="measure-tabs" aria-label="量测页面">
+        <button v-for="tab in MEASURE_TABS" :key="tab.id" type="button" :title="tab.label" :aria-label="tab.label"
+          :aria-pressed="measureTab === tab.id" @click="measureTab = tab.id">
+          <svg class="measure-ico" viewBox="0 0 24 24" aria-hidden="true"><path :d="tab.icon" /></svg>
+        </button>
+      </nav>
+      <div class="measure-body">
+        <details v-if="measureTab === 'draw'" open>
+          <summary>基础标绘</summary>
+          <div class="measure-tool-grid">
+            <button v-for="item in MEASURE_DRAW_TOOLS" :key="item.id" type="button"
+              :class="{ active: measureTool === item.id }" :title="item.label" @click="toggleMeasureTool(item.id)">
+              <svg class="measure-ico" viewBox="0 0 24 24" aria-hidden="true"><path :d="item.icon" /></svg>
+              <span>{{ item.label }}</span>
+            </button>
+          </div>
+        </details>
+
+        <details v-if="measureTab === 'measure'" open>
+          <summary>量测工具</summary>
+          <div class="measure-tool-grid">
+            <button v-for="item in MEASURE_SPACE_TOOLS" :key="item.id" type="button"
+              :class="{ active: measureTool === item.id }" :title="item.label" @click="toggleMeasureTool(item.id)">
+              <svg class="measure-ico" viewBox="0 0 24 24" aria-hidden="true"><path :d="item.icon" /></svg>
+              <span>{{ item.label }}</span>
+            </button>
+          </div>
+        </details>
+
+        <details v-if="measureTab === 'draw' || measureTab === 'measure'" open>
+          <summary>拾取基准</summary>
+          <select v-model="measureMode" class="measure-select" aria-label="拾取基准">
+            <option value="surface">海面（0 m）</option>
+            <option value="bottom">海底地形</option>
+            <option value="depth">指定深度平面</option>
+            <option value="space">海面定位 + 节点深度</option>
+          </select>
+          <template v-if="measureMode === 'depth' || measureMode === 'space'">
+            <label class="measure-depth-label">目标深度（m）
+              <input v-model.number="measureDepth" type="number" min="0" step="10" />
+            </label>
+            <input v-model.number="measureDepth" type="range" min="0" :max="measureMaxDepth" step="10" class="measure-range" />
+          </template>
+        </details>
+
+        <details v-if="measureTab === 'draw' || measureTab === 'measure'" open>
+          <summary>绘制操作</summary>
+          <div class="measure-grid3">
+            <button type="button" @click="finishMeasure">完成</button>
+            <button type="button" @click="undoMeasure">撤销节点</button>
+            <button type="button" @click="cancelMeasure">取消</button>
+          </div>
+        </details>
+
+        <details v-if="measureTab === 'objects'" open>
+          <summary>标绘对象 <span class="measure-count">{{ measureObjects.length }}</span></summary>
+          <div class="measure-objects">
+            <div v-for="obj in measureObjects" :key="obj.id" class="measure-object">
+              <span>{{ obj.label }}</span>
+              <button type="button" :aria-label="`删除 ${obj.label}`" @click="removeMeasureObject(obj.id)">×</button>
+            </div>
+            <p v-if="!measureObjects.length" class="measure-hint">暂无标绘对象</p>
+          </div>
+        </details>
+
+        <details v-if="measureTab === 'profile'" open>
+          <summary>地形剖面</summary>
+          <svg v-if="measureProfile.length > 1" class="measure-profile" viewBox="0 0 280 100" preserveAspectRatio="none">
+            <polyline :points="measureProfilePolyline" fill="none" stroke="#6ef4c8" stroke-width="1.4" />
+          </svg>
+          <p v-else class="measure-hint">使用“地形剖面”工具绘制后查看。</p>
+        </details>
+
+        <details v-if="measureTab === 'view'" open>
+          <summary>显示设置</summary>
+          <label class="measure-switch"><input v-model="measureShowProjection" type="checkbox" /> 显示垂直投影线</label>
+          <label class="measure-depth-label">垂向夸张
+            <b>{{ Number(visualControls.terrainExaggeration).toFixed(1) }}×</b>
+            <input v-model.number="visualControls.terrainExaggeration" type="range" min="1" max="35" step="1" class="measure-range" />
+          </label>
+        </details>
+        <details v-if="measureTab === 'view'" open>
+          <summary>视角</summary>
+          <button type="button" class="measure-wide" @click="resetCamera">视角复位</button>
+        </details>
+
+        <details v-if="measureTab === 'files'" open>
+          <summary>导出与清除</summary>
+          <div class="measure-grid3">
+            <button type="button" @click="exportMeasureJson">导出 JSON</button>
+            <button type="button" @click="exportMeasureGeoJson">GeoJSON</button>
+            <button type="button" @click="clearMeasure">全部清除</button>
+          </div>
+        </details>
+
+        <p class="measure-hint">选择工具后在地形上左键落点；右键拖动旋转、滚轮缩放。</p>
+      </div>
+      <div class="measure-feedback">
+        <details open>
+          <summary>实时落点</summary>
+          <div class="measure-readout">{{ measureLiveText }}</div>
+        </details>
+      </div>
+    </aside>
     <slot :anchor="anchor" />
     <TerrainPreviewDock v-model:bounds="bounds" :collapsed="thumbnailCollapsed" :loading="status === 'loading'" :active="active"
       @update:collapsed="$emit('update:thumbnailCollapsed', $event)" @load="loadTerrainFromDock" />
@@ -121,6 +238,19 @@ import { planTerrainVolumeEntries, resolveTerrainVolumeSkips } from '@/utils/ter
 import { loadModelSprite } from '@/utils/glbModelSprite.js'
 import { createAuvModel3D } from '@/utils/auvModel3d.js'
 import { moonLightDirection } from '@/utils/moonLight.js'
+import {
+  bearingDeg,
+  destination,
+  drapedLengthM,
+  formatArea,
+  formatDistance,
+  haversineM,
+  polygonAreaM2,
+  polylineLengthM,
+  polylineSpatialLengthM,
+  sampleGridElevation,
+  sampleProfile,
+} from '@/utils/terrainMeasure.js'
 import { TERRAIN_MAX_MESH_SEGMENTS } from '@/utils/terrainRendering.js'
 import UserMenu from '@/components/layout/UserMenu.vue'
 import TerrainPreviewDock from './TerrainPreviewDock.vue'
@@ -407,6 +537,76 @@ const terrainReceiver = computed(() => (
 const headingDeg = computed(() => ((camera.value.yaw * 180 / Math.PI) % 360 + 360) % 360)
 const headingLabel = computed(() => `${Math.round(headingDeg.value).toString().padStart(3, '0')}°`)
 const canvasSize = ref({ width: 0, height: 0 })
+
+/* ── 标绘与量测 ── */
+const measureCanvasEl = ref(null)
+const measureTool = ref('')
+const measureMode = ref('surface')
+const measureDepth = ref(1000)
+const measureNodes = ref([])
+const measureObjects = ref([])
+const measureShowProjection = ref(true)
+const measureProfile = ref([])
+const measurePanelOpen = ref(true)
+const measureTab = ref('draw')
+let measureSerial = 0
+const MEASURE_TABS = Object.freeze([
+  { id: 'draw', label: '地图标绘', icon: 'M4 20l4-1L20 7l-4-4L4 15zM13 6l4 4' },
+  { id: 'measure', label: '空间量测', icon: 'M3 16L16 3l5 5L8 21zM7 12l3 3M11 8l3 3M15 4l3 3' },
+  { id: 'objects', label: '对象管理', icon: 'M3 7l9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4' },
+  { id: 'profile', label: '地形剖面', icon: 'M3 3v18h18M5 15l4-5 4 4 3-8 5 4' },
+  { id: 'view', label: '场景设置', icon: 'M4 7h16M4 17h16M9 3v8M15 13v8' },
+  { id: 'files', label: '文件与操作', icon: 'M5 3h10l4 4v14H5zM14 3v5h5M8 15h8M12 11v8' },
+])
+const MEASURE_TITLES = Object.freeze({
+  draw: '地图标绘',
+  measure: '空间量测',
+  objects: '对象管理',
+  profile: '地形剖面',
+  view: '场景设置',
+  files: '文件与操作',
+})
+const MEASURE_DRAW_TOOLS = Object.freeze([
+  { id: 'point', label: '点', icon: 'M12 21s7-6 7-12a7 7 0 10-14 0c0 6 7 12 7 12zM12 9h.01' },
+  { id: 'line', label: '折线', icon: 'M4 19L10 5l10 8M2 19h4M8 5h4M18 13h4' },
+  { id: 'polygon', label: '多边形', icon: 'M4 17L7 4l11 2 3 12-11 3z' },
+  { id: 'rect', label: '矩形', icon: 'M4 5h16v14H4z' },
+  { id: 'circle', label: '圆形', icon: 'M12 3a9 9 0 100 18 9 9 0 000-18z' },
+])
+const MEASURE_SPACE_TOOLS = Object.freeze([
+  { id: 'distance', label: '水平距离', icon: 'M3 12h18M3 12l4-4M3 12l4 4M21 12l-4-4M21 12l-4 4' },
+  { id: 'space', label: '空间距离', icon: 'M4 20L20 4M4 14v6h6M14 4h6v6' },
+  { id: 'bottom', label: '贴底距离', icon: 'M3 17l5-7 5 4 7-8M3 20h18' },
+  { id: 'area', label: '水平面积', icon: 'M4 5h16v14H4zM8 9h8v6H8z' },
+  { id: 'depth', label: '水深', icon: 'M12 3v18M8 7l4-4 4 4M8 17l4 4 4-4' },
+  { id: 'bearing', label: '方位角', icon: 'M12 3a9 9 0 100 18 9 9 0 000-18zM15 8l-2 5-5 3 2-5z' },
+  { id: 'profile', label: '地形剖面', icon: 'M3 3v18h18M5 15l4-5 4 4 3-8 5 4' },
+  { id: 'coord', label: '坐标', icon: 'M12 3v18M3 12h18M12 7a5 5 0 100 10 5 5 0 000-10z' },
+])
+const MEASURE_TOOL_LABELS = Object.freeze(Object.fromEntries(
+  [...MEASURE_DRAW_TOOLS, ...MEASURE_SPACE_TOOLS].map(item => [item.id, item.label])
+))
+// 固定节点数的工具在落够点后自动完成；其余工具由“完成”按钮提交。
+const MEASURE_FIXED_COUNT = Object.freeze({
+  point: 1, coord: 1, depth: 1, rect: 2, circle: 2,
+  bearing: 2, distance: 2, space: 2, bottom: 2,
+})
+const MEASURE_MIN_COUNT = Object.freeze({ line: 2, polygon: 3, area: 3, profile: 2 })
+const measureMaxDepth = computed(() => Math.max(100, Math.round(Math.abs(Number(grid.value?.min) || 5000))))
+const measureLiveText = computed(() => computeMeasureReadout(measureTool.value, measureNodes.value))
+const measureProfilePolyline = computed(() => {
+  const points = measureProfile.value
+  if (points.length < 2) return ''
+  const maxDistance = Math.max(1, Number(points[points.length - 1].distanceM) || 1)
+  const elevations = points.map(point => Number(point.elevation) || 0)
+  const minElevation = Math.min(...elevations)
+  const span = Math.max(1, Math.max(...elevations) - minElevation)
+  return points.map((point) => {
+    const x = (Number(point.distanceM) || 0) / maxDistance * 280
+    const y = 96 - ((Number(point.elevation) || 0) - minElevation) / span * 88
+    return `${x.toFixed(1)},${y.toFixed(1)}`
+  }).join(' ')
+})
 
 const SCALE_STEPS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000]
 function formatScaleDistance(meters) {
@@ -800,6 +1000,7 @@ function draw() {
   drawRays()
   drawTrack()
   drawAuvMarkers()
+  drawMeasureOverlay()
 }
 
 function drawTrack() {
@@ -2045,8 +2246,347 @@ function onReceiverUpdate(patch) {
   })
 }
 
+function toggleMeasurePanel() {
+  measurePanelOpen.value = !measurePanelOpen.value
+}
+
+function openMeasureTab(id) {
+  measureTab.value = id
+  measurePanelOpen.value = true
+}
+
+function toggleMeasureTool(id) {
+  measureTool.value = measureTool.value === id ? '' : id
+  measureNodes.value = []
+  if (measureTool.value !== 'profile') measureProfile.value = []
+  if (canvasEl.value) canvasEl.value.style.cursor = measureTool.value ? 'crosshair' : ''
+  scheduleDraw()
+}
+
+function measureRectCorners(nodes) {
+  if (!Array.isArray(nodes) || nodes.length < 2) return Array.isArray(nodes) ? nodes.slice() : []
+  const [a, b] = nodes
+  const elev = Number(a.elev) || 0
+  return [
+    { lon: a.lon, lat: a.lat, elev, terrainElev: a.terrainElev },
+    { lon: b.lon, lat: a.lat, elev, terrainElev: a.terrainElev },
+    { lon: b.lon, lat: b.lat, elev, terrainElev: b.terrainElev },
+    { lon: a.lon, lat: b.lat, elev, terrainElev: b.terrainElev },
+  ]
+}
+
+function measureCirclePoints(nodes) {
+  if (!Array.isArray(nodes) || nodes.length < 2) return Array.isArray(nodes) ? nodes.slice() : []
+  const [center, edge] = nodes
+  const radius = haversineM(center, edge)
+  const startBearing = bearingDeg(center, edge)
+  const elev = Number(center.elev) || 0
+  const out = []
+  for (let i = 0; i < 96; i += 1) {
+    const p = destination(center.lon, center.lat, (startBearing + (i * 360) / 96) % 360, radius)
+    out.push({ lon: p.lon, lat: p.lat, elev, terrainElev: center.terrainElev })
+  }
+  return out
+}
+
+function measureOutlineNodes(tool, nodes) {
+  if (tool === 'rect') return measureRectCorners(nodes)
+  if (tool === 'circle') return measureCirclePoints(nodes)
+  return Array.isArray(nodes) ? nodes : []
+}
+
+function computeMeasureReadout(tool, nodes) {
+  if (!tool) return '请选择工具'
+  const list = Array.isArray(nodes) ? nodes : []
+  if (!list.length) return '在地形上左键落点'
+  const last = list[list.length - 1]
+  const waterDepth = Math.max(0, -(Number(last.terrainElev ?? last.elev) || 0))
+  if (tool === 'coord') {
+    return `经度 ${Number(last.lon).toFixed(5)}°\n纬度 ${Number(last.lat).toFixed(5)}°\n水深 ${waterDepth.toFixed(0)} m`
+  }
+  if (tool === 'depth') return `水深 ${waterDepth.toFixed(0)} m`
+  if (tool === 'point') return `经度 ${Number(last.lon).toFixed(5)}°\n纬度 ${Number(last.lat).toFixed(5)}°`
+  if (tool === 'distance') return list.length < 2 ? '继续落点…' : `水平距离 ${formatDistance(polylineLengthM(list))}`
+  if (tool === 'space') return list.length < 2 ? '继续落点…' : `空间距离 ${formatDistance(polylineSpatialLengthM(list))}`
+  if (tool === 'bottom') return list.length < 2 ? '继续落点…' : `贴底距离 ${formatDistance(drapedLengthM(list, grid.value))}`
+  if (tool === 'line') return list.length < 2 ? '继续落点…' : `长度 ${formatDistance(polylineLengthM(list))}`
+  if (tool === 'bearing') {
+    if (list.length < 2) return '继续落点…'
+    return `方位 ${bearingDeg(list[0], list[1]).toFixed(1)}°\n距离 ${formatDistance(haversineM(list[0], list[1]))}`
+  }
+  if (tool === 'area' || tool === 'polygon') {
+    if (list.length < 3) return '继续落点…'
+    return `面积 ${formatArea(polygonAreaM2(list))}\n周长 ${formatDistance(polylineLengthM([...list, list[0]]))}`
+  }
+  if (tool === 'rect') {
+    if (list.length < 2) return '继续落点…'
+    const corners = measureRectCorners(list)
+    return `面积 ${formatArea(polygonAreaM2(corners))}\n周长 ${formatDistance(polylineLengthM([...corners, corners[0]]))}`
+  }
+  if (tool === 'circle') {
+    if (list.length < 2) return '继续落点…'
+    const radius = haversineM(list[0], list[1])
+    return `半径 ${formatDistance(radius)}\n面积 ${formatArea(Math.PI * radius * radius)}`
+  }
+  if (tool === 'profile') {
+    const samples = measureProfile.value
+    if (!samples.length) return '继续落点…'
+    let minElevation = Infinity
+    let maxElevation = -Infinity
+    for (const sample of samples) {
+      minElevation = Math.min(minElevation, sample.elevation)
+      maxElevation = Math.max(maxElevation, sample.elevation)
+    }
+    return `剖面长 ${formatDistance(samples[samples.length - 1].distanceM)}\n高程 ${maxElevation.toFixed(0)} ~ ${minElevation.toFixed(0)} m`
+  }
+  return ''
+}
+
+function updateMeasureProfile(nodes) {
+  if (nodes.length < 2) { measureProfile.value = []; return }
+  measureProfile.value = sampleProfile(grid.value, nodes[0], nodes[nodes.length - 1], 180)
+}
+
+function addMeasureNodeAt(screenX, screenY) {
+  if (!measureTool.value || !lastScene) return
+  const picked = pickTerrainPoint(lastScene, screenX, screenY)
+  if (!picked) return
+  let elev = Number(picked.elevation) || 0
+  if (measureMode.value === 'surface') elev = 0
+  else if (measureMode.value === 'depth' || measureMode.value === 'space') {
+    elev = -Math.abs(Number(measureDepth.value) || 0)
+  }
+  const node = {
+    lon: Number(picked.lon),
+    lat: Number(picked.lat),
+    elev,
+    terrainElev: Number(picked.elevation),
+  }
+  const next = [...measureNodes.value, node]
+  measureNodes.value = next
+  if (measureTool.value === 'profile' && next.length >= 2) updateMeasureProfile(next)
+  const fixed = MEASURE_FIXED_COUNT[measureTool.value]
+  if (fixed && next.length >= fixed) finishMeasure()
+  else scheduleDraw()
+}
+
+function finishMeasure() {
+  const tool = measureTool.value
+  if (!tool) return
+  const nodes = measureNodes.value
+  const fixed = MEASURE_FIXED_COUNT[tool]
+  const minimum = MEASURE_MIN_COUNT[tool] || fixed || 1
+  const required = fixed || minimum
+  if (nodes.length < required) return
+  if (tool === 'profile') updateMeasureProfile(nodes)
+  const result = computeMeasureReadout(tool, nodes)
+  measureSerial += 1
+  const label = `${MEASURE_TOOL_LABELS[tool] || tool} · ${String(result).split('\n')[0]}`
+  measureObjects.value = [...measureObjects.value, {
+    id: measureSerial,
+    tool,
+    mode: measureMode.value,
+    nodes: nodes.map(node => ({ ...node })),
+    result,
+    label,
+  }]
+  measureNodes.value = []
+  scheduleDraw()
+}
+
+function undoMeasure() {
+  if (measureNodes.value.length) {
+    measureNodes.value = measureNodes.value.slice(0, -1)
+    if (measureTool.value === 'profile') updateMeasureProfile(measureNodes.value)
+  } else if (measureObjects.value.length) {
+    measureObjects.value = measureObjects.value.slice(0, -1)
+  }
+  scheduleDraw()
+}
+
+function cancelMeasure() {
+  measureNodes.value = []
+  if (measureTool.value === 'profile') measureProfile.value = []
+  scheduleDraw()
+}
+
+function clearMeasure() {
+  measureNodes.value = []
+  measureObjects.value = []
+  measureProfile.value = []
+  scheduleDraw()
+}
+
+function removeMeasureObject(id) {
+  measureObjects.value = measureObjects.value.filter(item => item.id !== id)
+  scheduleDraw()
+}
+
+function measureProjectedGeometry(tool, nodes, project) {
+  const list = measureOutlineNodes(tool, nodes)
+    .filter(node => node && Number.isFinite(Number(node.lon)) && Number.isFinite(Number(node.lat)))
+  if (!list.length) return null
+  const projected = list
+    .map(node => project(Number(node.lon), Number(node.lat), Number(node.elev) || 0))
+    .filter(point => point && Number.isFinite(point.x) && Number.isFinite(point.y))
+  if (!projected.length) return null
+  const closed = ['polygon', 'area', 'rect', 'circle'].includes(tool)
+  const lines = []
+  if (projected.length >= 2) {
+    lines.push(projected)
+    if (closed) lines.push([projected[projected.length - 1], projected[0]])
+  }
+  const cx = projected.reduce((sum, point) => sum + point.x, 0) / projected.length
+  const cy = projected.reduce((sum, point) => sum + point.y, 0) / projected.length
+  return { markers: projected, lines, labelPos: { x: cx, y: cy } }
+}
+
+function drawMeasureOverlay() {
+  const canvas = measureCanvasEl.value
+  if (!canvas || !props.active) return
+  const width = Number(canvasSize.value.width) || 0
+  const height = Number(canvasSize.value.height) || 0
+  if (!width || !height) return
+  const dpr = Math.min(2, globalThis.devicePixelRatio || 1)
+  if (canvas.width !== Math.round(width * dpr)) canvas.width = Math.round(width * dpr)
+  if (canvas.height !== Math.round(height * dpr)) canvas.height = Math.round(height * dpr)
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.clearRect(0, 0, width, height)
+  const project = lastScene?.project
+  if (typeof project !== 'function') return
+
+  const drawSet = (tool, nodes, done, label) => {
+    if (!Array.isArray(nodes) || !nodes.length) return
+    const geometry = measureProjectedGeometry(tool, nodes, project)
+    if (!geometry) return
+    if (measureShowProjection.value && measureMode.value !== 'bottom') {
+      ctx.save()
+      ctx.setLineDash([4, 4])
+      ctx.strokeStyle = 'rgba(110,244,200,0.32)'
+      ctx.lineWidth = 1
+      for (const node of nodes) {
+        const top = project(Number(node.lon), Number(node.lat), 0)
+        let bottomElevation = sampleGridElevation(grid.value, node.lon, node.lat)
+        if (!Number.isFinite(bottomElevation)) {
+          bottomElevation = Number(node.terrainElev ?? node.elev) || 0
+        }
+        const bottom = project(Number(node.lon), Number(node.lat), bottomElevation)
+        if (top && bottom && Number.isFinite(top.x) && Number.isFinite(bottom.x)) {
+          ctx.beginPath()
+          ctx.moveTo(top.x, top.y)
+          ctx.lineTo(bottom.x, bottom.y)
+          ctx.stroke()
+        }
+      }
+      ctx.restore()
+    }
+    const stroke = done ? '#ffd46b' : '#6ef4c8'
+    for (const segment of geometry.lines) {
+      ctx.beginPath()
+      ctx.strokeStyle = stroke
+      ctx.lineWidth = 1.6
+      ctx.lineJoin = 'round'
+      segment.forEach((point, index) => {
+        if (index) ctx.lineTo(point.x, point.y)
+        else ctx.moveTo(point.x, point.y)
+      })
+      ctx.stroke()
+    }
+    for (const point of geometry.markers) {
+      ctx.beginPath()
+      ctx.arc(point.x, point.y, 3.2, 0, Math.PI * 2)
+      ctx.fillStyle = done ? '#ffd46b' : '#0c1c2e'
+      ctx.fill()
+      ctx.lineWidth = 1.5
+      ctx.strokeStyle = stroke
+      ctx.stroke()
+    }
+    const text = String(label || '').split('\n')[0]
+    if (text) {
+      ctx.font = '11px Microsoft YaHei, sans-serif'
+      ctx.textAlign = 'center'
+      ctx.lineWidth = 3
+      ctx.strokeStyle = 'rgba(2,10,20,0.85)'
+      ctx.strokeText(text, geometry.labelPos.x, geometry.labelPos.y - 10)
+      ctx.fillStyle = done ? '#ffe9b0' : '#c9fff0'
+      ctx.fillText(text, geometry.labelPos.x, geometry.labelPos.y - 10)
+      ctx.textAlign = 'left'
+    }
+  }
+
+  for (const object of measureObjects.value) drawSet(object.tool, object.nodes, true, object.result)
+  drawSet(measureTool.value, measureNodes.value, false, computeMeasureReadout(measureTool.value, measureNodes.value))
+}
+
+function measureExportFeatures() {
+  return measureObjects.value.map((object) => {
+    const outline = measureOutlineNodes(object.tool, object.nodes)
+    const coords = outline.map(node => [Number(Number(node.lon).toFixed(6)), Number(Number(node.lat).toFixed(6))])
+    let geometry
+    if (['point', 'coord', 'depth'].includes(object.tool)) {
+      geometry = { type: 'Point', coordinates: coords[0] }
+    } else if (['polygon', 'area', 'rect', 'circle'].includes(object.tool)) {
+      geometry = { type: 'Polygon', coordinates: [[...coords, coords[0]]] }
+    } else {
+      geometry = { type: 'LineString', coordinates: coords }
+    }
+    return {
+      type: 'Feature',
+      properties: { tool: object.tool, mode: object.mode, result: object.result },
+      geometry,
+    }
+  })
+}
+
+function downloadMeasureFile(filename, text) {
+  try {
+    const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = filename
+    anchor.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1500)
+  } catch (err) {
+    console.warn('[量测导出]', err)
+  }
+}
+
+function exportMeasureJson() {
+  const payload = {
+    objects: measureObjects.value.map(object => ({
+      tool: object.tool,
+      mode: object.mode,
+      result: object.result,
+      nodes: object.nodes.map(node => ({ lon: node.lon, lat: node.lat, elev: node.elev })),
+    })),
+  }
+  downloadMeasureFile('terrain-measure.json', JSON.stringify(payload, null, 2))
+}
+
+function exportMeasureGeoJson() {
+  const payload = { type: 'FeatureCollection', features: measureExportFeatures() }
+  downloadMeasureFile('terrain-measure.geojson', JSON.stringify(payload, null, 2))
+}
+
 function onPointerDown(event) {
   if (!grid.value || (event.button !== 0 && event.button !== 2)) return
+  // 量测工具激活时：左键落点，不触发平移/取点等既有交互。
+  if (measureTool.value && event.button === 0) {
+    event.preventDefault()
+    canvasEl.value?.setPointerCapture?.(event.pointerId)
+    dragState = {
+      pointerId: event.pointerId,
+      mode: 'measure',
+      x: event.clientX,
+      y: event.clientY,
+      startedAt: performance.now(),
+      moved: false,
+    }
+    return
+  }
   const aisVessel = event.button === 0 ? pickAisMarker(event) : null
   if (aisVessel) {
     event.preventDefault()
@@ -2198,6 +2738,11 @@ function onPointerMove(event) {
           receiverAnchor.value = { x: projected.x, y: projected.y - 12 }
         }
       }
+    } else if (dragState.mode === 'measure') {
+      // 落点工具：按住拖动不做平移，仅记录是否发生过拖动。
+      hover.value = null
+      scheduleDraw()
+      return
     } else {
       camera.value = {
         ...camera.value,
@@ -2229,6 +2774,14 @@ function onPointerUp(event) {
   dragState = null
   settleInteraction()
   try { canvasEl.value?.releasePointerCapture?.(event.pointerId) } catch {}
+  if (mode === 'measure') {
+    if (canvasEl.value) canvasEl.value.style.cursor = measureTool.value ? 'crosshair' : ''
+    if (!moved && event.type !== 'pointercancel') {
+      const rect = canvasEl.value.getBoundingClientRect()
+      addMeasureNodeAt(event.clientX - rect.left, event.clientY - rect.top)
+    }
+    return
+  }
   if (mode === 'trackPoint') {
     // 单击（未移动）即选中该点并打开“调整参数”；拖动结束保持新位置。
     if (canvasEl.value) canvasEl.value.style.cursor = ''
@@ -2690,6 +3243,7 @@ onBeforeUnmount(() => {
 .ais-canvas { position: absolute; inset: 0 0 25px; z-index: 3; width: 100%; height: calc(100% - 25px); display: block; pointer-events: none; }
 .ais-dynamic-canvas { position: absolute; inset: 0 0 25px; z-index: 3; width: 100%; height: calc(100% - 25px); display: block; pointer-events: none; }
 .track-canvas { position: absolute; inset: 0 0 25px; z-index: 4; width: 100%; height: calc(100% - 25px); display: block; pointer-events: none; }
+.measure-canvas { position: absolute; inset: 0 0 25px; z-index: 5; width: 100%; height: calc(100% - 25px); display: block; pointer-events: none; }
 .auv-canvas { position: absolute; inset: 0 0 25px; z-index: 5; width: 100%; height: calc(100% - 25px); display: block; pointer-events: none; }
 .exaggeration-handle { position: absolute; z-index: 5; width: 18px; height: 96px; display: grid; place-items: center; padding: 0; color: #8fb8cc; border: 1px solid #345b72; border-radius: 9px; background: linear-gradient(#17364a, #0d2434); box-shadow: 0 2px 8px #00101d88; transform: translate(-50%, -50%); cursor: ns-resize; touch-action: none; }
 .exaggeration-handle span { font-size: 15px; line-height: 1; text-shadow: 0 1px 2px #00101d; }
@@ -2711,4 +3265,46 @@ onBeforeUnmount(() => {
 .terrain-source button:hover { border-color: #5c90b3; color: #dff6ff; }
 .terrain-source button.active { border-color: #00b7a4; background: #0d3a3c; color: #66ebda; }
 @keyframes pulse { to { opacity: .3; } }
+.measure-launch { position: absolute; right: 16px; top: 150px; z-index: 11; width: 52px; height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0; color: #65f0d2; border: 1px solid #218b84; border-radius: 8px; background: #0b1d2ef2; cursor: pointer; box-shadow: 0 8px 22px #00101d88; font-size: 9px; }
+.measure-launch:hover { background: #153b40; }
+.measure-panel { position: absolute; right: 16px; top: 150px; z-index: 11; width: 286px; max-width: calc(100% - 80px); height: 60%; min-height: 220px; max-height: calc(100% - 170px); display: flex; flex-direction: column; background: #0b1d2ef5; border: 1px solid #2b5570; border-radius: 8px; color: #b9d0e4; font: 11px/1.5 'Microsoft YaHei', sans-serif; box-shadow: 0 8px 22px #00101d88; overflow: hidden; }
+.measure-head { flex: none; height: 36px; display: flex; align-items: center; padding: 0 8px 0 12px; border-bottom: 1px solid #244052; }
+.measure-head h3 { margin: 0; flex: 1; font-size: 12px; font-weight: 600; color: #7bd9f3; }
+.measure-close { width: 26px; height: 26px; display: grid; place-items: center; padding: 0; color: #dc7181; border: 1px solid transparent; border-radius: 4px; background: transparent; cursor: pointer; font-size: 16px; line-height: 1; }
+.measure-close:hover { background: #2a1a23; }
+.measure-tabs { flex: none; display: flex; align-items: center; gap: 3px; padding: 4px 8px; border-bottom: 1px solid #244052; overflow-x: auto; }
+.measure-tabs button { width: 30px; height: 30px; flex: none; display: grid; place-items: center; padding: 0; color: #9bbdd3; border: 1px solid transparent; border-radius: 5px; background: transparent; cursor: pointer; }
+.measure-tabs button:hover { background: #173247; }
+.measure-tabs button[aria-pressed="true"] { background: #153b40; border-color: #218b84; color: #65f0d2; }
+.measure-ico { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.measure-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 10px 10px; }
+.measure-body details { padding: 0 0 8px; border-bottom: 1px solid #1d3446; }
+.measure-body details:last-of-type { border-bottom: 0; }
+.measure-body summary { display: flex; align-items: center; gap: 6px; padding: 9px 0 6px; color: #a9c6d2; font-size: 10px; font-weight: 600; cursor: pointer; list-style: none; }
+.measure-body summary::-webkit-details-marker { display: none; }
+.measure-body summary::before { content: ''; width: 5px; height: 5px; border-right: 1.5px solid #8fb3c6; border-bottom: 1.5px solid #8fb3c6; transform: rotate(-45deg); }
+.measure-body details[open] > summary::before { transform: rotate(45deg); }
+.measure-tool-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.measure-tool-grid button { min-height: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 4px 2px; color: #a9c6d2; border: 1px solid #26465c; border-radius: 5px; background: #12293a; font: 9px 'Microsoft YaHei', sans-serif; cursor: pointer; }
+.measure-tool-grid button:hover { border-color: #3b7289; background: #173247; }
+.measure-tool-grid button.active { color: #65f0d2; border-color: #218b84; background: #153b40; }
+.measure-grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.measure-grid3 button, .measure-wide { min-height: 28px; padding: 4px 3px; color: #a9c6d2; border: 1px solid #315267; border-radius: 4px; background: #12293a; font: 9px 'Microsoft YaHei', sans-serif; cursor: pointer; }
+.measure-grid3 button:hover, .measure-wide:hover { border-color: #3b7289; background: #173247; }
+.measure-wide { width: 100%; }
+.measure-select, .measure-depth-label input { width: 100%; height: 26px; padding: 0 6px; color: #d9edf6; border: 1px solid #2b5570; border-radius: 4px; background: #102b3d; outline: none; font: 9px ui-monospace, monospace; }
+.measure-depth-label { display: grid; gap: 4px; margin: 6px 0; color: #8da9bc; font-size: 9px; }
+.measure-range { width: 100%; margin: 2px 0; accent-color: #55d6df; }
+.measure-switch { display: flex; align-items: center; gap: 6px; margin: 7px 0; color: #9bbdd3; }
+.measure-feedback { flex: none; border-top: 1px solid #244052; padding: 0 10px 8px; }
+.measure-feedback details { border: 0; padding: 0; }
+.measure-feedback summary { padding: 8px 0 5px; }
+.measure-readout { padding: 6px 8px; border: 1px solid #294657; border-radius: 5px; background: #081c29; color: #d9edf6; white-space: pre-line; max-height: 120px; overflow: auto; }
+.measure-profile { width: 100%; height: 92px; margin: 4px 0; background: #081c29; border: 1px solid #294657; border-radius: 4px; }
+.measure-objects { display: grid; gap: 4px; }
+.measure-object { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 3px 5px; border: 1px solid #244052; border-radius: 4px; background: #0e2333; }
+.measure-object span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.measure-object button { width: 16px; height: 16px; flex: none; padding: 0; color: #dc7181; border: 0; background: none; cursor: pointer; }
+.measure-count { color: #65f0d2; }
+.measure-hint { margin: 6px 0 0; color: #6f8da0; font-size: 9px; line-height: 1.45; }
 </style>

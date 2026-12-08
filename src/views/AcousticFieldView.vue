@@ -3496,11 +3496,22 @@ function handleCurrentSliceClick() {
   }
   toggleTerrainSlice()
 }
-/** 参数卡片内「运行动态分析」：关闭卡片后按当前参数运行动态分析。 */
-function runDynamicFromSettings() {
+/** 参数卡片内「运行动态分析」：与胶囊运行一致，保持当前场景区域不变。 */
+async function runDynamicFromSettings() {
   if (loading.value) return
+  // 记录当前场景区域，运行结束后恢复，避免像仿真配置运行那样以声源为中心重设区域。
+  const sceneSelection = globeSelection.value ? { ...globeSelection.value } : null
+  const sceneToken = globeSelectionToken.value
+  const sceneBounds = terrainSceneBounds.value ? { ...terrainSceneBounds.value } : null
   closeStationPositionCard()
-  submitDynamicCalculation()
+  try {
+    // 直接就地运行动态分析，不走 submitDynamicCalculation 的区域/声源面板重置。
+    await runDynamicField({ preserveScene: true })
+  } finally {
+    if (sceneBounds) terrainSceneBounds.value = sceneBounds
+    if (sceneSelection) globeSelection.value = sceneSelection
+    globeSelectionToken.value = sceneToken
+  }
 }
 /** 地形上单击取点后，同步侧边栏「仿真配置」的经纬度。 */
 function dismissSignalPlaybackForFieldRun() {
@@ -10594,7 +10605,9 @@ function dynamicFramePortal(frame) {
  * 多个点位，首帧沿用普通三维声场的完整渲染流程，其余帧解码为体纹理缓存，
  * 之后由「动态分析」滑杆切换。
  */
-async function runDynamicField() {
+async function runDynamicField(options = {}) {
+  // preserveScene：参数面板就地运行，保持当前场景区域/时间不变，不套用首帧参数。
+  const preserveScene = options?.preserveScene === true
   if (loading.value) return
   const spec = buildDynamicValues(dynamicAnalysisControls)
   if (!spec.values.length) {
@@ -10630,7 +10643,8 @@ async function runDynamicField() {
     const frames = Array.isArray(business?.frames) ? business.frames : []
     if (!frames.length) throw new Error('连续声场接口未返回任何结果')
     // 用第一帧建立完整渲染上下文（bounds / 声源 / 工作区等），与普通运行一致。
-    dynamicFrameParams(frames[0], spec.axis)
+    // 参数面板就地运行时不回写首帧参数，避免时间/光照等改变当前场景外观。
+    if (!preserveScene) dynamicFrameParams(frames[0], spec.axis)
     await loadData({ response: dynamicFramePortal(frames[0]), regionType: calcParams.value.regionType })
     if (!raySourceData.value || !currentVolumeTexture) {
       throw new Error('连续声场首帧渲染失败')
