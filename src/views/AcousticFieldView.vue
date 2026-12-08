@@ -1,4 +1,4 @@
-<template>
+﻿<template>
   <div ref="rootEl" class="tl-volume-root" :class="{ 'module-open': sidebarOpen, 'terrain-mode': viewMode === 'terrain', 'terrain-leaving': terrainLeaving }">
     <div id="earthContainer" ref="cesiumContainer" class="cesium-container"></div>
 
@@ -1543,7 +1543,12 @@ import {
   SELECTED_VESSEL_MAX_RANGE_NM,
 } from '@/utils/vesselNoiseSimulation.js'
 import { signalExcessState } from '@/modules/acoustic/signalExcessState.js'
-import { signalExcessTrailState } from '@/modules/acoustic/signalExcessTrailState.js'
+import {
+  beginSignalExcessTrailTiming,
+  finishSignalExcessTrailTiming,
+  resetSignalExcessTrailTiming,
+  signalExcessTrailState,
+} from '@/modules/acoustic/signalExcessTrailState.js'
 import {
   beginComputeProgress,
   computeProgressState,
@@ -1629,6 +1634,7 @@ import {
   getEnvDataRoute,
   getEnvDataRegion,
   analyseEnvironmentNoise,
+  getComputeParallelConfig,
 } from '@/api/soundFieldApi.js'
 import { adapt3dRayResponseToAzimuths } from '@/utils/threeDRayAdapter.js'
 
@@ -1802,8 +1808,22 @@ const signalArrivalSpacingM = computed(() => {
   const meters = Math.round((Number.isFinite(nauticalMiles) ? nauticalMiles : 1) * 1852)
   return Math.max(1, Math.min(18520, meters || SIGNAL_ARRIVAL_WAYPOINT_SPACING_M))
 })
-/** 后端有四个独立声场进程；航迹点按四个一组提交，避免结果无限堆积在浏览器内存。 */
+/** 后端并行配置不可用时的回退并发数；正常按 /compute/parallel 返回值分批。 */
 const TRACK_FIELD_CONCURRENCY = 4
+const MAX_FRONTEND_PARALLEL_REQUESTS = 64
+
+async function resolveBackendConcurrency(key, fallback) {
+  try {
+    const parallel = await getComputeParallelConfig()
+    const count = Math.round(Number(parallel?.[key]))
+    if (Number.isFinite(count) && count > 0) {
+      return Math.max(1, Math.min(MAX_FRONTEND_PARALLEL_REQUESTS, count))
+    }
+  } catch (error) {
+    console.warn('[并行配置] 读取失败，使用前端回退并发数：', error?.message ?? error)
+  }
+  return fallback
+}
 const terrainRadiusKm = ref(DEFAULT_TERRAIN_SPAN_KM / 6)
 /** 历史声场与工作区声场共用同一套胶囊 / 垂直切面 / 动态声线数据。 */
 const runHistoryLayers = shallowRef([])
@@ -2329,8 +2349,10 @@ async function computeSignalExcessSlices(specs, originalParams, runId) {
   const layers = []
   let completed = 0
   let failures = 0
-  // 与后端 8 进程池一一对齐；每个后端进程内部再使用 2 个方位线程。
-  const concurrency = 8
+  // 与后端专用进程池一一对齐；每个后端进程内部再使用 2 个方位线程。
+  const concurrency = await resolveBackendConcurrency('signal_excess_slice_process_count', 8)
+  const activeParallel = Math.min(concurrency, total)
+  signalExcessTrailState.message = `正在按 1 海里计算垂直航线切面（0/${total}，并行 ${activeParallel} 个任务）…`
   for (let start = 0; start < total; start += concurrency) {
     if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) return null
     const batch = specs.slice(start, start + concurrency)
@@ -2381,7 +2403,7 @@ async function computeSignalExcessSlices(specs, originalParams, runId) {
     completed += batch.length
     if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) return null
     signalExcessTrailState.progress = Math.round(completed / Math.max(1, total) * 100)
-    signalExcessTrailState.message = `正在按 1 海里计算垂直航线切面（${completed}/${total}）…`
+    signalExcessTrailState.message = `正在按 1 海里计算垂直航线切面（${completed}/${total}，并行 ${activeParallel} 个任务）…`
     if (failures === completed) {
       throw results.find(result => result.status === 'rejected')?.reason
         || new Error('1 海里切面计算失败')
@@ -2469,11 +2491,13 @@ function stopSignalExcessTrailSimulation(message = '已停止，当前留迹已�
   signalExcessTrailRaf = 0
   signalExcessSliceRunId += 1
   if (signalExcessTrailState.running) signalExcessTrailState.message = message
+  finishSignalExcessTrailTiming(message)
   signalExcessTrailState.running = false
 }
 
 function clearSignalExcessTrailSimulation() {
   stopSignalExcessTrailSimulation('')
+  resetSignalExcessTrailTiming()
   signalExcessTrailLayers.value = []
   signalExcessSliceLayers.value = []
   signalExcessTrailRouteIds.value = []
@@ -2504,6 +2528,7 @@ async function startSignalExcessTrailSimulation() {
   const runId = signalExcessSliceRunId
   const originalParams = JSON.parse(JSON.stringify(calcParams.value))
   signalExcessTrailState.running = true
+  beginSignalExcessTrailTiming()
   signalExcessTrailState.error = ''
   signalExcessTrailState.retainedCount = 0
   signalExcessTrailState.progress = 0
@@ -2550,6 +2575,7 @@ async function startSignalExcessTrailSimulation() {
       signalExcessTrailState.retainedCount = segments.length
       signalExcessTrailState.running = false
       signalExcessTrailState.message = `仿真完成：已合并为 ${segments.length} 个连续留迹段`
+      finishSignalExcessTrailTiming(signalExcessTrailState.message)
       return
     }
     signalExcessTrailState.message = '正在平移切面…'
@@ -2565,10 +2591,12 @@ async function startSignalExcessTrailSimulation() {
     signalExcessTrailState.retainedCount = segments.length
     signalExcessTrailState.running = false
     signalExcessTrailState.message = `仿真完成：${segments.length} 个连续留迹段`
+    finishSignalExcessTrailTiming(signalExcessTrailState.message)
   } catch (error) {
     if (runId !== signalExcessSliceRunId) return
     signalExcessTrailState.running = false
     signalExcessTrailState.error = error?.message || String(error)
+    finishSignalExcessTrailTiming('仿真中断')
   }
 }
 
@@ -3627,12 +3655,14 @@ function trackPointCalculationParams(base, point, params, centerFrequencyHz) {
   return target
 }
 
-/** 一条航线的声场计算频率：优先本航线中心频率，缺省回退侧栏中心频率。 */
+/** 航线频率在创建时取仿真配置运行频率，创建后由该航线独立保存。 */
 function routeCenterFrequencyHz(route) {
   const value = Number(route?.signal?.centerFrequencyHz)
   if (Number.isFinite(value) && value > 0) return value
+  const simulationFrequency = Number(simulationControls.frequency)
+  if (Number.isFinite(simulationFrequency) && simulationFrequency > 0) return simulationFrequency
   const fallback = Number(signalTransmissionControls.centerFrequencyHz)
-  return Number.isFinite(fallback) && fallback > 0 ? fallback : 10000
+  return Number.isFinite(fallback) && fallback > 0 ? fallback : 200
 }
 
 function trackPointJobLabel(job) {
@@ -3707,9 +3737,10 @@ async function runTrackPointFields() {
       percent: 0,
       message: trackFieldRunState.message,
     })
-    for (let batchStart = 0; batchStart < total; batchStart += TRACK_FIELD_CONCURRENCY) {
+    const concurrency = await resolveBackendConcurrency('acoustic_process_count', TRACK_FIELD_CONCURRENCY)
+    for (let batchStart = 0; batchStart < total; batchStart += concurrency) {
       if (computeProgressState.stopRequested) break
-      const batch = jobs.slice(batchStart, batchStart + TRACK_FIELD_CONCURRENCY)
+      const batch = jobs.slice(batchStart, batchStart + concurrency)
       const batchEnd = batchStart + batch.length
       trackFieldRunState.message = `并行计算航迹点 ${batchStart + 1}–${batchEnd}/${total}…`
       const results = await Promise.allSettled(
@@ -4364,7 +4395,7 @@ const liveSignalSourceProfile = computed(() => {
   const centerFrequencyHz = Math.max(1,
     Number(routeSignal.centerFrequencyHz)
       || Number(signalTransmissionControls.centerFrequencyHz)
-      || 10000)
+      || 200)
   const sourceLevelDb = Number(routeSignal.sourceLevelDb)
     || Number(signalTransmissionControls.sourceLevelDb)
     || 105
@@ -4812,8 +4843,8 @@ const calcParams = ref({
   grazingAngleMin: -25,
   grazingAngleMax: 25,
   range: 10,
-  minFreq: 100,
-  maxFreq: 100,
+  minFreq: 200,
+  maxFreq: 200,
   model: 'bellhop',
   sector: 4,
   azimuth: 0,
@@ -5504,7 +5535,7 @@ const soundProfileRunDefaults = computed(() => {
     coordX: Number(profileSourceLon.value),
     coordY: Number(profileSourceLat.value),
     srcDepth: Number(base?.srcDepth),
-    frequency: Number.isFinite(frequency) ? frequency : 100,
+    frequency: Number.isFinite(frequency) ? frequency : 200,
     range: Number(base?.range),
     grazingAngleMin: Number(base?.grazingAngleMin),
     grazingAngleMax: Number(base?.grazingAngleMax),
@@ -5522,7 +5553,7 @@ function soundProfileRunParamsForWindow(window) {
     coordX: Number(source?.lon ?? source?.sourceLon ?? profileSourceLon.value),
     coordY: Number(source?.lat ?? source?.sourceLat ?? profileSourceLat.value),
     srcDepth: Number(source?.depth ?? source?.depth_m ?? source?.sourceDepthM ?? base?.srcDepth),
-    frequency: Number.isFinite(frequency) ? frequency : 100,
+    frequency: Number.isFinite(frequency) ? frequency : 200,
     range: Number(base?.range),
     grazingAngleMin: Number(base?.grazingAngleMin),
     grazingAngleMax: Number(base?.grazingAngleMax),
@@ -6895,8 +6926,8 @@ function resetParameters() {
     grazingAngleMin: -45,
     grazingAngleMax: 45,
     range: 39.6,
-    minFreq: 100,
-    maxFreq: 100,
+    minFreq: 200,
+    maxFreq: 200,
     model: 'bellhop',
     sector: 4,
     azimuth: 0,
@@ -8837,7 +8868,7 @@ async function startSignalRouteFieldPlayback(result) {
   // AIS 航迹没有手工中心频率，继续使用其噪声谱的参考频率。
   vesselPlaybackSignalFrequencyHz.value = selectedAisVessel.value
     ? 0
-    : Math.max(1, Number(primary.centerFrequencyHz) || Number(result?.centerFrequencyHz) || 10000)
+    : Math.max(1, Number(primary.centerFrequencyHz) || Number(result?.centerFrequencyHz) || 200)
   const reusedFieldCount = primeSignalWaypointFieldCache(
     primarySamples,
     receiverArrayMarker.value,

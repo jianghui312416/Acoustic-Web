@@ -54,7 +54,7 @@
         </label>
         <label>
           <span>中心频率 (Hz)</span>
-          <input v-model="signalDraft.centerFrequencyHz" type="number" min="1" step="1" @change="updateSignalNumber('centerFrequencyHz', $event, 1, 1000000)" />
+          <input v-model="signalDraft.centerFrequencyHz" type="number" min="1" step="1" title="本航线中心频率；创建航线时默认取仿真配置的运行频率" @change="updateSignalNumber('centerFrequencyHz', $event, 1, 1000000)" />
         </label>
         <label v-if="point.routeSignal.signalType === 'lfm'">
           <span>信号带宽 (Hz)</span>
@@ -153,6 +153,13 @@ watch(
   () => `${props.point.routeId || ''}:${pointIndex.value}`,
   syncInputDrafts,
   { immediate: true },
+)
+watch(
+  () => props.point.routeSignal?.centerFrequencyHz,
+  (value) => {
+    const frequency = Number(value)
+    if (Number.isFinite(frequency) && frequency > 0) signalDraft.centerFrequencyHz = frequency
+  },
 )
 const routeLabel = computed(() => (
   routeIndex.value >= 0

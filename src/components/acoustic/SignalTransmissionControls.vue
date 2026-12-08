@@ -705,7 +705,7 @@ const sourceWaveformComponents = computed(() => {
     }))
   }
   // 手工航线的实际发射频率使用中心频率，不再使用兼容字段 frequenciesHz。
-  const centerFrequency = Math.max(1, Number(state.centerFrequencyHz) || 10000)
+  const centerFrequency = Math.max(1, Number(state.centerFrequencyHz) || 200)
   const frequencies = [centerFrequency]
   const sourceLevel = Number(state.sourceLevelDb) || 0
   const bandLevel = sourceLevel - 10 * Math.log10(Math.max(1, frequencies.length))

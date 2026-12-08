@@ -16,7 +16,56 @@ export const signalExcessTrailState = reactive({
   clearToken: 0,
   message: '',
   error: '',
+  startedAt: 0,
+  elapsedMs: 0,
+  lastElapsedMs: 0,
+  lastCompletedAt: 0,
+  lastMessage: '',
 })
+
+let trailElapsedTimer = 0
+
+function syncTrailElapsed() {
+  if (!signalExcessTrailState.running || !signalExcessTrailState.startedAt) return
+  signalExcessTrailState.elapsedMs = Math.max(
+    0,
+    Date.now() - signalExcessTrailState.startedAt,
+  )
+}
+
+export function beginSignalExcessTrailTiming() {
+  clearInterval(trailElapsedTimer)
+  signalExcessTrailState.startedAt = Date.now()
+  signalExcessTrailState.elapsedMs = 0
+  signalExcessTrailState.lastElapsedMs = 0
+  signalExcessTrailState.lastCompletedAt = 0
+  signalExcessTrailState.lastMessage = ''
+  trailElapsedTimer = setInterval(syncTrailElapsed, 250)
+}
+
+export function finishSignalExcessTrailTiming(message = '') {
+  if (!signalExcessTrailState.startedAt) return
+  signalExcessTrailState.elapsedMs = Math.max(
+    0,
+    Date.now() - signalExcessTrailState.startedAt,
+  )
+  signalExcessTrailState.lastElapsedMs = signalExcessTrailState.elapsedMs
+  signalExcessTrailState.lastCompletedAt = Date.now()
+  signalExcessTrailState.lastMessage = message || signalExcessTrailState.message || '仿真完成'
+  signalExcessTrailState.startedAt = 0
+  clearInterval(trailElapsedTimer)
+  trailElapsedTimer = 0
+}
+
+export function resetSignalExcessTrailTiming() {
+  clearInterval(trailElapsedTimer)
+  trailElapsedTimer = 0
+  signalExcessTrailState.startedAt = 0
+  signalExcessTrailState.elapsedMs = 0
+  signalExcessTrailState.lastElapsedMs = 0
+  signalExcessTrailState.lastCompletedAt = 0
+  signalExcessTrailState.lastMessage = ''
+}
 
 export function requestSignalExcessTrail() {
   if (signalExcessTrailState.running) {

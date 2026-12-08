@@ -13,7 +13,7 @@ export const signalTransmissionControls = reactive({
   signalType: 'cw',
   chirpDirection: 'up',
   transmitMode: 'periodic',
-  centerFrequencyHz: 10000,
+  centerFrequencyHz: 200,
   bandwidthHz: 2000,
   pulseWidthMs: 1000,
   pulseRepetitionMs: 1000,
@@ -131,7 +131,7 @@ export function normalizeSignalTransmissionControls(controls = signalTransmissio
   controls.signalType = SIGNAL_TYPES.includes(controls.signalType) ? controls.signalType : 'cw'
   controls.chirpDirection = controls.chirpDirection === 'down' ? 'down' : 'up'
   controls.transmitMode = TRANSMIT_MODES.includes(controls.transmitMode) ? controls.transmitMode : 'periodic'
-  controls.centerFrequencyHz = Number.isFinite(centerFrequency) ? Math.max(1, centerFrequency) : 10000
+  controls.centerFrequencyHz = Number.isFinite(centerFrequency) ? Math.max(1, centerFrequency) : 200
   controls.bandwidthHz = Number.isFinite(bandwidth) ? Math.max(0, bandwidth) : 2000
   controls.pulseWidthMs = Number.isFinite(pulseWidth) ? Math.max(0.01, pulseWidth) : 1000
   const safePulseWidth = controls.pulseWidthMs

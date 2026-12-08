@@ -98,6 +98,10 @@
         <div v-if="trail.running || trail.retainedCount" class="se-trail-progress"><i :style="{ width: `${trail.progress}%` }"></i></div>
         <p v-if="trail.error" class="se-hint">{{ trail.error }}</p>
         <p v-else-if="trail.message" class="se-trail-message">{{ trail.message }}</p>
+        <p v-if="trail.running || trail.lastCompletedAt" class="se-trail-time">
+          <template v-if="trail.running">总耗时 {{ formatRunDuration(trail.elapsedMs) }}</template>
+          <template v-else>总耗时 {{ formatRunDuration(trail.lastElapsedMs) }} · {{ formatRunAge(trail.lastCompletedAt, trailNow) }}</template>
+        </p>
       </div>
 
       <p class="se-note">SE = SL − TL − NL − DT + AG · NL {{ noiseLevelText }} dB</p>
@@ -108,7 +112,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { signalExcessState as state } from '@/modules/acoustic/signalExcessState.js'
 import {
   clearSignalExcessTrail,
@@ -120,6 +124,7 @@ import {
 } from '@/modules/weather/weatherNoiseStore.js'
 import { formatForecastTime } from '@/utils/weatherNoiseForecast.js'
 import { buildDetectionClassGradient, SIGNAL_EXCESS_COLOR_STOPS } from '@/utils/signalExcess.js'
+import { formatRunAge, formatRunDuration } from '@/utils/runTiming.js'
 import {
   contrastedVolumeColorStops,
   volumeRenderingControls,
@@ -213,12 +218,22 @@ function normalizeDisplayRange() {
   state[maxKey] = max
 }
 
+const trailNow = ref(Date.now())
+let trailAgeTimer = 0
+
 onMounted(() => {
   restoreDbRangeValue('dbMin')
   restoreDbRangeValue('dbMax')
   restoreDbRangeValue('pdMin')
   restoreDbRangeValue('pdMax')
   normalizeDisplayRange()
+  trailAgeTimer = window.setInterval(() => {
+    trailNow.value = Date.now()
+  }, 30000)
+})
+
+onBeforeUnmount(() => {
+  window.clearInterval(trailAgeTimer)
 })
 
 function selectTarget(target) {
@@ -280,6 +295,7 @@ function selectTarget(target) {
 .se-trail { margin-top:8px; padding-top:2px; border-top:1px solid #1c3448; }
 .se-trail .se-section { margin-top:5px; border-top:0; }
 .se-trail-summary,.se-trail-message { margin:4px 1px; color:#7899aa; font-size:8px; line-height:1.45; }
+.se-trail-time { margin:2px 1px 4px; color:#8fc3d6; font:8px ui-monospace, monospace; }
 .se-trail-actions { display:grid; grid-template-columns:1fr 52px; gap:5px; }
 .se-trail-actions button { height:26px; color:#a9cad9; border:1px solid #2e6078; border-radius:5px; background:#132c40; font-size:9px; cursor:pointer; }
 .se-trail-actions button:disabled { opacity:.4; cursor:not-allowed; }

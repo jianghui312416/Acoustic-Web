@@ -62,7 +62,7 @@ function resolveMeta(params = {}) {
   const mode = params.transmitMode || 'periodic'
   const envelope = params.pulseEnvelope || 'tukey'
   const direction = params.chirpDirection === 'down' ? 'down' : 'up'
-  const centerHz = Math.max(1, Number(params.centerFrequencyHz) || 10000)
+  const centerHz = Math.max(1, Number(params.centerFrequencyHz) || 200)
   // 带宽只属于 LFM；CW 预览不再显示/使用带宽。
   const bandwidth = signalType === 'lfm'
     ? Math.min(Math.max(0, Number(params.bandwidthHz) || 0), 1.8 * centerHz)

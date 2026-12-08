@@ -1,4 +1,4 @@
-import { reactive } from 'vue'
+﻿import { reactive } from 'vue'
 import { postJson } from '@/api/httpClient.js'
 
 /** 仿真配置面板底部的当前计算进度与取消状态。 */
@@ -11,6 +11,10 @@ export const computeProgressState = reactive({
   stopRequested: false,
   startedAt: 0,
   elapsedMs: 0,
+  lastLabel: '',
+  lastMessage: '',
+  lastElapsedMs: 0,
+  lastCompletedAt: 0,
   runId: 0,
 })
 
@@ -19,15 +23,6 @@ let elapsedTimer = 0
 function syncElapsed() {
   if (!computeProgressState.active) return
   computeProgressState.elapsedMs = Math.max(0, Date.now() - computeProgressState.startedAt)
-}
-
-export function formatComputeElapsed(ms) {
-  const total = Math.max(0, Math.floor(Number(ms) / 1000) || 0)
-  const hours = Math.floor(total / 3600)
-  const minutes = Math.floor((total % 3600) / 60)
-  const seconds = total % 60
-  const pad = value => String(value).padStart(2, '0')
-  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`
 }
 
 export function beginComputeProgress(options = {}) {
@@ -44,6 +39,10 @@ export function beginComputeProgress(options = {}) {
   computeProgressState.stopRequested = false
   computeProgressState.startedAt = Date.now()
   computeProgressState.elapsedMs = 0
+  computeProgressState.lastCompletedAt = 0
+  computeProgressState.lastElapsedMs = 0
+  computeProgressState.lastLabel = ''
+  computeProgressState.lastMessage = ''
   elapsedTimer = setInterval(syncElapsed, 250)
 }
 
@@ -62,6 +61,11 @@ export function updateComputeProgress(patch = {}) {
 export function finishComputeProgress(message = '') {
   if (computeProgressState.startedAt) {
     computeProgressState.elapsedMs = Math.max(0, Date.now() - computeProgressState.startedAt)
+    computeProgressState.lastElapsedMs = computeProgressState.elapsedMs
+    computeProgressState.lastLabel = computeProgressState.label
+    computeProgressState.lastMessage = message || computeProgressState.message || '计算完成'
+    computeProgressState.lastCompletedAt = Date.now()
+    computeProgressState.startedAt = 0
   }
   clearInterval(elapsedTimer)
   elapsedTimer = 0
@@ -70,6 +74,13 @@ export function finishComputeProgress(message = '') {
   computeProgressState.stopRequested = false
   computeProgressState.percent = null
   if (message) computeProgressState.message = message
+}
+
+export function dismissComputeProgress() {
+  computeProgressState.lastCompletedAt = 0
+  computeProgressState.lastElapsedMs = 0
+  computeProgressState.lastLabel = ''
+  computeProgressState.lastMessage = ''
 }
 
 export async function stopComputeProgress() {

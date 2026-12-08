@@ -218,6 +218,13 @@ export function portalPluginForModel(model, dimension, ice = false) {
   return { sn: portal[0], plugin: portal[1] }
 }
 
+/** 读取后端当前生效的进程/线程并行配置。 */
+export async function getComputeParallelConfig() {
+  const { response, data } = await getJson('/compute/parallel', { timeoutMs: 5000 })
+  if (!response.ok || !data) throw new Error('并行配置读取失败')
+  return data
+}
+
 /** 按所选模型调用二维传播损失接口。RAM/Kraken 与 Bellhop 返回相同标准 TL 结构。 */
 export function analyse2dTLRDByModel(params, model = 'bellhop', ice = false) {
   const { sn, plugin } = portalPluginForModel(model, '2d', ice)

@@ -1,7 +1,14 @@
 import { computed, reactive, watch } from 'vue'
 import { signalTransmissionControls } from './signalTransmissionControls.js'
+import { simulationControls } from './simulationControls.js'
 
 const DOUBLE_CLICK_DUPLICATE_MS = 600
+const DEFAULT_SOUND_FREQUENCY_HZ = 200
+
+function normalizedSoundFrequency(value) {
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? number : DEFAULT_SOUND_FREQUENCY_HZ
+}
 
 let routeSeq = 0
 
@@ -81,14 +88,21 @@ export const trackFieldRunState = reactive({
 
 function defaultTrackPointParams() {
   const speed = Number(signalTransmissionControls.vesselSpeedKn)
+  const number = (value, fallback) => {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : fallback
+  }
+  const model = ['bellhop', 'ram', 'kraken'].includes(simulationControls.model)
+    ? simulationControls.model
+    : 'bellhop'
   return {
-    sourceDepthM: 150,
-    rangeNm: 10,
-    grazingAngleMin: -25,
-    grazingAngleMax: 25,
-    lineCount: 10,
-    sector: 4,
-    model: 'bellhop',
+    sourceDepthM: Math.max(0, number(simulationControls.srcDepth, 150)),
+    rangeNm: Math.max(0.1, number(simulationControls.range, 10)),
+    grazingAngleMin: number(simulationControls.grazingAngleMin, -25),
+    grazingAngleMax: number(simulationControls.grazingAngleMax, 25),
+    lineCount: Math.max(0, Math.round(number(simulationControls.lineCount, 10))),
+    sector: Math.max(1, Math.min(360, Math.round(number(simulationControls.sector, 4)))),
+    model,
     // 航速作用在该点之后的航段；第一段用此时填写的航速。
     speedKn: Number.isFinite(speed) && speed > 0 ? speed : 20,
   }
@@ -116,14 +130,14 @@ function baseRouteSignal() {
     signalType: signalTransmissionControls.signalType || 'cw',
     chirpDirection: signalTransmissionControls.chirpDirection === 'down' ? 'down' : 'up',
     transmitMode: signalTransmissionControls.transmitMode === 'single' ? 'single' : 'periodic',
-    centerFrequencyHz: Number(signalTransmissionControls.centerFrequencyHz) || 10000,
+    centerFrequencyHz: normalizedSoundFrequency(simulationControls.frequency),
     bandwidthHz: Number(signalTransmissionControls.bandwidthHz) || 2000,
     pulseWidthMs: Number(signalTransmissionControls.pulseWidthMs) || 1000,
     pulseRepetitionMs: Number(signalTransmissionControls.pulseRepetitionMs) || 1000,
   }
 }
 
-/** 每条航线独立的发射信号参数（缺省继承侧栏当前值）。 */
+/** 每条航线独立的发射信号参数；中心频率在创建时取仿真配置运行频率。 */
 export function normalizeRouteSignal(signal) {
   const base = baseRouteSignal()
   const merged = { ...base, ...(signal && typeof signal === 'object' ? signal : {}) }
@@ -186,10 +200,23 @@ export function selectTrackRoute(routeId) {
   return true
 }
 
+/** 打开航迹点选择时，把当前仿真配置的运行频率填入尚未完成的航线。 */
+function applySimulationDefaultsToRoute(route) {
+  if (!route || route.finished || !route.signal || typeof route.signal !== 'object') return
+  const frequency = normalizedSoundFrequency(simulationControls.frequency)
+  if (Number(route.signal.centerFrequencyHz) === frequency) return
+  route.signal.centerFrequencyHz = frequency
+  trackPointState.revision += 1
+}
+
 /** 保证存在一条可继续落点的航线；当前航线已完成时自动新建。 */
 export function ensureDrawingTrackRoute() {
   const route = activeTrackRoute()
-  if (route && !route.finished) return route.id
+  if (route && !route.finished) {
+    // 仅对尚未落点的航线自动填入仿真配置；已选航迹点保持不变。
+    if (!route.points.length) applySimulationDefaultsToRoute(route)
+    return route.id
+  }
   return createTrackRoute()
 }
 
@@ -319,6 +346,8 @@ export function resetTrackPoints() {
 export function addTrackPoint(point, now = Date.now(), params = null) {
   const route = activeTrackRoute()
   if (!route || route.finished) return false
+  // 第一个点落下时再对齐一次，覆盖“先打开选择、后修改仿真配置”的情况。
+  if (!route.points.length) applySimulationDefaultsToRoute(route)
   const lon = finiteNumber(point?.lon)
   const lat = finiteNumber(point?.lat)
   if (lon === null || lat === null) return false
@@ -486,7 +515,7 @@ export function clearTrackPoints() {
 }
 
 // 侧栏“信号类型/脉宽/带宽”等是当前目标的发射波形设置。它只同步到当前
-// 航线，方便直接切换 CW/LFM；中心频率仍由每条航线独立维护。
+// 航线，方便直接切换 CW/LFM；中心频率统一由仿真配置的运行频率决定。
 watch(
   () => [
     signalTransmissionControls.signalType,
@@ -512,3 +541,5 @@ watch(
   },
   { flush: 'sync' },
 )
+
+

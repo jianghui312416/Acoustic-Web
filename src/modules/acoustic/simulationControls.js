@@ -55,7 +55,7 @@ export const simulationControls = reactive({
   coordX: 116,
   coordY: 16,
   srcDepth: 150,
-  frequency: 100,
+  frequency: 200,
   grazingAngleMin: -25,
   grazingAngleMax: 25,
   range: 10,
@@ -83,7 +83,7 @@ export function clampSimulationControls(controls = simulationControls) {
   controls.coordX = clamp(controls.coordX, -180, 180, 0)
   controls.coordY = clamp(controls.coordY, -90, 90, 0)
   controls.srcDepth = clamp(controls.srcDepth, 0, 20000, 0)
-  controls.frequency = clamp(controls.frequency, 1, 1000000, 100)
+  controls.frequency = clamp(controls.frequency, 1, 1000000, 200)
   controls.grazingAngleMin = clamp(controls.grazingAngleMin, -90, 90, -45)
   controls.grazingAngleMax = clamp(controls.grazingAngleMax, -90, 90, 45)
   controls.range = clamp(controls.range, 0.1, 20000, 39.6)

@@ -451,7 +451,7 @@
                 <input v-model.number="simulation.sector" type="number" step="1" min="1" max="360" @change="normalizeSimulationControls" />
               </label>
               <label>
-                <span>声线条数</span>
+                <span>声线条数（仅声线显示）</span>
                 <input v-model.number="simulation.lineCount" type="number" step="1" min="0" @change="normalizeSimulationControls" />
               </label>
             </div>
@@ -477,34 +477,53 @@
               {{ runSimulationLabel }}
             </button>
 
-            <div v-if="computeProgressState.active" class="simulation-progress">
-              <div class="simulation-progress-head">
-                <span>{{ computeProgressState.label }}</span>
-                <span class="simulation-progress-meta">
-                  <b v-if="computeProgressState.percent != null">{{ computeProgressState.percent }}%</b>
-                  <b v-else>计算中</b>
-                  <i class="simulation-progress-time">{{ formatComputeElapsed(computeProgressState.elapsedMs) }}</i>
-                </span>
-              </div>
-              <div
-                class="simulation-progress-track"
-                :class="{ indeterminate: computeProgressState.percent == null }"
-              >
-                <span
-                  :style="computeProgressState.percent != null
-                    ? { width: `${computeProgressState.percent}%` }
-                    : {}"
-                ></span>
-              </div>
-              <p class="simulation-progress-message">{{ computeProgressState.message }}</p>
-              <button
-                type="button"
-                class="simulation-stop-button"
-                :disabled="computeProgressState.stopping"
-                @click="stopComputeProgress"
-              >
-                {{ computeProgressState.stopping ? '正在停止…' : '停止计算' }}
-              </button>
+            <div
+              v-if="computeProgressState.active || computeProgressState.lastCompletedAt"
+              class="simulation-progress"
+            >
+              <template v-if="computeProgressState.active">
+                <div class="simulation-progress-head">
+                  <span>{{ computeProgressState.label }}</span>
+                  <span class="simulation-progress-meta">
+                    <b v-if="computeProgressState.percent != null">{{ computeProgressState.percent }}%</b>
+                    <b v-else>计算中</b>
+                    <i class="simulation-progress-time">{{ formatRunDuration(computeProgressState.elapsedMs) }}</i>
+                  </span>
+                </div>
+                <div
+                  class="simulation-progress-track"
+                  :class="{ indeterminate: computeProgressState.percent == null }"
+                >
+                  <span
+                    :style="computeProgressState.percent != null
+                      ? { width: `${computeProgressState.percent}%` }
+                      : {}"
+                  ></span>
+                </div>
+                <p class="simulation-progress-message">{{ computeProgressState.message }}</p>
+                <button
+                  type="button"
+                  class="simulation-stop-button"
+                  :disabled="computeProgressState.stopping"
+                  @click="stopComputeProgress"
+                >
+                  {{ computeProgressState.stopping ? '正在停止…' : '停止计算' }}
+                </button>
+              </template>
+              <template v-else>
+                <div class="simulation-progress-head">
+                  <span>{{ computeProgressState.lastLabel }}</span>
+                  <span class="simulation-progress-meta">
+                    <b>已完成</b>
+                    <i class="simulation-progress-time">总耗时 {{ formatRunDuration(computeProgressState.lastElapsedMs) }}</i>
+                  </span>
+                </div>
+                <p class="simulation-progress-message">{{ computeProgressState.lastMessage }}</p>
+                <div class="simulation-progress-completed">
+                  <span>{{ formatRunAge(computeProgressState.lastCompletedAt, progressNow) }}</span>
+                  <button type="button" @click="dismissComputeProgress">清除</button>
+                </div>
+              </template>
             </div>
           </div>
         </section>
@@ -667,7 +686,8 @@ import {
 } from '@/modules/acoustic/simulationControls.js'
 import { rayFlowTimelinePositionMs, seekRayFlowClock } from '@/utils/rayFlowClock.js'
 import { deleteAcousticJob } from '@/api/jobWorkspaceApi.js'
-import { computeProgressState, formatComputeElapsed, stopComputeProgress } from '@/modules/acoustic/computeProgressState.js'
+import { computeProgressState, dismissComputeProgress, stopComputeProgress } from '@/modules/acoustic/computeProgressState.js'
+import { formatRunAge, formatRunDuration } from '@/utils/runTiming.js'
 import {
   deleteLocalWorkspaceDraft,
   jobWorkspace,
@@ -774,6 +794,8 @@ const moveAxes = Object.freeze([
 ])
 let clockTimer = 0
 let rayTimeTimer = 0
+let progressAgeTimer = 0
+const progressNow = ref(Date.now())
 let lastRaySeekAt = 0
 const RAY_TIME_STEP_MS = 50
 
@@ -953,6 +975,9 @@ onMounted(() => {
   }, 1000)
   syncRayTimePosition()
   rayTimeTimer = window.setInterval(syncRayTimePosition, 100)
+  progressAgeTimer = window.setInterval(() => {
+    progressNow.value = Date.now()
+  }, 30000)
   refreshJobWorkspace()
 })
 
@@ -964,6 +989,7 @@ watch(() => props.activeModuleId, (moduleId) => {
 onBeforeUnmount(() => {
   window.clearInterval(clockTimer)
   window.clearInterval(rayTimeTimer)
+  window.clearInterval(progressAgeTimer)
 })
 </script>
 
@@ -1428,6 +1454,9 @@ onBeforeUnmount(() => {
 .simulation-stop-button { width: 100%; height: 29px; color: #f0b9c0; border: 1px solid #6a3e50; border-radius: 5px; background: #402735; cursor: pointer; font-size: 10px; }
 .simulation-stop-button:hover:not(:disabled) { color: #ffe3e7; border-color: #a75a70; background: #52303f; }
 .simulation-stop-button:disabled { opacity: .55; cursor: default; }
+.simulation-progress-completed { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #84a5b6; font-size: 9px; }
+.simulation-progress-completed button { height: 24px; padding: 0 9px; color: #9fc1d0; border: 1px solid #2d4d63; border-radius: 4px; background: #152c3f; cursor: pointer; font-size: 9px; }
+.simulation-progress-completed button:hover { color: #e6f6ff; border-color: #3d7895; }
 .vertical-slice-controls { padding-top: 5px; }
 .ray-playback-fold { margin-top: 7px; }
 .ray-playback-fold .compact-switch { margin: 0 0 5px; padding: 0 9px; }
