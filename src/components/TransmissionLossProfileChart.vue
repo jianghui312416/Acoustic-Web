@@ -394,7 +394,8 @@ function forwardNativeSurfaceEvent(event) {
     altKey: event.altKey, metaKey: event.metaKey,
   }
   const forwarded = event.type === 'wheel'
-    ? new WheelEvent('wheel', { ...init, deltaX: event.deltaX, deltaY: event.deltaY, deltaMode: event.deltaMode })
+    // 反转滚轮方向：向上滚（deltaY<0）放大、向下滚缩小，与常用地图/剖面交互一致。
+    ? new WheelEvent('wheel', { ...init, deltaX: event.deltaX, deltaY: -event.deltaY, deltaMode: event.deltaMode })
     : new MouseEvent(event.type === 'mouseleave' ? 'mouseout' : event.type, init)
   target.dispatchEvent(forwarded)
 }
@@ -467,8 +468,30 @@ const profile = computed(() => {
     }
 
   const row = rowIndex.value
-  // 距离类目（X 轴）：该方位有效距离范围内的 col
-  const colEntries = distanceColumns(m, row, props.maxRadiusM)
+  // 距离类目（X 轴）：该方位有效距离范围内的 col。
+  // 跳过 range=0 的伪源列以及起始处没有任何有效 TL 的列，让距离轴从第一个
+  // 有效采样列开始，避免最左侧出现一条无效（或退化低值）竖直色带。
+  const rawColEntries = distanceColumns(m, row, props.maxRadiusM)
+  const columnHasValidTl = (col) => {
+    for (let d = 0; d < m.depths.length; d++) {
+      const value = m.tlAt(row, d, col)
+      // 200 dB 为无效水域、9999 为海底以下，均视为无效采样。
+      if (Number.isFinite(value) && value < 199.5) return true
+    }
+    return false
+  }
+  let firstValidIndex = 0
+  const hasAnyValidTl = rawColEntries.some((entry) => columnHasValidTl(entry.col))
+  if (hasAnyValidTl) {
+    while (firstValidIndex < rawColEntries.length - 1) {
+      const entry = rawColEntries[firstValidIndex]
+      const dist = Number(entry.dist)
+      // dist<=0.5m 视为 range=0 的伪源列；整列没有有效 TL 也一并跳过。
+      if (!(dist > 0.5) || !columnHasValidTl(entry.col)) firstValidIndex += 1
+      else break
+    }
+  }
+  const colEntries = rawColEntries.slice(firstValidIndex)
   const maps = new Map(colEntries.map((c, i) => [c.col, i]))
   const dists = colEntries.map((c) => Math.round(c.dist * 10) / 10)
   const geometry = profileAxisGeometry(m, row, props.maxRadiusM)

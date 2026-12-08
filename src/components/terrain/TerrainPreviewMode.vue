@@ -228,6 +228,8 @@ const props = defineProps({
   clipBody: { type: Boolean, default: false },
   /** 信号余量渲染参数（含 NL、SE/Pd 与目标深度区间）；为空表示按普通 TL 渲染。 */
   signalExcessParams: { type: Object, default: null },
+  /** 距离环专用 Pd 参数；不受信号余量显示开关影响。 */
+  rangeRingPdParams: { type: Object, default: null },
   /** 全球视图红框选中的区域；token 变化时才重新加载，避免覆盖运行后的声源取景。 */
   initialBounds: { type: Object, default: null },
   initialBoundsToken: { type: Number, default: 0 },
@@ -590,6 +592,19 @@ function sceneControls() {
     lightAltitudeDeg: moonLight.value.altitudeDeg,
   }
   const seParams = props.signalExcessParams
+  const ringParams = props.rangeRingPdParams || seParams
+  if (ringParams) {
+    const depths = props.field?.grid?.depth
+      || (props.fields || []).find(layer => layer?.field)?.field?.grid?.depth
+      || []
+    const { low, high } = resolveSignalExcessDepthRange(ringParams, depths)
+    controls.rangeRingPd = {
+      offset: resolveSignalExcessOffset(ringParams),
+      low,
+      high,
+      sigma: Math.max(1e-6, Number(ringParams.sigma) || 6),
+    }
+  }
   const seActive = Boolean(seParams)
     || Boolean(props.field?.signalExcess)
     || (props.fields || []).some(layer => layer?.field?.signalExcess)
@@ -2551,6 +2566,7 @@ watch(bounds, (value) => {
   emit('bounds-change', next)
 }, { immediate: true })
 watch(() => props.field, () => scheduleDraw())
+watch(() => props.rangeRingPdParams, () => scheduleDraw(), { deep: true })
 watch(terrainReceiver, () => {
   scheduleDraw()
   syncRayAnimation()

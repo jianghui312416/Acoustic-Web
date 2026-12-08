@@ -28,6 +28,7 @@
         :sidebar-collapsed="sidebarCollapsed"
         :run-token="runToken"
         :run-source="runSource"
+        :run-mode="runMode"
         :signal-run-token="signalRunToken"
         :signal-stop-token="signalStopToken"
         :thumbnail-collapsed="thumbnailCollapsed"
@@ -65,6 +66,7 @@ const thumbnailCollapsed = ref(false)
 const viewMode = ref(restoredSession?.viewMode === 'terrain' ? 'terrain' : 'globe')
 const runToken = ref(0)
 const runSource = ref('example')
+const runMode = ref('normal')
 const signalRunToken = ref(0)
 const signalStopToken = ref(0)
 const activeView = computed(
@@ -99,6 +101,7 @@ function selectViewMode(mode) {
 
 function runActiveModule(request = {}) {
   runSource.value = request?.source === 'configured' ? 'configured' : 'example'
+  runMode.value = request?.mode === 'dynamic' ? 'dynamic' : 'normal'
   viewMode.value = 'terrain'
   if (activeModuleId.value !== DEFAULT_MODULE_ID) {
     activeModuleId.value = DEFAULT_MODULE_ID

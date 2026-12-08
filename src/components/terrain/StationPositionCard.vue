@@ -2,7 +2,7 @@
   <section class="station-position-card" :style="position" aria-label="声场位置参数">
     <header>
       <i :class="{ busy, run: hasRun }"></i>
-      <span>{{ busy ? '计算中…' : '声场' }}<template v-if="time"> {{ time }}</template></span>
+      <span>{{ busy ? '计算中…' : (dynamic ? '动态声场' : '声场') }}<template v-if="time"> {{ time }}</template></span>
       <div class="header-actions">
         <button type="button" title="参数设置" aria-label="参数设置" @click="$emit('settings')">⚙</button>
         <button type="button" title="关闭" aria-label="关闭" @click="$emit('close')">×</button>
@@ -30,7 +30,7 @@
         <button type="button" class="coord-cancel" title="取消" aria-label="取消" @click="cancelCoordEdit">×</button>
       </template>
     </div>
-    <small class="volume"><i></i>三维声场</small>
+    <small class="volume"><i :class="{ dynamic }"></i>{{ dynamic ? '动态声场' : '三维声场' }}</small>
 
     <div class="divider"></div>
     <p class="section-title"><span aria-hidden="true">◆</span> POSITION</p>
@@ -62,6 +62,7 @@
         />
         <em>°</em>
       </label>
+      <template v-if="!dynamic">
       <span>Bathy:</span><b>{{ bathyText }}</b>
       <span>Src Depth:</span>
       <label class="inline-field">
@@ -101,6 +102,7 @@
         />
         <em>nmi</em>
       </label>
+      </template>
       <span>俯角:</span>
       <label class="inline-field">
         <input
@@ -127,6 +129,7 @@
         />
         <em>°</em>
       </label>
+      <template v-if="!dynamic">
       <span>声线数:</span>
       <label class="inline-field">
         <input
@@ -150,9 +153,12 @@
           @change="normalize"
         />
       </label>
+      </template>
     </div>
 
-    <nav>
+    <DynamicAnalysisControls v-if="dynamic" @run="$emit('run-dynamic')" />
+
+    <nav v-if="!dynamic">
       <button type="button" class="run-action" :disabled="busy" @click="$emit('run')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7Z" fill="currentColor" /></svg>
         <span>运行</span>
@@ -165,14 +171,17 @@
 import { computed, nextTick, ref } from 'vue'
 import { clampSimulationControls, simulationControls } from '@/modules/acoustic/simulationControls.js'
 import { formatCoordPair, nextCoordFormat, parseCoordPair } from '@/utils/coordinateFormat.js'
+import DynamicAnalysisControls from '@/components/acoustic/DynamicAnalysisControls.vue'
 
 const props = defineProps({
   point: { type: Object, default: null },
   time: { type: String, default: '' },
   busy: { type: Boolean, default: false },
   hasRun: { type: Boolean, default: false },
+  /** 动态分析声场：只展示经纬度、俯仰角与动态分析菜单，运行由菜单触发。 */
+  dynamic: { type: Boolean, default: false },
 })
-const emit = defineEmits(['run', 'close', 'settings'])
+const emit = defineEmits(['run', 'run-dynamic', 'close', 'settings'])
 
 const simulation = simulationControls
 const coordInputEl = ref(null)
@@ -203,8 +212,9 @@ function applyCoordEdit() {
   normalize()
   coordEditing.value = false
   coordDraft.value = ''
-  // 同步写入 calcParams 后再按新位置运行。
-  emit('run')
+  // 同步写入 calcParams 后再按新位置运行；动态声场由动态分析菜单驱动。
+  if (props.dynamic) emit('run-dynamic')
+  else emit('run')
 }
 const maxDepthM = computed(() => Math.max(1, Math.round(depthM.value)))
 const bathyText = computed(() => (Number.isFinite(depthM.value) ? `${maxDepthM.value} m` : '—'))
@@ -274,6 +284,7 @@ header > span { flex: 1; color: #d3eaf4; font-size: 10px; white-space: nowrap; o
 .coord-cancel:hover { color: #f0b6c2; border-color: #7a4556; }
 .volume { display: inline-flex; align-items: center; gap: 4px; color: #00e9ad; font-size: 9px; }
 .volume i { width: 5px; height: 5px; border-radius: 50%; background: #00efa5; }
+.volume i.dynamic { background: #b08bff; }
 .divider { height: 1px; margin: 7px 0 6px; background: #21445a; }
 .section-title { display: flex; align-items: center; gap: 4px; margin: 0 0 5px; color: #7897ad; font-size: 8px; letter-spacing: 0.8px; }
 .section-title span { color: #d77a8f; font-size: 7px; }

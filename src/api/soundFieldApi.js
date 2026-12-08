@@ -252,6 +252,43 @@ export function analyse3dTLRD(params) {
 }
 
 /**
+ * 连续声场（动态分析）三维传播损失 (SN=16 → Analyse3DTLRDDynamic)。
+ *
+ * 在同一个门户任务中按 `dynamicAxis`（time / frequency / sourceDepth）逐个
+ * `dynamicValues` 计算三维声场，响应中的 `frames` 数组按点位顺序返回每一帧
+ * 的标准三维传播损失结果，供前端滑杆切换渲染。
+ */
+export function analyse3dDynamicTLRD(params, model = 'bellhop', ice = false) {
+  const normalizedModel = normalizeAcousticModel(model)
+  const request = ice ? iceParams(params) : withCommonParams(params)
+  const payload = {
+    ...request,
+    acousticModel: normalizedModel,
+    ice: Boolean(ice),
+  }
+  const removed = ice
+    ? ['azimuth', 'lineCount', 'grazingAngle', 'beamWidth']
+    : ['rtimeRes', 'azimuth', 'lineCount']
+  return callPortal(16, 'Analyse3DTLRDDynamic', withoutFields(payload, removed))
+}
+
+/**
+ * 连续二维声场（动态分析）二维传播损失 (SN=16 → Analyse2DTLRDDynamic)。
+ * 对多个 Analyse2DTLRD 计算进行并行编排，按点位顺序返回每一帧的二维 TL 结果。
+ */
+export function analyse2dDynamicTLRD(params, model = 'bellhop', ice = false) {
+  const normalizedModel = normalizeAcousticModel(model)
+  const request = ice ? iceParams(params) : withCommonParams(params)
+  const payload = {
+    ...request,
+    acousticModel: normalizedModel,
+    ice: Boolean(ice),
+  }
+  const removed = ['row', 'col', 'sector', 'lineCount']
+  return callPortal(16, 'Analyse2DTLRDDynamic', withoutFields(payload, removed))
+}
+
+/**
  * 指定收发位置的原生到达结构。到达结构始终由 Bellhop arrivals 计算，
  * 与三维声场选择 Bellhop、RAM 或 KRAKEN 相互独立。
  */

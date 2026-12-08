@@ -9,7 +9,7 @@ export const DEFAULT_MODULE_ID = 'acoustic-propagation'
 export const moduleCatalog = Object.freeze([
   Object.freeze({
     id: DEFAULT_MODULE_ID,
-    label: '体绘制',
+    label: '体渲染',
     viewKey: 'acoustic-field',
     defaultSubmoduleId: '3d',
     children: Object.freeze([]),

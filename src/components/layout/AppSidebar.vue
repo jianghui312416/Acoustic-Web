@@ -472,6 +472,8 @@
               </select>
             </label>
 
+            <DynamicAnalysisControls @run="$emit('run', { source: 'configured', mode: 'dynamic' })" />
+
             <button type="button" class="simulation-run-button" @click="$emit('run', { source: 'configured' })">
               <span aria-hidden="true">▶</span>
               {{ runSimulationLabel }}
@@ -684,6 +686,7 @@ import {
   clampSimulationControls,
   simulationControls,
 } from '@/modules/acoustic/simulationControls.js'
+import DynamicAnalysisControls from '@/components/acoustic/DynamicAnalysisControls.vue'
 import { rayFlowTimelinePositionMs, seekRayFlowClock } from '@/utils/rayFlowClock.js'
 import { deleteAcousticJob } from '@/api/jobWorkspaceApi.js'
 import { computeProgressState, dismissComputeProgress, stopComputeProgress } from '@/modules/acoustic/computeProgressState.js'
@@ -1441,6 +1444,26 @@ onBeforeUnmount(() => {
 .simulation-time-native { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; }
 .simulation-run-button { width: 100%; height: 33px; display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 2px; color: #65f0d2; border: 1px solid #218b84; border-radius: 5px; background: #153b40; cursor: pointer; font-size: 11px; letter-spacing: .5px; }
 .simulation-run-button:hover { color: #eaffff; border-color: #37b8aa; background: #1a4b50; }
+.dynamic-analysis-fold { margin: 2px 0 11px; }
+.dynamic-analysis-fold summary span { letter-spacing: .3px; }
+.dynamic-analysis-body { padding: 0 9px 10px; }
+.dynamic-analysis-body .feature-select { margin-bottom: 9px; }
+.dynamic-fields { display: grid; gap: 7px; margin: 0 0 9px; }
+.dynamic-fields label { display: grid; gap: 5px; min-width: 0; color: #88a8b7; font-size: 10px; }
+.dynamic-fields input { width: 100%; min-width: 0; height: 29px; padding: 0 8px; color: #d5ebf3; border: 1px solid #2b4960; border-radius: 4px; background: #172b40; outline: none; font: 10px ui-monospace, monospace; }
+.dynamic-fields input:focus { border-color: #3d7895; box-shadow: 0 0 0 1px rgba(61, 120, 149, 0.35); }
+.dynamic-fields input::-webkit-inner-spin-button { appearance: none; }
+.dynamic-inline { display: flex; align-items: center; gap: 6px; }
+.dynamic-inline em { color: #6f90a4; font-size: 9px; font-style: normal; white-space: nowrap; }
+.dynamic-hint { margin: 0 0 8px; color: #6f8da0; font-size: 9px; line-height: 1.4; }
+.dynamic-run-button { width: 100%; height: 30px; color: #8ee6ff; border: 1px solid #2f6f8f; border-radius: 5px; background: #15374a; cursor: pointer; font-size: 10px; letter-spacing: .3px; }
+.dynamic-run-button:hover:not(:disabled) { color: #eaffff; border-color: #3d94bd; background: #1a4960; }
+.dynamic-run-button:disabled { opacity: .55; cursor: default; }
+.dynamic-slider { display: grid; gap: 5px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #253e52; }
+.dynamic-slider-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #88a8b7; font-size: 9px; }
+.dynamic-slider-head b { color: #7bd9f3; font: 10px ui-monospace, monospace; }
+.dynamic-slider input[type='range'] { width: 100%; height: 3px; margin: 0; accent-color: #24d2bf; cursor: pointer; }
+.dynamic-slider-ends { display: flex; align-items: center; justify-content: space-between; color: #587c91; font: 8px ui-monospace, monospace; }
 .simulation-progress { margin-top: 10px; padding: 8px; border: 1px solid #24506a; border-radius: 5px; background: #122638; }
 .simulation-progress-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #b7d8e4; font-size: 10px; }
 .simulation-progress-head b { color: #65f0d2; font: 10px ui-monospace, monospace; }

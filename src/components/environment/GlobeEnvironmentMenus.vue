@@ -43,7 +43,7 @@
   <div
     v-if="screenSelectionStyle"
     class="environment-selection-screen"
-    :class="{ active: mapPickActive }"
+    :class="{ active: mapPickActive, complete: selectionComplete }"
     :style="screenSelectionStyle"
     aria-hidden="true"
   >
@@ -174,14 +174,14 @@
   </section>
 
   <aside v-if="oceanFrontLegend" class="ocean-front-legend" :class="{ 'with-eddy-legend': mesoscaleEddyLegend }" aria-label="海洋锋强度图例">
-    <header><span>海洋锋强度</span><button type="button" title="移除海洋锋图层" @click="clearOceanFrontLayer">×</button></header>
+        <header><span>海洋锋强度</span><button type="button" title="移除海洋锋图层" @click="removeOceanFrontLayer">×</button></header>
     <div class="ocean-front-gradient"></div>
     <p><span>{{ oceanFrontLegend.min.toFixed(4) }}</span><span>强度 / km</span><span>{{ oceanFrontLegend.max.toFixed(4) }}</span></p>
     <div class="ocean-front-axis-key"><i></i><span>锋轴线</span><em>{{ oceanFrontLegend.axisCount }} 条</em></div>
   </aside>
 
   <aside v-if="mesoscaleEddyLegend" class="mesoscale-eddy-legend" aria-label="中尺度涡图例">
-    <header><span>海面高度异常</span><button type="button" title="移除中尺度涡图层" @click="clearMesoscaleEddyLayer">×</button></header>
+        <header><span>海面高度异常</span><button type="button" title="移除中尺度涡图层" @click="removeMesoscaleEddyLayer">×</button></header>
     <div class="mesoscale-eddy-gradient"></div>
     <p class="eddy-scale"><span>{{ (-mesoscaleEddyLegend.amplitude).toFixed(3) }}</span><span>0 m</span><span>+{{ mesoscaleEddyLegend.amplitude.toFixed(3) }}</span></p>
     <div class="eddy-types"><span><i class="cold"></i>冷涡</span><span><i class="warm"></i>暖涡</span><time v-if="mesoscaleEddyLegend.time">{{ mesoscaleEddyLegend.time }}</time></div>
@@ -189,10 +189,18 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Cesium } from '@/utils/cesium.js'
 import { buildOceanFrontImage } from '@/utils/oceanFrontOverlay.js'
 import { buildSeaLevelAnomalyImage } from '@/utils/mesoscaleEddyOverlay.js'
+import {
+  environmentFeatureOverlayState,
+  forgetMesoscaleEddyOverlay,
+  forgetOceanFrontOverlay,
+  rememberFeatureBoundary,
+  rememberMesoscaleEddyOverlay,
+  rememberOceanFrontOverlay,
+} from '@/modules/environment/environmentFeatureOverlayState.js'
 import {
   analyseArcticMixedLayer,
   analyseMesoscaleEddy,
@@ -293,6 +301,7 @@ let oceanFrontAxisEntities = []
 let mesoscaleEddyLayers = []
 let mesoscaleEddyLayerToken = 0
 let mesoscaleEddyContourEntities = []
+let featureBoundaryEntities = []
 let mapPointMarker = null
 
 const form = reactive({
@@ -558,6 +567,22 @@ function ensureSelectionEntity() {
   }))
 }
 
+/** 海洋锋/中尺度涡渲染后只保留不规则地理边界，去掉规则矩形填充和屏幕框。 */
+function hideSelectionRectangleFill() {
+  const current = liveViewer()
+  if (current) {
+    if (mapSelectionEntity) current.entities?.remove?.(mapSelectionEntity)
+    if (mapSelectionSecondaryEntity) current.entities?.remove?.(mapSelectionSecondaryEntity)
+    if (mapSelectionOutlineEntity) current.entities?.remove?.(mapSelectionOutlineEntity)
+    mapSelectionCornerEntities.forEach(entity => current.entities?.remove?.(entity))
+  }
+  mapSelectionEntity = null
+  mapSelectionSecondaryEntity = null
+  mapSelectionOutlineEntity = null
+  mapSelectionCornerEntities = []
+  screenSelection.value = null
+}
+
 function applySelectedBounds() {
   const bounds = selectionDegrees()
   if (!bounds) return
@@ -647,6 +672,7 @@ function onViewerPostRender() {
 function loadSelectionTerrain() {
   if (!selectedBounds) return
   selectionGeoLocked.value = true
+  rememberFeatureBoundary(selectedBounds)
   emit('load-terrain', { ...selectedBounds })
 }
 
@@ -707,6 +733,44 @@ function toggleMapPick() {
   else startMapPick()
 }
 
+function clearFeatureBoundary() {
+  const current = liveViewer()
+  if (current) featureBoundaryEntities.forEach(entity => current.entities?.remove?.(entity))
+  featureBoundaryEntities = []
+  current?.scene?.requestRender?.()
+}
+
+function drawFeatureBoundary(bounds) {
+  clearFeatureBoundary()
+  const current = liveViewer()
+  if (!current || !bounds) return
+  const material = new Cesium.PolylineDashMaterialProperty({
+    color: Cesium.Color.fromCssColorString('#63ecff').withAlpha(0.96),
+    dashLength: 14,
+  })
+  for (const range of displayLongitudeRanges(bounds)) {
+    const positions = Cesium.Cartesian3.fromDegreesArrayHeights([
+      range.west, bounds.south, 1500,
+      range.east, bounds.south, 1500,
+      range.east, bounds.north, 1500,
+      range.west, bounds.north, 1500,
+      range.west, bounds.south, 1500,
+    ])
+    featureBoundaryEntities.push(current.entities.add({
+      name: '环境特征区域边界',
+      polyline: {
+        positions,
+        width: 2.5,
+        material,
+        clampToGround: false,
+        arcType: Cesium.ArcType.RHUMB,
+      },
+    }))
+  }
+  rememberFeatureBoundary(bounds)
+  current.scene.requestRender?.()
+}
+
 function clearOceanFrontLayer() {
   oceanFrontLayerToken += 1
   const current = liveViewer()
@@ -716,6 +780,33 @@ function clearOceanFrontLayer() {
   oceanFrontAxisEntities = []
   oceanFrontLegend.value = null
   current?.scene?.requestRender?.()
+}
+
+function removeOceanFrontLayer() {
+  clearOceanFrontLayer()
+  forgetOceanFrontOverlay()
+  const remaining = environmentFeatureOverlayState.mesoscaleEddy?.bounds
+  if (remaining) drawFeatureBoundary(remaining)
+  else clearFeatureBoundary()
+}
+
+function restoreStoredFeatureOverlays() {
+  const stored = environmentFeatureOverlayState
+  if (stored.oceanFront?.payload) {
+    try {
+      renderOceanFrontLayer(stored.oceanFront.payload, stored.oceanFront.bounds)
+    } catch (error) {
+      console.warn('[环境特征] 恢复海洋锋贴图失败：', error?.message ?? error)
+    }
+  }
+  if (stored.mesoscaleEddy?.payload) {
+    try {
+      renderMesoscaleEddyLayer(stored.mesoscaleEddy.payload, stored.mesoscaleEddy.bounds)
+    } catch (error) {
+      console.warn('[环境特征] 恢复中尺度涡贴图失败：', error?.message ?? error)
+    }
+  }
+  if (stored.boundary && !stored.oceanFront && !stored.mesoscaleEddy) drawFeatureBoundary(stored.boundary)
 }
 
 function drawOceanFrontAxes(current, axes) {
@@ -808,10 +899,12 @@ function renderOceanFrontLayer(payload, queryBounds) {
   const current = liveViewer()
   if (!current) throw new Error('数字地球尚未准备好，无法绘制海洋锋。')
   const image = buildOceanFrontImage(payload)
+  const bounds = continuousQueryBounds(image, queryBounds)
   clearOceanFrontLayer()
   const token = oceanFrontLayerToken
   const providers = buildWrappedImageProviders(image, queryBounds, '海洋锋强度伪彩图')
   if (!providers.length) return
+  rememberOceanFrontOverlay(payload, bounds)
   const attach = () => {
     if (token !== oceanFrontLayerToken || !liveViewer()) return
     oceanFrontLayers = providers.map(provider => {
@@ -825,6 +918,7 @@ function renderOceanFrontLayer(payload, queryBounds) {
       max: image.max,
       axisCount: oceanFrontAxisEntities.length,
     }
+    drawFeatureBoundary(bounds)
     restoreGlobeInteraction(current)
     current.scene.requestRender?.()
   }
@@ -845,6 +939,14 @@ function clearMesoscaleEddyLayer() {
   mesoscaleEddyContourEntities = []
   mesoscaleEddyLegend.value = null
   current?.scene?.requestRender?.()
+}
+
+function removeMesoscaleEddyLayer() {
+  clearMesoscaleEddyLayer()
+  forgetMesoscaleEddyOverlay()
+  const remaining = environmentFeatureOverlayState.oceanFront?.bounds
+  if (remaining) drawFeatureBoundary(remaining)
+  else clearFeatureBoundary()
 }
 
 function restoreGlobeInteraction(current) {
@@ -892,10 +994,12 @@ function renderMesoscaleEddyLayer(payload, queryBounds) {
   const current = liveViewer()
   if (!current) throw new Error('数字地球尚未准备好，无法绘制中尺度涡。')
   const image = buildSeaLevelAnomalyImage(payload)
+  const bounds = continuousQueryBounds(image, queryBounds)
   clearMesoscaleEddyLayer()
   const token = mesoscaleEddyLayerToken
   const providers = buildWrappedImageProviders(image, queryBounds, '海面高度异常伪彩图')
   if (!providers.length) return
+  rememberMesoscaleEddyOverlay(payload, bounds)
   const attach = () => {
     if (token !== mesoscaleEddyLayerToken || !liveViewer()) return
     mesoscaleEddyLayers = providers.map(provider => {
@@ -906,6 +1010,7 @@ function renderMesoscaleEddyLayer(payload, queryBounds) {
     drawEddyContours(current, payload?.eddies?.cyclonic, '#2495ff', '冷涡')
     drawEddyContours(current, payload?.eddies?.anticyclonic, '#ff4545', '暖涡')
     mesoscaleEddyLegend.value = { amplitude: image.amplitude, time: image.time }
+    drawFeatureBoundary(bounds)
     restoreGlobeInteraction(current)
     current.scene.requestRender?.()
   }
@@ -947,6 +1052,8 @@ watch(() => props.viewer, (viewer, previous) => {
   removeMapPointMarker()
   clearOceanFrontLayer()
   clearMesoscaleEddyLayer()
+  clearFeatureBoundary()
+  restoreStoredFeatureOverlays()
 }, { immediate: true })
 
 function apiTime() { return String(form.time || '').replace('T', ' ') }
@@ -1052,8 +1159,14 @@ async function submitFeature() {
     const submittedBounds = activeMode.value === 'region' ? boundsPayload() : null
     const response = await dispatchFeature()
     const data = unwrap(response)
-    if (submittedFeatureId === 'ocean-front') renderOceanFrontLayer(data, submittedBounds)
-    if (submittedFeatureId === 'eddy') renderMesoscaleEddyLayer(data, submittedBounds)
+    if (submittedFeatureId === 'ocean-front') {
+      renderOceanFrontLayer(data, submittedBounds)
+      hideSelectionRectangleFill()
+    }
+    if (submittedFeatureId === 'eddy') {
+      renderMesoscaleEddyLayer(data, submittedBounds)
+      hideSelectionRectangleFill()
+    }
     resultSummary.value = `${submittedFeature?.label || '环境特征'}查询完成。`
     resultJson.value = responseJsonForDisplay(data)
   } catch (error) {
@@ -1069,13 +1182,18 @@ onBeforeUnmount(() => {
   removeMapPointMarker()
   clearOceanFrontLayer()
   clearMesoscaleEddyLayer()
+  clearFeatureBoundary()
 })
 </script>
 
 <style scoped>
-.environment-selection-screen { position: absolute; z-index: 22; box-sizing: border-box; min-width: 1px; min-height: 1px; pointer-events: none; border: 2px solid #63ecff; background: rgba(32,216,244,.18); box-shadow: 0 0 0 1px rgba(3,25,36,.86), 0 0 16px rgba(51,220,246,.42), inset 0 0 18px rgba(51,220,246,.12); }
-.environment-selection-screen.active { border-style: dashed; }
-.environment-selection-screen:not(.active) { border-style: solid; background: rgba(32,216,244,.13); }
+.environment-selection-screen { position: absolute; z-index: 22; box-sizing: border-box; min-width: 1px; min-height: 1px; pointer-events: none; border: 0; background: transparent; box-shadow: none; }
+.environment-selection-screen.active,
+.environment-selection-screen:not(.active),
+.environment-selection-screen.complete { border: 0; background: transparent; box-shadow: none; }
+/* 屏幕空间只保留坐标标签和加载按钮；规则矩形完全交给地球上的不规则投影框。 */
+.environment-selection-screen .corner,
+.environment-selection-screen .selection-origin { display: none; }
 .environment-selection-screen .corner { position: absolute; width: 7px; height: 7px; border: 1px solid #052330; background: #63ecff; box-shadow: 0 0 7px rgba(99,236,255,.9); transform: translate(-50%,-50%); }
 .environment-selection-screen .corner-1 { left: 0; top: 0; }
 .environment-selection-screen .corner-2 { left: 100%; top: 0; }

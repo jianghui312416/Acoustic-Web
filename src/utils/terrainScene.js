@@ -7,6 +7,211 @@ import {
 import { detectionClassColor, standardNormalCdf } from './signalExcess.js'
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
 const TERRAIN_PICK_MESH_SEGMENTS = 48
+
+/**
+ * 每个方位只提取一个实际可见体的最外距离点。
+ * 信号余量三色体传 pdThreshold=50；若字段存的是 SE，则在这里换算为 Pd。
+ */
+export function fieldOuterBoundarySamples(field, {
+  sectorIndices = null,
+  pdThreshold = null,
+  sigma = 6,
+} = {}) {
+  const grid = field?.grid || {}
+  const sectorCount = Math.max(0, Number(grid.sector) || 0)
+  const rowCount = Math.max(0, Number(grid.row) || 0)
+  const colCount = Math.max(0, Number(grid.col) || 0)
+  const distances = Array.isArray(grid.distance) ? grid.distance : []
+  if (!sectorCount || !rowCount || !colCount || typeof field?.at !== 'function') return []
+  const indices = Array.isArray(sectorIndices)
+    ? sectorIndices.map(Number).filter(index => Number.isInteger(index) && index >= 0 && index < sectorCount)
+    : Array.from({ length: sectorCount }, (_, index) => index)
+  const threshold = Number(pdThreshold)
+  const usePdThreshold = Number.isFinite(threshold)
+  const spread = Math.max(1e-6, Number(sigma) || 6)
+  const visible = (value) => {
+    if (!Number.isFinite(value)) return false
+    if (!usePdThreshold) return true
+    const probability = field.signalExcessPd === true
+      ? Number(value)
+      : standardNormalCdf(Number(value) / spread) * 100
+    return probability >= threshold
+  }
+  const samples = []
+  for (const sectorIndex of indices) {
+    let radiusM = NaN
+    let distanceIndex = -1
+    for (let radial = Math.min(colCount, distances.length) - 1; radial >= 0; radial -= 1) {
+      let found = false
+      for (let depthIndex = 0; depthIndex < rowCount; depthIndex += 1) {
+        if (!visible(Number(field.at(sectorIndex, depthIndex, radial)))) continue
+        found = true
+        break
+      }
+      if (!found) continue
+      radiusM = Number(distances[radial])
+      distanceIndex = radial
+      break
+    }
+    if (Number.isFinite(radiusM)) samples.push({ sectorIndex, distanceIndex, radiusM })
+  }
+  return samples
+}
+
+/**
+ * 按体渲染使用的方位扇区做密集扫掠，并提取 Pd50 最外边界。
+ * 原始计算方位只是控制节点；相邻节点之间在声强域插值，不能直接连成多边形。
+ */
+export function sweptPd50BoundarySamples(field, {
+  offset,
+  low = -Infinity,
+  high = Infinity,
+  sigma = 6,
+  strictNearest = false,
+  angularStepDeg = 2.5,
+} = {}) {
+  const grid = field?.grid || {}
+  const sectorCount = Math.max(0, Number(grid.sector) || 0)
+  const rowCount = Math.max(0, Number(grid.row) || 0)
+  const colCount = Math.max(0, Number(grid.col) || 0)
+  const distances = Array.isArray(grid.distance) ? grid.distance : []
+  const depths = Array.isArray(grid.depth) ? grid.depth : []
+  const thresholdOffset = Number(offset)
+  if (!sectorCount || !rowCount || !colCount || !Number.isFinite(thresholdOffset)) return []
+
+  // SE/Pd 字段以原始 TL 字段为原型；距离环始终从 TL 计算，以保证开关前后几何一致。
+  const tlField = field.signalExcess === true ? Object.getPrototypeOf(field) : field
+  if (!tlField || typeof tlField.at !== 'function') return []
+  const bearings = Array.isArray(grid.compassBearings) ? grid.compassBearings : []
+  const wrap = index => ((index % sectorCount) + sectorCount) % sectorCount
+  const unwrapNear = (angle, reference) => {
+    let result = angle
+    while (result - reference > Math.PI) result -= Math.PI * 2
+    while (result - reference < -Math.PI) result += Math.PI * 2
+    return result
+  }
+  const centers = Array.from({ length: sectorCount }, (_, index) => (
+    (90 - Number(bearings[index] ?? index * 360 / sectorCount)) * Math.PI / 180
+  ))
+  const boundaries = centers.map((center, index) => {
+    const previous = unwrapNear(centers[wrap(index - 1)], center)
+    return (previous + center) / 2
+  })
+  const inDepthBand = depthIndex => {
+    const depth = Number(depths[depthIndex] ?? depthIndex)
+    return Number.isFinite(depth) && depth >= Number(low) && depth <= Number(high)
+  }
+  const rawTl = (sectorIndex, depthIndex, distanceIndex) => {
+    const s = wrap(sectorIndex)
+    if (!inDepthBand(depthIndex)) return NaN
+    if (typeof tlField.isBelowSeabed === 'function'
+      && tlField.isBelowSeabed(s, depthIndex, distanceIndex)) return NaN
+    const value = Number(tlField.at(s, depthIndex, distanceIndex))
+    return Number.isFinite(value) ? value : NaN
+  }
+  const averageIntensity = (a, b) => {
+    const valid = [a, b].filter(Number.isFinite)
+    if (!valid.length) return NaN
+    const intensity = valid.reduce((sum, value) => sum + Math.pow(10, -value / 10), 0) / valid.length
+    return intensity > 0 ? -10 * Math.log10(intensity) : NaN
+  }
+  const angularTl = (sectorIndex, fraction, depthIndex, distanceIndex) => {
+    if (strictNearest) return rawTl(sectorIndex, depthIndex, distanceIndex)
+    const left = averageIntensity(
+      rawTl(sectorIndex - 1, depthIndex, distanceIndex),
+      rawTl(sectorIndex, depthIndex, distanceIndex),
+    )
+    const right = averageIntensity(
+      rawTl(sectorIndex, depthIndex, distanceIndex),
+      rawTl(sectorIndex + 1, depthIndex, distanceIndex),
+    )
+    return interpolateTlDbByIntensity(left, right, fraction)
+  }
+  const spread = Math.max(1e-6, Number(sigma) || 6)
+  const stepRad = Math.max(Math.PI / 720, Math.abs(Number(angularStepDeg) || 2.5) * Math.PI / 180)
+  const sectorSweeps = Array.from({ length: sectorCount }, (_, sectorIndex) => {
+    const angle0 = boundaries[sectorIndex]
+    const angle1 = unwrapNear(boundaries[wrap(sectorIndex + 1)], angle0)
+    return {
+      sectorIndex,
+      angle0,
+      angle1,
+      subdivisions: Math.max(1, Math.ceil(Math.abs(angle1 - angle0) / stepRad)),
+    }
+  })
+  const totalSampleCount = sectorSweeps.reduce((sum, sweep) => sum + sweep.subdivisions, 0)
+  const samples = []
+  let sampleIndex = 0
+  for (const { sectorIndex, angle0, angle1, subdivisions } of sectorSweeps) {
+    for (let subdivision = 0; subdivision < subdivisions; subdivision += 1) {
+      const fraction = subdivision / subdivisions
+      const currentSampleIndex = sampleIndex
+      sampleIndex += 1
+      let radiusM = NaN
+      let distanceIndex = -1
+      for (let radial = Math.min(colCount, distances.length) - 1; radial >= 0; radial -= 1) {
+        let visible = false
+        for (let depthIndex = 0; depthIndex < rowCount; depthIndex += 1) {
+          const tl = angularTl(sectorIndex, fraction, depthIndex, radial)
+          if (!Number.isFinite(tl)) continue
+          const pd = standardNormalCdf((thresholdOffset - tl) / spread) * 100
+          if (pd < 50) continue
+          visible = true
+          break
+        }
+        if (!visible) continue
+        radiusM = Number(distances[radial])
+        distanceIndex = radial
+        break
+      }
+      if (!Number.isFinite(radiusM)) continue
+      samples.push({
+        sectorIndex,
+        fraction,
+        angleRad: angle0 + (angle1 - angle0) * fraction,
+        sampleIndex: currentSampleIndex,
+        totalSampleCount,
+        distanceIndex,
+        radiusM,
+      })
+    }
+  }
+  return samples
+}
+
+/** 按角度连续性拆分 Pd50 外边界；只有 360° 每个采样角都有效时才闭合。 */
+export function splitSweptBoundarySamples(samples) {
+  const ordered = (Array.isArray(samples) ? samples : [])
+    .filter(sample => Number.isInteger(sample?.sampleIndex))
+    .slice()
+    .sort((a, b) => a.sampleIndex - b.sampleIndex)
+  if (!ordered.length) return []
+  const total = Math.max(0, Number(ordered[0].totalSampleCount) || 0)
+  const complete = total > 0
+    && ordered.length === total
+    && ordered.every((sample, index) => sample.sampleIndex === index)
+  if (complete) return [{ samples: ordered, closed: true }]
+
+  const groups = []
+  let group = []
+  for (const sample of ordered) {
+    if (group.length && sample.sampleIndex !== group[group.length - 1].sampleIndex + 1) {
+      groups.push(group)
+      group = []
+    }
+    group.push(sample)
+  }
+  if (group.length) groups.push(group)
+  // 有效边界可能跨过 0°/360° 接缝；这两段实际连续，但仍不闭合。
+  if (groups.length > 1
+    && groups[0][0].sampleIndex === 0
+    && groups[groups.length - 1][groups[groups.length - 1].length - 1].sampleIndex === total - 1) {
+    const wrapped = [...groups.pop(), ...groups.shift()]
+    groups.unshift(wrapped)
+  }
+  return groups.map(groupSamples => ({ samples: groupSamples, closed: false }))
+}
+
 export function bathymetryColor(height, min = -8000, max = 0) {
   return terrainColorAt(height, min, max)
 }
@@ -468,6 +673,9 @@ export function drawTerrainScene(canvas, grid, {
   let directionArrow = null
   let directionProjector = null
   const anchors = {}
+  const rangeBoundaryContours = []
+  const rangeBoundarySliceGroups = new Map()
+  const rangeBoundaryCache = new WeakMap()
   const fieldLayers = [
     ...(field && source ? [{ id: 'current', field, source, visible: controls.volumeVisible !== false, primary: true }] : []),
     ...(Array.isArray(fields) ? fields : []),
@@ -873,37 +1081,67 @@ export function drawTerrainScene(canvas, grid, {
       .forEach(face => gradientPolygon(ctx, face.p, face.colors, face.alpha))
     }
     if (controls.rangeRings) {
-      ctx.save()
-      ctx.strokeStyle = 'rgba(102,226,255,.65)'
-      ctx.setLineDash([4, 4])
-      ctx.lineWidth = 1
-      const maxRadius = Math.max(...distance.map(Number).filter(Number.isFinite), 0)
-      for (const fraction of [.25, .5, .75, 1]) {
-        const radius = maxRadius * fraction
-        const ring = []
-        for (let angle = 0; angle <= Math.PI * 2 + .001; angle += Math.PI / 36) {
-          const point = polar(angle, radius, Number(source.depth) || 0)
-          if (point) ring.push(point)
+      // 距离环始终表示 Pd50；信号余量开关只改变体着色，不改变边界几何。
+      const ringPd = controls.rangeRingPd
+      const pdBoundary = Number.isFinite(Number(ringPd?.offset))
+      const sliceBearing = Number(fieldLayer.sliceBearingDeg)
+      const isTrailSlice = pdBoundary && Number.isFinite(sliceBearing)
+      let selectedSectors = null
+      if (isTrailSlice) {
+        // 留迹切面的法线沿航线，切面本身沿横向；固定取航线右侧方向，
+        // 因而每个 1 海里/0.1 海里切面只贡献一个 Pd50 最外点。
+        const targetCompass = ((sliceBearing + 90) % 360 + 360) % 360
+        let nearest = 0
+        let nearestDelta = Infinity
+        for (let index = 0; index < sector; index += 1) {
+          const compass = Number(compassBearings[index] ?? index * 360 / sector)
+          const delta = Math.abs(((compass - targetCompass + 540) % 360) - 180)
+          if (delta < nearestDelta) { nearestDelta = delta; nearest = index }
         }
-        if (ring.length < 3) continue
-        ctx.beginPath(); ring.forEach((point, index) => index ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y)); ctx.closePath(); ctx.stroke()
-        const labelPoint = ring[Math.round(ring.length / 8)]
-        if (labelPoint) {
-          const label = radius >= 1000
-            ? `${(radius / 1000).toFixed(radius >= 10000 ? 0 : 1)} km`
-            : `${Math.round(radius)} m`
-          ctx.save()
-          ctx.setLineDash([])
-          ctx.font = '9px ui-monospace, monospace'
-          const labelWidth = ctx.measureText(label).width
-          ctx.fillStyle = 'rgba(4,20,32,.8)'
-          ctx.fillRect(labelPoint.x - 3, labelPoint.y - 8, labelWidth + 6, 12)
-          ctx.fillStyle = '#9feeff'
-          ctx.fillText(label, labelPoint.x, labelPoint.y)
-          ctx.restore()
+        selectedSectors = [nearest]
+      }
+      const cacheKey = `pd50:${Number(ringPd?.offset)}:${Number(ringPd?.low)}:${Number(ringPd?.high)}:${selectedSectors?.join(',') || 'swept'}`
+      let fieldCache = rangeBoundaryCache.get(field)
+      if (!fieldCache) { fieldCache = new Map(); rangeBoundaryCache.set(field, fieldCache) }
+      let samples = fieldCache.get(cacheKey)
+      if (!samples) {
+        samples = isTrailSlice
+          ? fieldOuterBoundarySamples(field, {
+              sectorIndices: selectedSectors,
+              pdThreshold: 50,
+              sigma: Number(ringPd?.sigma) || 6,
+            })
+          : sweptPd50BoundarySamples(field, {
+              offset: ringPd?.offset,
+              low: ringPd?.low,
+              high: ringPd?.high,
+              sigma: ringPd?.sigma,
+              strictNearest: controls.strictNearest === true,
+            })
+        fieldCache.set(cacheKey, samples)
+      }
+      // 使用固定的 Pd 目标深度顶边，避免开关信号余量后因字段包装不同产生视觉位移。
+      const topDepth = Number.isFinite(Number(ringPd?.low))
+        ? Number(ringPd.low)
+        : depthAt(Number.isFinite(field.topDepthIndex) ? field.topDepthIndex : 0)
+      if (isTrailSlice) {
+        const sample = samples[0]
+        const point = sample ? projectPolar(centerAngles[sample.sectorIndex], sample.radiusM, topDepth) : null
+        const groupKey = String(fieldLayer.routeId || 'signal-excess-trail')
+        if (!rangeBoundarySliceGroups.has(groupKey)) rangeBoundarySliceGroups.set(groupKey, [])
+        rangeBoundarySliceGroups.get(groupKey).push({
+          point,
+          order: Number(fieldLayer.trailDistanceM ?? fieldLayer.trackPointIndex) || 0,
+          pdBoundary,
+        })
+      } else {
+        for (const segment of splitSweptBoundarySamples(samples)) {
+          const points = segment.samples.map(sample => (
+            projectPolar(sample.angleRad, sample.radiusM, topDepth)
+          )).filter(point => point && Number.isFinite(point.x) && Number.isFinite(point.y))
+          if (points.length >= 2) rangeBoundaryContours.push({ points, closed: segment.closed, pdBoundary })
         }
       }
-      ctx.restore()
     }
     if (fieldLayer.primary && Array.isArray(rayScene?.motions) && rayScene.motions.length) {
       const rayAngle = (Number(rayScene.azimuthDeg) || 0) * Math.PI / 180
@@ -1010,6 +1248,53 @@ export function drawTerrainScene(canvas, grid, {
         ctx.beginPath(); ctx.arc(layerAnchor.x, layerAnchor.y, 4, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0
       }
     }
+  }
+  if (controls.rangeRings && (rangeBoundaryContours.length || rangeBoundarySliceGroups.size)) {
+    ctx.save()
+    ctx.strokeStyle = 'rgba(102,226,255,.78)'
+    ctx.fillStyle = '#9feeff'
+    ctx.setLineDash([4, 4])
+    ctx.lineWidth = 1.25
+    const strokePoints = (points, closed = false) => {
+      if (!points.length) return
+      ctx.beginPath()
+      points.forEach((point, index) => index ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y))
+      if (closed) ctx.closePath()
+      ctx.stroke()
+    }
+    rangeBoundaryContours.forEach(contour => strokePoints(contour.points, contour.closed))
+    for (const entries of rangeBoundarySliceGroups.values()) {
+      entries.sort((a, bValue) => a.order - bValue.order)
+      let segment = []
+      const flush = () => {
+        if (segment.length > 1) strokePoints(segment)
+        for (const point of segment) {
+          ctx.beginPath(); ctx.arc(point.x, point.y, 1.8, 0, Math.PI * 2); ctx.fill()
+        }
+        segment = []
+      }
+      for (const entry of entries) {
+        if (!entry.point || !Number.isFinite(entry.point.x) || !Number.isFinite(entry.point.y)) {
+          flush()
+          continue
+        }
+        segment.push(entry.point)
+      }
+      flush()
+    }
+    const labelPoint = rangeBoundaryContours[0]?.points?.[0]
+      || [...rangeBoundarySliceGroups.values()].flat().find(entry => entry.point)?.point
+    if (labelPoint) {
+      const label = 'Pd 50% 外边界'
+      ctx.setLineDash([])
+      ctx.font = '9px ui-monospace, monospace'
+      const labelWidth = ctx.measureText(label).width
+      ctx.fillStyle = 'rgba(4,20,32,.82)'
+      ctx.fillRect(labelPoint.x - 3, labelPoint.y - 9, labelWidth + 6, 12)
+      ctx.fillStyle = '#9feeff'
+      ctx.fillText(label, labelPoint.x, labelPoint.y)
+    }
+    ctx.restore()
   }
   if (!anchor && source && source.lon >= b.west && source.lon <= b.east && source.lat >= b.south && source.lat <= b.north) {
     anchor = project(source.lon, source.lat, -source.depth)

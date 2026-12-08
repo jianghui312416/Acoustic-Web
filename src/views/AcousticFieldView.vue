@@ -87,6 +87,7 @@
       :direction-lines="fieldSliceDirectionLines"
       :clip-body="verticalSliceControls.clipBody"
       :signal-excess-params="signalExcessParams"
+      :range-ring-pd-params="rangeRingPdParams"
       @arrow-azimuth="onTerrainArrowAzimuth"
       :initial-bounds="globeSelection"
       :initial-bounds-token="globeSelectionToken"
@@ -107,11 +108,12 @@
     />
 
     <AcousticRunPanel v-if="viewMode === 'terrain' && terrainRunVisible && runSettingsHiddenPanelId !== CURRENT_RUN_PANEL_ID" :minimized="terrainRunMinimized"
+      :dynamic="currentFieldIsDynamic"
       :busy="loading" :ray-busy="dynamicRayLoading || currentSliceLoading" :ready="!!terrainField" :failed="!!errorText" :source="terrainSource" :anchor="terrainAnchor" :time="terrainRunTime"
       :dock-index="runPanelDockIndex(CURRENT_RUN_PANEL_ID)" :dock-count="minimizedRunPanelCount"
       :slice-open="currentFieldSliceOpen" :scene-bounds="terrainSceneBounds"
       :style="{ opacity: terrainLeaving ? 0 : 1, transition: 'opacity 0.32s ease', pointerEvents: terrainLeaving ? 'none' : 'auto' }"
-      @run="runTerrainField" @slice="toggleTerrainSlice" @settings="openCurrentRunSettings"
+      @run="runCurrentFieldFromPanel" @slice="handleCurrentSliceClick" @settings="openCurrentRunSettings"
       @run-at="runCurrentRunAt"
       @minimize="minimizeTerrainRun" @restore="restoreTerrainRun" @close="closeTerrainRun" />
 
@@ -138,7 +140,9 @@
       :time="stationPositionTime"
       :busy="loading"
       :has-run="stationPositionHasRun"
+      :dynamic="currentFieldIsDynamic"
       @run="runStationPositionCard"
+      @run-dynamic="runDynamicFromSettings"
       @close="closeStationPositionCard"
       @settings="toggleTerrainSettings"
     />
@@ -895,7 +899,12 @@
         <span>高度：<b>{{ coordStatus.height }}</b></span>
         <span>层级：<b>{{ coordStatus.level }}</b></span>
       </div>
-      <UserMenu inline />
+      <div class="coord-status-right">
+        <span class="fps-readout" :title="`帧间隔 ${renderFrameMs.toFixed(1)} ms`">
+          <b>{{ renderFps }}</b> FPS
+        </span>
+        <UserMenu inline />
+      </div>
     </div>
 
     <!-- 旧布局保留在源码中作为兼容参考，不参与渲染。 -->
@@ -1576,6 +1585,11 @@ import {
 import { verticalSliceControls } from '@/modules/acoustic/verticalSliceControls.js'
 import { simulationControls } from '@/modules/acoustic/simulationControls.js'
 import {
+  buildDynamicValues,
+  dynamicAnalysisControls,
+  resetDynamicAnalysisResult,
+} from '@/modules/acoustic/dynamicAnalysisControls.js'
+import {
   annotatePropagationReceiver,
   publishPropagationLink,
 } from '@/modules/array-fusion/propagationLinkState.js'
@@ -1609,6 +1623,7 @@ import {
 } from '@/modules/acoustic/sessionRestore.js'
 import { createDefaultNoiseScenario, validateNoiseScenario } from '@/utils/noiseTimeFrequency.js'
 import { useDraggablePanel } from '@/composables/useDraggablePanel.js'
+import { useFrameRate } from '@/composables/useFrameRate.js'
 import {
   BOTTOM_ACOUSTIC_DATA_TYPES,
   BOTTOM_TYPE_DATA_TYPE,
@@ -1620,6 +1635,8 @@ import {
 // 声场计算接口：提交参数后直接调用后端 portal 同步计算（不再读取静态 JSON）
 import {
   analyse3dTLRDByModel,
+  analyse3dDynamicTLRD,
+  analyse2dDynamicTLRD,
   analyse2dTLRDByModel,
   analyse2dRTRD,
   analyseIce2dRTRD,
@@ -1646,6 +1663,8 @@ const props = defineProps({
   viewMode: { type: String, default: 'globe' },
   runToken: { type: Number, default: 0 },
   runSource: { type: String, default: 'example' },
+  /** 本次运行模式：normal 普通仿真 / dynamic 连续声场动态分析。 */
+  runMode: { type: String, default: 'normal' },
   signalRunToken: { type: Number, default: 0 },
   signalStopToken: { type: Number, default: 0 },
   thumbnailCollapsed: { type: Boolean, default: false },
@@ -1667,6 +1686,8 @@ const {
   resetPanelPosition: resetParameterPanelPosition,
 } = useDraggablePanel()
 const dataSource = ref('tlrd')
+// 右下角帧率：反映当前渲染主循环的实际 FPS 与帧间隔。
+const { fps: renderFps, frameMs: renderFrameMs } = useFrameRate()
 const analysisMode = ref(
   props.activeSubmoduleId === 'noise' ? 'noise' : props.activeSubmoduleId === '2d' ? '2d' : '3d'
 )
@@ -2101,10 +2122,10 @@ const signalExcessNoiseLevel = computed(() => {
   const level = Number(forecastNoiseSummary.value?.bandLevelDb)
   return Number.isFinite(level) ? level : null
 })
-/** 打开信号余量且 NL 可用时的 SE 参数；否则返回 null（保持原场渲染）。 */
-const signalExcessParams = computed(() => {
+/** Pd50 边界参数不受显示开关影响，保证开关信号余量前后距离环完全一致。 */
+const rangeRingPdParams = computed(() => {
   const noiseLevel = signalExcessNoiseLevel.value
-  if (!signalExcessState.enabled || !Number.isFinite(noiseLevel)) return null
+  if (!Number.isFinite(noiseLevel)) return null
   return {
     sourceLevel: signalExcessState.sourceLevel,
     noiseLevel,
@@ -2118,6 +2139,10 @@ const signalExcessParams = computed(() => {
     threeColor: signalExcessState.threeColor,
   }
 })
+/** 打开信号余量且 NL 可用时的 SE 参数；否则返回 null（保持原场渲染）。 */
+const signalExcessParams = computed(() => (
+  signalExcessState.enabled ? rangeRingPdParams.value : null
+))
 /** 把单个 TL 场包成 SE 场；未启用或参数无效时原样返回。 */
 function wrapSignalExcess(field) {
   const params = signalExcessParams.value
@@ -3453,6 +3478,29 @@ function runTerrainField() {
     if (loading.value) return
     submitCalculation()
   })
+}
+/** 当前胶囊的运行按钮：动态分析声场重新运行动态分析，否则按普通仿真重算。 */
+function runCurrentFieldFromPanel() {
+  if (loading.value) return
+  if (currentFieldIsDynamic.value) {
+    submitDynamicCalculation()
+    return
+  }
+  runTerrainField()
+}
+/** 当前胶囊的二维切面按钮：动态分析声场触发二维动态声场（不含声线）。 */
+function handleCurrentSliceClick() {
+  if (currentFieldIsDynamic.value) {
+    runDynamic2dSlice()
+    return
+  }
+  toggleTerrainSlice()
+}
+/** 参数卡片内「运行动态分析」：关闭卡片后按当前参数运行动态分析。 */
+function runDynamicFromSettings() {
+  if (loading.value) return
+  closeStationPositionCard()
+  submitDynamicCalculation()
 }
 /** 地形上单击取点后，同步侧边栏「仿真配置」的经纬度。 */
 function dismissSignalPlaybackForFieldRun() {
@@ -5344,6 +5392,18 @@ let omni2dTimer = 0
 let omni2dLayerToken = 0
 /** 当前三维极坐标纹理；海面投影复用其 A 通道，保证与体渲染采用同一地形掩膜 */
 let currentVolumeTexture = null
+/**
+ * 连续声场（动态分析）各帧解析结果与体纹理。
+ * 元素结构：{ value, label, parsed, texture }
+ * 滑杆切换时直接用对应帧的 texture 重新装载三维体，渲染方式与普通声场一致。
+ */
+const dynamicFrames = shallowRef([])
+/** 当前结果是否来自连续声场（动态分析）：用于胶囊样式、运行/切面行为、参数卡片。 */
+const currentFieldIsDynamic = ref(false)
+/** 连续二维声场（动态分析）各帧剖面，供二维切面窗口随滑杆切换。 */
+const dynamic2dFrames = shallowRef([])
+/** 最近一次二维动态切面的方位/范围等元数据。 */
+const dynamic2dMeta = shallowRef(null)
 /** 三维切面显示模式：off | single | multi */
 const sliceDisplayMode = ref('off')
 /** 是否启用了任意切面（单方位 / 多方位） */
@@ -6655,7 +6715,8 @@ function executeRunRequest() {
   resultPanelOpen.value = false
   nextTick(() => {
     if (loading.value) return
-    submitCalculation()
+    if (props.runMode === 'dynamic') submitDynamicCalculation()
+    else submitCalculation()
   })
 }
 
@@ -9495,13 +9556,24 @@ function adapt2dTlResponse(tlJson, azimuthDeg) {
       }
     : null
   const rawSoundProfile = response?.reconstructDataVS
-  const rawSoundDepth = Array.isArray(rawSoundProfile?.x) ? rawSoundProfile.x : rawProfile.z
-  const rawSoundSpeed = Array.isArray(rawSoundProfile?.y) ? rawSoundProfile.y : []
-  const sampledSoundDepth = rowIndices.map((index) => Number(rawSoundDepth?.[index] ?? rawProfile.z[index]))
-  const sampledSoundSpeed = rowIndices.map((index) => {
-    const value = Number(rawSoundSpeed[index])
-    return Number.isFinite(value) && value > 0 ? value : null
-  })
+  // 声速剖面使用后端返回的真实 SSP 深度轴（HYCOM 为 0/10/20…，自定义剖面为
+  // 输入深度），不能按 TL 深度行下标重采样，否则会与后端实际 SSP 深度不一致。
+  let sspDepth = []
+  let sspSpeed = []
+  if (Array.isArray(rawSoundProfile?.x) && Array.isArray(rawSoundProfile?.y)) {
+    const length = Math.min(rawSoundProfile.x.length, rawSoundProfile.y.length)
+    for (let i = 0; i < length; i++) {
+      const depth = Number(rawSoundProfile.x[i])
+      const speed = Number(rawSoundProfile.y[i])
+      if (!Number.isFinite(depth)) continue
+      sspDepth.push(depth)
+      sspSpeed.push(Number.isFinite(speed) && speed > 0 ? speed : null)
+    }
+  }
+  if (!sspDepth.length) {
+    sspDepth = rowIndices.map((index) => Number(rawProfile.z[index]))
+    sspSpeed = rowIndices.map(() => null)
+  }
   return {
     'Technical Support': tlJson?.['Technical Support'] || 'XWOcean',
     Data: {
@@ -9515,7 +9587,7 @@ function adapt2dTlResponse(tlJson, azimuthDeg) {
           Response: {
             calcFrequency: response.calcFrequency,
             altitudeList: { size: altitude ? 1 : 0, pairedDataVS: altitude ? [altitude] : [] },
-            reconstructDataVS: { size: row, x: sampledSoundDepth, y: sampledSoundSpeed },
+            reconstructDataVS: { size: sspDepth.length, x: sspDepth, y: sspSpeed },
             loadingTlv: {
               row,
               col,
@@ -10482,8 +10554,324 @@ function archiveCurrent3dRun() {
   }) : null
 }
 
+/** 把某帧点位值写回当前计算参数，使界面摘要与声源标记跟随滑杆。 */
+function dynamicFrameParams(frame, axis) {
+  if (!frame) return
+  if (axis === 'time') {
+    const iso = String(frame.value || '').replace(' ', 'T')
+    if (iso) calcParams.value.time = iso
+  } else if (axis === 'frequency') {
+    const frequency = Number(frame.value)
+    if (Number.isFinite(frequency) && frequency > 0) {
+      calcParams.value.minFreq = frequency
+      calcParams.value.maxFreq = frequency
+    }
+  } else if (axis === 'sourceDepth') {
+    const depth = Number(frame.value)
+    if (Number.isFinite(depth)) calcParams.value.srcDepth = depth
+  }
+}
+
+/**
+ * 把连续声场单帧的业务响应包装成标准门户响应，供既有 TL 解析器复用。
+ * loaderData / parseAnalyse3DTlrd 都按 Data.Units[].Response 结构读取。
+ */
+function dynamicFramePortal(frame) {
+  return {
+    Data: {
+      TaskId: frame?.jobId || '',
+      Units: [{
+        Plugin: 'Analyse3DTLRDDynamic',
+        Response: frame?.response || frame,
+        ResultCode: 0,
+      }],
+    },
+  }
+}
+
+/**
+ * 连续声场（动态分析）运行入口。请求后端一次性计算时间 / 频率 / 声源深度
+ * 多个点位，首帧沿用普通三维声场的完整渲染流程，其余帧解码为体纹理缓存，
+ * 之后由「动态分析」滑杆切换。
+ */
+async function runDynamicField() {
+  if (loading.value) return
+  const spec = buildDynamicValues(dynamicAnalysisControls)
+  if (!spec.values.length) {
+    errorText.value = '动态分析没有可用点位，请检查时间、频率或声源深度范围。'
+    dynamicAnalysisControls.running = false
+    return
+  }
+  dynamicAnalysisControls.running = true
+  loading.value = true
+  loadingMessage.value = '检查声源区域海冰覆盖…'
+  errorText.value = ''
+  runtimeError.value = ''
+  dynamicFrames.value = []
+  dynamicAnalysisControls.active = false
+  try {
+    if (!soundField) throw new Error('Cesium 未就绪，请稍后重试')
+    await detectModelSeaIce()
+    const payload = commonPortalParams({
+      range: Number(calcParams.value.range),
+      minFreq: Number(calcParams.value.minFreq),
+      maxFreq: Number(calcParams.value.maxFreq),
+      sector: Number(calcParams.value.sector),
+      dynamicAxis: spec.axis,
+      dynamicValues: spec.values,
+    })
+    loadingMessage.value = `连续声场计算中（${spec.values.length} 个点位）…`
+    const json = await analyse3dDynamicTLRD(
+      payload,
+      calcParams.value.model,
+      calcParams.value.regionType === 'ice',
+    )
+    const business = portalUnitResponse(json)
+    const frames = Array.isArray(business?.frames) ? business.frames : []
+    if (!frames.length) throw new Error('连续声场接口未返回任何结果')
+    // 用第一帧建立完整渲染上下文（bounds / 声源 / 工作区等），与普通运行一致。
+    dynamicFrameParams(frames[0], spec.axis)
+    await loadData({ response: dynamicFramePortal(frames[0]), regionType: calcParams.value.regionType })
+    if (!raySourceData.value || !currentVolumeTexture) {
+      throw new Error('连续声场首帧渲染失败')
+    }
+    const records = [{
+      value: frames[0].value,
+      label: frames[0].label || spec.labels[0] || String(frames[0].value),
+      parsed: raySourceData.value,
+      texture: currentVolumeTexture,
+    }]
+    const strictNearest = volumeRenderingControls.strictNearest === true
+    for (let index = 1; index < frames.length; index++) {
+      loading.value = true
+      loadingMessage.value = `解码连续声场 ${index + 1}/${frames.length}…`
+      const frame = frames[index]
+      const parsed = parseAnalyse3DTlrd(dynamicFramePortal(frame))
+      const texture = decodeTlrdPolarVolume(parsed, {
+        sourceLon: Number(calcParams.value.coordX),
+        sourceLat: Number(calcParams.value.coordY),
+        angleInterp: strictNearest ? 1 : TLRD_ANGLE_INTERP,
+        strictNearest,
+      })
+      try {
+        await maskVolumeByTerrain(texture, viewer?.scene?.terrainProvider)
+      } catch (error) {
+        console.warn('[连续声场地形掩膜]', error?.message ?? error)
+      }
+      records.push({
+        value: frame.value,
+        label: frame.label || spec.labels[index] || String(frame.value),
+        parsed,
+        texture,
+      })
+    }
+    dynamicFrames.value = records
+    dynamicAnalysisControls.resultAxis = spec.axis
+    dynamicAnalysisControls.values = records.map((record) => record.value)
+    dynamicAnalysisControls.labels = records.map(
+      (record, index) => record.label || spec.labels[index] || String(record.value),
+    )
+    dynamicAnalysisControls.sliderIndex = 0
+    dynamicAnalysisControls.active = true
+    currentFieldIsDynamic.value = true
+    // 新的动态分析结果会让旧的二维动态切面失效，等用户点击切面时再按当前帧重算。
+    dynamic2dFrames.value = []
+    dynamic2dMeta.value = null
+  } catch (err) {
+    console.error('[连续声场]', err)
+    if (!computeProgressState.stopRequested) {
+      errorText.value = err?.message || String(err)
+    }
+  } finally {
+    dynamicAnalysisControls.running = false
+    loading.value = false
+    buildProgress.value = 0
+    loadingMessage.value = ''
+  }
+}
+
+function submitDynamicCalculation() {
+  activeMapPick.value = ''
+  currentJobId.value = ''
+  if (props.viewMode === 'terrain' && analysisMode.value === '3d') {
+    terrainRunVisible.value = true
+    terrainRunMinimized.value = false
+    removeRunPanelFromDock(CURRENT_RUN_PANEL_ID)
+    terrainAnchor.value = null
+    terrainRunTime.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    terrainSource.value = { lon: Number(calcParams.value.coordX), lat: Number(calcParams.value.coordY), depth: Number(calcParams.value.srcDepth) }
+    terrainRadiusKm.value = Number(calcParams.value.range) * 1.852
+    parameterPanelOpen.value = false
+  }
+  return runDynamicField()
+}
+
+/**
+ * 二维动态声场：对当前声源/方位按动态维度并行编排多个 Analyse2DTLRD，
+ * 各帧在二维切面窗口中显示，暂不涉及声线。
+ */
+async function runDynamic2dSlice() {
+  if (loading.value || currentSliceLoading.value) return
+  const spec = buildDynamicValues(dynamicAnalysisControls)
+  if (!spec.values.length) {
+    errorText.value = '动态分析没有可用点位，请检查时间、频率或声源深度范围。'
+    return
+  }
+  const source = terrainSource.value || sourcePoint.value || {
+    lon: Number(calcParams.value.coordX),
+    lat: Number(calcParams.value.coordY),
+    depth: Number(calcParams.value.srcDepth),
+  }
+  const sourceLon = Number(source?.lon)
+  const sourceLat = Number(source?.lat)
+  if (!Number.isFinite(sourceLon) || !Number.isFinite(sourceLat)) {
+    errorText.value = '二维动态声场缺少有效的声源经纬度。'
+    return
+  }
+  const internalAzimuth = normalizeAzimuth360(Number(sliceAzimuthDeg.value) || 0)
+  const bearingCompass = internalAzimuthToCompassBearing(internalAzimuth)
+  const baseParams = currentFieldBaseParams.value || calcParams.value
+  const rangeNm = sourceRadiusKm.value > 0
+    ? Math.max(0.1, sourceRadiusKm.value / 1.852)
+    : Math.max(0.1, Number(baseParams.range) || 20)
+  const sourceDepth = Number(source?.depth ?? source?.depth_m ?? baseParams.srcDepth)
+  const payload = portalParamsFor(baseParams, {
+    coordX: sourceLon,
+    coordY: sourceLat,
+    srcDepth: Number.isFinite(sourceDepth) ? sourceDepth : Number(calcParams.value.srcDepth),
+    range: rangeNm,
+    azimuth: bearingCompass,
+    rtimeRes: 0,
+    dynamicAxis: spec.axis,
+    dynamicValues: spec.values,
+  })
+  const ice = calcParams.value.regionType === 'ice'
+  const model = String(baseParams.model || calcParams.value.model || 'bellhop').toLowerCase()
+  currentSliceLoading.value = true
+  errorText.value = ''
+  try {
+    const json = await analyse2dDynamicTLRD(payload, model, ice)
+    const business = portalUnitResponse(json)
+    const frames = Array.isArray(business?.frames) ? business.frames : []
+    if (!frames.length) throw new Error('二维动态声场接口未返回任何结果')
+    const taskId = String(json?.Data?.TaskId || '').trim()
+    const records = frames.map((frame, index) => {
+      const adaptedData = adapt2dTlResponse(dynamicFramePortal(frame), bearingCompass)
+      const parsed = parseAnalyse3DTlrd(adaptedData)
+      return {
+        value: frame.value,
+        label: frame.label || spec.labels[index] || String(frame.value),
+        profile: {
+          data: adaptedData,
+          soundProfile: parsed.soundProfile,
+          rayData: null,
+          animated: false,
+          azimuth: internalAzimuth,
+          lineCount: 0,
+          sourceLon,
+          sourceLat,
+          sourceDepthM: payload.srcDepth,
+          maxRadiusM: rangeNm * 1852,
+          fieldTaskId: taskId,
+        },
+      }
+    })
+    dynamic2dFrames.value = records
+    dynamic2dMeta.value = { bearingCompass, internalAzimuth, rangeNm, sourceLon, sourceLat }
+    const fieldId = currentFieldSliceId()
+    const index = Math.max(0, Math.min(records.length - 1, Math.round(Number(dynamicAnalysisControls.sliderIndex) || 0)))
+    const record = records[index]
+    const ownerField = terrainField.value
+    openOrCreateSignalSliceWindow(fieldId, {
+      profile: record.profile,
+      soundField: ownerField,
+      soundProfile: record.profile.soundProfile || ownerField?.soundProfile || null,
+      label: record.label || terrainRunTime.value || '时间未记录',
+      accent: '#a07bff',
+      minimized: false,
+      kind: 'current',
+      bottomTypeSegments: [...bottomTypeSegments.value],
+      bottomTypeState: bottomTypeState.value,
+    })
+    viewer?.scene?.requestRender?.()
+  } catch (error) {
+    if (!computeProgressState.stopRequested) {
+      errorText.value = `二维动态声场计算失败：${error?.message ?? error}`
+    }
+  } finally {
+    currentSliceLoading.value = false
+  }
+}
+
+/** 用指定帧的体纹理替换当前三维声场（滑杆切换）。 */
+function applyDynamicFrame(index) {
+  const frames = dynamicFrames.value
+  if (!frames.length || !soundField) return
+  const clamped = Math.max(0, Math.min(frames.length - 1, Math.round(Number(index) || 0)))
+  const frame = frames[clamped]
+  if (!frame?.texture) return
+  // 只切换渲染的声场体，不改写 calcParams.time / frequency / srcDepth：
+  // 改写时间会驱动地形光照（太阳/月亮方位）等随时间变化的渲染，导致区域外观
+  // 跟着滑杆变化。这里让场景区域保持稳定，仅替换体纹理与声源深度标记。
+  raySourceData.value = frame.parsed
+  currentVolumeTexture = frame.texture
+  terrainTexture.value = frame.texture
+  soundField.depthExaggeration = depthExaggeration.value
+  const volume = soundField.setVolume(frame.texture, (raw) => raw)
+  volumeData.value = volume
+  if (dynamicAnalysisControls.resultAxis === 'sourceDepth') {
+    const depth = Number(frame.value)
+    if (Number.isFinite(depth)) {
+      if (sourcePoint.value) sourcePoint.value.depth_m = depth
+      if (terrainSource.value) terrainSource.value = { ...terrainSource.value, depth }
+    }
+  }
+  syncSoundField()
+  updateSliceCurtain()
+  applyDynamic2dFrame(clamped)
+  soundField.requestRender()
+}
+
+/** 当前（可含动态分析）声场胶囊对应的二维切面窗口 fieldId。 */
+function currentFieldSliceId() {
+  return `current:${currentJobId.value || CURRENT_RUN_PANEL_ID}`
+}
+
+/** 把指定帧的二维动态剖面同步到已打开的二维切面窗口。 */
+function applyDynamic2dFrame(index) {
+  const records = dynamic2dFrames.value
+  if (!records.length) return
+  const clamped = Math.max(0, Math.min(records.length - 1, Math.round(Number(index) || 0)))
+  const record = records[clamped]
+  if (!record?.profile) return
+  const fieldId = currentFieldSliceId()
+  const win = signalSliceWindows.value.find(window => window.fieldId === fieldId)
+  if (!win || win.sliceOpen === false) return
+  updateSignalSliceWindow(win.id, {
+    profile: record.profile,
+    label: record.label || terrainRunTime.value,
+  })
+}
+
+watch(
+  () => dynamicAnalysisControls.sliderIndex,
+  (index) => {
+    if (!dynamicAnalysisControls.active) return
+    applyDynamicFrame(index)
+  },
+)
+
+// 切换动态维度（时间/频率/声源深度）时保留当前已渲染的动态结果与滑杆，
+// 直到用户重新“运行动态分析”才替换。否则仅切换维度就会让滑杆消失。
+
 function submitCalculation() {
   activeMapPick.value = ''
+  // 普通仿真运行会覆盖当前三维体，清空上一次连续声场结果的滑杆状态。
+  resetDynamicAnalysisResult()
+  dynamicFrames.value = []
+  currentFieldIsDynamic.value = false
+  dynamic2dFrames.value = []
+  dynamic2dMeta.value = null
   if (analysisMode.value === '3d') archiveCurrent3dRun()
   currentJobId.value = ''
   if (props.viewMode === 'terrain' && analysisMode.value === '3d') {
@@ -13291,6 +13679,9 @@ input[type='range']:disabled {
 }
 .coord-status span { color: #cfe3f0; }
 .coord-status b { color: #ffffff; font-weight: 500; }
+.coord-status-right { flex: 0 0 auto; display: flex; align-items: center; gap: 14px; pointer-events: auto; }
+.fps-readout { display: inline-flex; align-items: center; gap: 4px; color: #8fb3c6; font-size: 12px; font-variant-numeric: tabular-nums; }
+.fps-readout b { color: #65f0d2; font-weight: 600; }
 
 @media (max-width: 1050px) {
   .parameter-window { top: 110px; }
