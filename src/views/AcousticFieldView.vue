@@ -2294,7 +2294,6 @@ watch(signalExcessTrackFields, (layers) => {
 }, { immediate: true })
 
 const SIGNAL_EXCESS_SLICE_STEP_M = 1852
-const MAX_SIGNAL_EXCESS_SLICES = 360
 
 function waitMs(ms) {
   return new Promise(resolve => setTimeout(resolve, ms))
@@ -2565,9 +2564,6 @@ async function startSignalExcessTrailSimulation() {
     if (!signalExcessTrailState.running || runId !== signalExcessSliceRunId) return
     const specs = buildSignalExcessSliceSpecs(routes)
     if (!specs.length) throw new Error('航段长度不足 1 海里，无法生成垂直切面')
-    if (specs.length > MAX_SIGNAL_EXCESS_SLICES) {
-      throw new Error(`1 海里切面数量 ${specs.length} 超过上限 ${MAX_SIGNAL_EXCESS_SLICES}，请缩短航线`)
-    }
     signalExcessTrailState.message = `正在按 1 海里计算垂直航线切面（0/${specs.length}）…`
     // 阶段 2：逐个位置重新调用后端计算，全部完成后再整体渲染。
     const layers = await computeSignalExcessSlices(specs, originalParams, runId)
