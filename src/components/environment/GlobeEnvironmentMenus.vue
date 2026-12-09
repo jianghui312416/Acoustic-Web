@@ -54,6 +54,25 @@
       <span class="selection-coordinate coordinate-s">{{ selectionCoordLabels.south }}</span>
       <span class="selection-coordinate coordinate-w">{{ selectionCoordLabels.west }}</span>
       <span class="selection-coordinate coordinate-e">{{ selectionCoordLabels.east }}</span>
+      <span v-if="selectionSpanLabels" class="selection-size selection-size-w">宽 {{ selectionSpanLabels.width }}</span>
+      <span v-if="selectionSpanLabels" class="selection-size selection-size-h">高 {{ selectionSpanLabels.height }}</span>
+    </template>
+    <template v-if="selectionComplete && !mapPickActive && !submitting">
+      <span
+        class="selection-move"
+        title="拖动移动框选区域"
+        @pointerdown.stop.prevent="startSelectionMove"
+        @wheel.prevent.stop="forwardSelectionWheel"
+      ></span>
+      <span
+        v-for="handle in SELECTION_HANDLES"
+        :key="handle.key"
+        class="selection-handle"
+        :class="`handle-${handle.key}`"
+        :title="handle.label"
+        :aria-label="handle.label"
+        @pointerdown.stop.prevent="startSelectionResize(handle.key, $event)"
+      ></span>
     </template>
   </div>
   <div
@@ -189,7 +208,7 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Cesium } from '@/utils/cesium.js'
 import { buildOceanFrontImage } from '@/utils/oceanFrontOverlay.js'
 import { buildSeaLevelAnomalyImage } from '@/utils/mesoscaleEddyOverlay.js'
@@ -197,7 +216,9 @@ import {
   environmentFeatureOverlayState,
   forgetMesoscaleEddyOverlay,
   forgetOceanFrontOverlay,
+  forgetFeatureSelection,
   rememberFeatureBoundary,
+  rememberFeatureSelection,
   rememberMesoscaleEddyOverlay,
   rememberOceanFrontOverlay,
 } from '@/modules/environment/environmentFeatureOverlayState.js'
@@ -212,6 +233,7 @@ import {
   getEnvDataStation,
 } from '@/api/soundFieldApi.js'
 import { toggleWindFieldPanel, windFieldState } from '@/modules/wind/windFieldStore.js'
+import { formatDistanceKm, terrainBoundsKm } from '@/utils/terrainPreview.js'
 
 const props = defineProps({
   viewer: { type: Object, default: null },
@@ -236,6 +258,17 @@ const FEATURES = Object.freeze([
   { id: 'waveguide', label: '波导特征', icon: '⌁', description: '声道轴与截止频率', modes: ['point'], endpoint: 'AnalyseWaveguide · SN 16', protocol: '分析指定位置的声道轴、波导截止频率及有效模态。' },
   { id: 'ocean-front', label: '海洋峰', icon: '∿', description: '海洋表层锋区域分析', modes: ['region'], endpoint: 'AnalyseOceanFront · SN 145', protocol: '后端 AnalyseOceanFront：查询区域经纬跨度均不得小于 0.5°。' },
   { id: 'eddy', label: '中尺度涡', icon: '◉', description: '涡旋识别与轨迹', modes: ['region'], endpoint: 'AnalysePetEddy · SN 145', protocol: '查询区域经纬跨度均不得小于 1°，连续天数为 1–366。' },
+])
+
+const SELECTION_HANDLES = Object.freeze([
+  { key: 'nw', label: '左上角缩放' },
+  { key: 'n', label: '上边缩放' },
+  { key: 'ne', label: '右上角缩放' },
+  { key: 'e', label: '右边缩放' },
+  { key: 'se', label: '右下角缩放' },
+  { key: 's', label: '下边缩放' },
+  { key: 'sw', label: '左下角缩放' },
+  { key: 'w', label: '左边缩放' },
 ])
 
 const activeFeatureId = ref('')
@@ -272,10 +305,16 @@ const screenCursorStyle = computed(() => screenCursor.value ? {
 const screenLoadStyle = computed(() => {
   const selection = screenSelection.value
   if (!selection) return null
-  return {
-    left: `${(selection.startX + selection.endX) / 2}px`,
-    top: `${Math.max(selection.startY, selection.endY) + 10}px`,
-  }
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 0
+  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 0
+  const centerX = (selection.startX + selection.endX) / 2
+  const bottom = Math.max(selection.startY, selection.endY)
+  const topEdge = Math.min(selection.startY, selection.endY)
+  const maxLeft = viewportWidth ? viewportWidth - 44 : centerX
+  const left = Math.min(maxLeft, Math.max(44, centerX))
+  let top = bottom + 10
+  if (viewportHeight && top + 30 > viewportHeight - 8) top = Math.max(8, topEdge - 36)
+  return { left: `${left}px`, top: `${top}px` }
 })
 const screenCursorLabel = computed(() => {
   const cursor = screenCursor.value
@@ -287,6 +326,18 @@ const selectionCoordLabels = computed(() => ({
   east: `${Number(form.topRightX).toFixed(3)}°`,
   north: `${Number(form.topRightY).toFixed(3)}°`,
 }))
+const selectionSpanLabels = computed(() => {
+  const west = Number(form.bottomLeftX)
+  const east = Number(form.topRightX)
+  const south = Number(form.bottomLeftY)
+  const north = Number(form.topRightY)
+  if (![west, east, south, north].every(Number.isFinite)) return null
+  const { widthKm, heightKm } = terrainBoundsKm({ west, south, east, north })
+  return {
+    width: formatDistanceKm(widthKm),
+    height: formatDistanceKm(heightKm),
+  }
+})
 let mapHandler = null
 let mapSelectionEntity = null
 let mapSelectionSecondaryEntity = null
@@ -303,6 +354,8 @@ let mesoscaleEddyLayerToken = 0
 let mesoscaleEddyContourEntities = []
 let featureBoundaryEntities = []
 let mapPointMarker = null
+let restoringSelection = false
+let selectionDrag = null
 
 const form = reactive({
   dataSource: 'HYCOM', dataType: 'DT_ENV_SOUND', time: '2025-01-02T12:00:00',
@@ -367,6 +420,7 @@ function updateScreenSelection(position, point) {
 }
 
 function removeMapSelection() {
+  stopSelectionAdjust()
   const current = liveViewer()
   if (current && mapSelectionEntity) current.entities?.remove?.(mapSelectionEntity)
   if (current && mapSelectionSecondaryEntity) current.entities?.remove?.(mapSelectionSecondaryEntity)
@@ -567,7 +621,7 @@ function ensureSelectionEntity() {
   }))
 }
 
-/** 海洋锋/中尺度涡渲染后只保留不规则地理边界，去掉规则矩形填充和屏幕框。 */
+/** 海洋锋/中尺度涡渲染后只去掉规则矩形填充；屏幕坐标标签、尺寸与“加载”按钮保留。 */
 function hideSelectionRectangleFill() {
   const current = liveViewer()
   if (current) {
@@ -580,7 +634,6 @@ function hideSelectionRectangleFill() {
   mapSelectionSecondaryEntity = null
   mapSelectionOutlineEntity = null
   mapSelectionCornerEntities = []
-  screenSelection.value = null
 }
 
 function applySelectedBounds() {
@@ -607,6 +660,12 @@ function setSelectedBounds(bounds) {
   form.bottomLeftY = selectedBounds.south
   form.topRightX = selectedBounds.east
   form.topRightY = selectedBounds.north
+  rememberFeatureSelection({
+    featureId: activeFeatureId.value,
+    mode: activeMode.value,
+    bounds: selectedBounds,
+    form,
+  })
   if (activeFeatureId.value === 'ocean-front'
     && (selectedBounds.east - selectedBounds.west < 0.5 || selectedBounds.north - selectedBounds.south < 0.5)) {
     errorText.value = '海洋锋查询区域的经纬跨度均须不小于 0.5°，请重新框选。'
@@ -628,6 +687,140 @@ function screenSelectionBounds() {
     east,
     north: Math.max(start.lat, end.lat),
   }
+}
+
+function clampNumber(value, min, max) {
+  return Math.min(max, Math.max(min, value))
+}
+
+function selectionViewportSize() {
+  const canvas = liveViewer()?.canvas
+  return {
+    width: canvas?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 0),
+    height: canvas?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 0),
+  }
+}
+
+function currentScreenRect() {
+  const selection = screenSelection.value
+  if (!selection) return null
+  return {
+    left: Math.min(selection.startX, selection.endX),
+    top: Math.min(selection.startY, selection.endY),
+    width: Math.abs(selection.endX - selection.startX),
+    height: Math.abs(selection.endY - selection.startY),
+  }
+}
+
+function applyScreenRectToSelection(rect) {
+  screenSelection.value = {
+    startX: rect.left,
+    startY: rect.top,
+    endX: rect.left + rect.width,
+    endY: rect.top + rect.height,
+  }
+  const bounds = screenSelectionBounds()
+  if (bounds) setSelectedBounds(bounds)
+  liveViewer()?.scene?.requestRender?.()
+}
+
+function resizeSelectionRect(rect, handle, dx, dy, viewportWidth, viewportHeight) {
+  const key = String(handle || '').toLowerCase()
+  const min = 12
+  const margin = 4
+  let left = rect.left
+  let top = rect.top
+  let right = rect.left + rect.width
+  let bottom = rect.top + rect.height
+  if (key.includes('w')) left = clampNumber(left + dx, margin, right - min)
+  if (key.includes('e')) right = clampNumber(right + dx, left + min, viewportWidth - margin)
+  if (key.includes('n')) top = clampNumber(top + dy, margin, bottom - min)
+  if (key.includes('s')) bottom = clampNumber(bottom + dy, top + min, viewportHeight - margin)
+  return {
+    left,
+    top,
+    width: Math.max(min, right - left),
+    height: Math.max(min, bottom - top),
+  }
+}
+
+function stopSelectionAdjust() {
+  selectionDrag = null
+  window.removeEventListener('pointermove', onSelectionAdjustMove)
+  window.removeEventListener('pointerup', onSelectionAdjustEnd)
+  window.removeEventListener('pointercancel', onSelectionAdjustEnd)
+}
+
+function onSelectionAdjustMove(event) {
+  if (!selectionDrag || event.pointerId !== selectionDrag.pointerId) return
+  const { width, height } = selectionViewportSize()
+  if (!width || !height) return
+  const dx = event.clientX - selectionDrag.startX
+  const dy = event.clientY - selectionDrag.startY
+  let next
+  if (selectionDrag.type === 'move') {
+    const margin = 4
+    next = {
+      left: clampNumber(selectionDrag.startRect.left + dx, margin, Math.max(margin, width - margin - selectionDrag.startRect.width)),
+      top: clampNumber(selectionDrag.startRect.top + dy, margin, Math.max(margin, height - margin - selectionDrag.startRect.height)),
+      width: selectionDrag.startRect.width,
+      height: selectionDrag.startRect.height,
+    }
+  } else {
+    next = resizeSelectionRect(selectionDrag.startRect, selectionDrag.handle, dx, dy, width, height)
+  }
+  applyScreenRectToSelection(next)
+}
+
+function onSelectionAdjustEnd(event) {
+  if (selectionDrag && event && event.pointerId !== selectionDrag.pointerId) return
+  stopSelectionAdjust()
+  selectionGeoLocked.value = true
+  const bounds = screenSelectionBounds()
+  if (bounds) setSelectedBounds(bounds)
+  liveViewer()?.scene?.requestRender?.()
+}
+
+function startSelectionAdjust(type, handle, event) {
+  if (event.button !== 0) return
+  const rect = currentScreenRect()
+  if (!rect) return
+  stopSelectionAdjust()
+  ensureSelectionEntity()
+  selectionGeoLocked.value = false
+  selectionDrag = {
+    type,
+    handle: type === 'resize' ? handle : '',
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    startRect: rect,
+  }
+  window.addEventListener('pointermove', onSelectionAdjustMove)
+  window.addEventListener('pointerup', onSelectionAdjustEnd)
+  window.addEventListener('pointercancel', onSelectionAdjustEnd)
+}
+
+function startSelectionMove(event) {
+  startSelectionAdjust('move', '', event)
+}
+
+function startSelectionResize(handle, event) {
+  startSelectionAdjust('resize', handle, event)
+}
+
+function forwardSelectionWheel(event) {
+  const canvas = liveViewer()?.canvas
+  if (!canvas || typeof WheelEvent === 'undefined') return
+  canvas.dispatchEvent(new WheelEvent('wheel', {
+    bubbles: true,
+    cancelable: true,
+    deltaMode: event.deltaMode,
+    deltaX: event.deltaX,
+    deltaY: event.deltaY,
+    clientX: event.clientX,
+    clientY: event.clientY,
+  }))
 }
 
 function projectSelectionToScreen() {
@@ -658,11 +851,12 @@ function projectSelectionToScreen() {
 }
 
 function onViewerPostRender() {
-  if (!screenSelection.value || !selectedBounds || activeMode.value !== 'region') return
+  if (activeMode.value !== 'region' || !selectedBounds) return
   if (selectionGeoLocked.value) {
     projectSelectionToScreen()
     return
   }
+  if (!screenSelection.value) return
   if (!mapPickActive.value) {
     const bounds = screenSelectionBounds()
     if (bounds) setSelectedBounds(bounds)
@@ -684,6 +878,7 @@ function startMapPick() {
   }
   stopMapPick({ keepSelection: false })
   removeMapPointMarker()
+  forgetFeatureSelection()
   mapPickActive.value = true
   current.canvas.style.cursor = 'crosshair'
   mapHandler = new Cesium.ScreenSpaceEventHandler(current.canvas)
@@ -807,6 +1002,34 @@ function restoreStoredFeatureOverlays() {
     }
   }
   if (stored.boundary && !stored.oceanFront && !stored.mesoscaleEddy) drawFeatureBoundary(stored.boundary)
+}
+
+/** 从地形视图返回全球视图后，恢复上次的框选范围、经纬度标签与“加载”按钮。 */
+function restoreStoredFeatureSelection() {
+  const stored = environmentFeatureOverlayState.selection
+  const bounds = stored?.bounds
+  if (!bounds) return
+  const feature = FEATURES.find(item => item.id === stored.featureId)
+  if (!feature || !feature.modes.includes('region')) return
+  restoringSelection = true
+  activeFeatureId.value = feature.id
+  activeMode.value = 'region'
+  if (stored.form) Object.assign(form, stored.form)
+  form.bottomLeftX = Number(bounds.west)
+  form.bottomLeftY = Number(bounds.south)
+  form.topRightX = Number(bounds.east)
+  form.topRightY = Number(bounds.north)
+  selectedBounds = {
+    west: Number(bounds.west),
+    south: Number(bounds.south),
+    east: Number(bounds.east),
+    north: Number(bounds.north),
+  }
+  selectionComplete.value = true
+  selectionGeoLocked.value = true
+  ensureSelectionEntity()
+  projectSelectionToScreen()
+  nextTick(() => { restoringSelection = false })
 }
 
 function drawOceanFrontAxes(current, axes) {
@@ -1036,15 +1259,27 @@ function toggleMotionPanel() {
 function closePanel() {
   stopMapPick({ keepSelection: false })
   removeMapPointMarker()
+  forgetFeatureSelection()
   activeFeatureId.value = ''
 }
 watch([activeFeatureId, activeMode], () => {
+  if (restoringSelection) return
   stopMapPick({ keepSelection: false })
   removeMapPointMarker()
   errorText.value = ''
   resultSummary.value = ''
   resultJson.value = ''
+  forgetFeatureSelection()
 })
+watch(form, () => {
+  if (!selectedBounds) return
+  rememberFeatureSelection({
+    featureId: activeFeatureId.value,
+    mode: activeMode.value,
+    bounds: selectedBounds,
+    form,
+  })
+}, { deep: true })
 watch(() => props.viewer, (viewer, previous) => {
   previous?.scene?.postRender?.removeEventListener?.(onViewerPostRender)
   viewer?.scene?.postRender?.addEventListener?.(onViewerPostRender)
@@ -1054,6 +1289,7 @@ watch(() => props.viewer, (viewer, previous) => {
   clearMesoscaleEddyLayer()
   clearFeatureBoundary()
   restoreStoredFeatureOverlays()
+  restoreStoredFeatureSelection()
 }, { immediate: true })
 
 function apiTime() { return String(form.time || '').replace('T', ' ') }
@@ -1191,7 +1427,7 @@ onBeforeUnmount(() => {
 .environment-selection-screen.active,
 .environment-selection-screen:not(.active),
 .environment-selection-screen.complete { border: 0; background: transparent; box-shadow: none; }
-/* 屏幕空间只保留坐标标签和加载按钮；规则矩形完全交给地球上的不规则投影框。 */
+/* 屏幕空间只保留坐标标签、尺寸与加载按钮；规则矩形完全交给地球上的不规则投影框。 */
 .environment-selection-screen .corner,
 .environment-selection-screen .selection-origin { display: none; }
 .environment-selection-screen .corner { position: absolute; width: 7px; height: 7px; border: 1px solid #052330; background: #63ecff; box-shadow: 0 0 7px rgba(99,236,255,.9); transform: translate(-50%,-50%); }
@@ -1201,17 +1437,30 @@ onBeforeUnmount(() => {
 .environment-selection-screen .corner-4 { left: 0; top: 100%; }
 .environment-selection-screen .selection-origin { position: absolute; left: 0; top: 0; width: 15px; height: 15px; border: 1px solid rgba(255,209,102,.95); border-radius: 50%; box-shadow: 0 0 9px rgba(255,209,102,.72); transform: translate(-50%,-50%); }
 .environment-selection-screen .selection-coordinate { position: absolute; padding: 2px 4px; color: #dffaff; border: 1px solid rgba(66,166,194,.46); border-radius: 3px; background: rgba(3,27,40,.86); font: 8px ui-monospace,monospace; white-space: nowrap; }
-.environment-selection-screen .coordinate-n { left: 50%; top: 0; transform: translate(-50%,-120%); }
-.environment-selection-screen .coordinate-s { left: 50%; bottom: 0; transform: translate(-50%,120%); }
-.environment-selection-screen .coordinate-w { left: 0; top: 50%; transform: translate(-110%,-50%); }
-.environment-selection-screen .coordinate-e { right: 0; top: 50%; transform: translate(110%,-50%); }
+.environment-selection-screen .coordinate-n { left: 50%; bottom: 100%; top: auto; transform: translate(-50%,-6px); }
+.environment-selection-screen .coordinate-s { right: 8px; left: auto; top: 100%; bottom: auto; transform: translateY(6px); }
+.environment-selection-screen .coordinate-w { right: 100%; left: auto; top: 50%; transform: translate(-6px,-50%); }
+.environment-selection-screen .coordinate-e { left: 100%; right: auto; top: 50%; transform: translate(6px,-50%); }
+.environment-selection-screen .selection-size { position: absolute; z-index: 1; padding: 1px 4px; color: #ffe0dd; border: 1px solid rgba(255,105,94,.42); border-radius: 3px; background: rgba(64,10,10,.78); font-family: 'Microsoft YaHei', ui-monospace, monospace; font-size: 9px; line-height: 1.4; white-space: nowrap; text-shadow: 0 1px 2px rgba(0,0,0,.8); }
+.environment-selection-screen .selection-size-w { right: 8px; bottom: 100%; top: auto; transform: translateY(-6px); }
+.environment-selection-screen .selection-size-h { left: 100%; top: calc(50% - 18px); transform: translate(6px,-50%); }
+.environment-selection-screen .selection-move { position: absolute; inset: 0; z-index: 0; pointer-events: auto; cursor: move; background: transparent; }
+.environment-selection-screen .selection-handle { position: absolute; z-index: 2; width: 8px; height: 8px; box-sizing: border-box; border: 1px solid rgba(99,236,255,.9); border-radius: 2px; background: #fff; box-shadow: 0 0 6px rgba(99,236,255,.55); pointer-events: auto; }
+.environment-selection-screen .handle-nw { top: 0; left: 0; transform: translate(-50%,-50%); cursor: nwse-resize; }
+.environment-selection-screen .handle-n { top: 0; left: 50%; transform: translate(-50%,-50%); cursor: ns-resize; }
+.environment-selection-screen .handle-ne { top: 0; right: 0; transform: translate(50%,-50%); cursor: nesw-resize; }
+.environment-selection-screen .handle-e { top: 50%; right: 0; transform: translate(50%,-50%); cursor: ew-resize; }
+.environment-selection-screen .handle-se { right: 0; bottom: 0; transform: translate(50%,50%); cursor: nwse-resize; }
+.environment-selection-screen .handle-s { bottom: 0; left: 50%; transform: translate(-50%,50%); cursor: ns-resize; }
+.environment-selection-screen .handle-sw { bottom: 0; left: 0; transform: translate(-50%,50%); cursor: nesw-resize; }
+.environment-selection-screen .handle-w { top: 50%; left: 0; transform: translate(-50%,-50%); cursor: ew-resize; }
 .environment-selection-cursor { position: absolute; z-index: 26; pointer-events: none; color: #e9fbff; font: 9px ui-monospace,monospace; transform: translate(-50%,-50%); }
 .environment-selection-cursor > i,.environment-selection-cursor::before,.environment-selection-cursor::after { content: ''; position: absolute; left: 50%; top: 50%; display: block; background: #ffd166; box-shadow: 0 0 5px rgba(255,209,102,.72); transform: translate(-50%,-50%); }
 .environment-selection-cursor > i { width: 5px; height: 5px; border-radius: 50%; }
 .environment-selection-cursor::before { width: 25px; height: 1px; }
 .environment-selection-cursor::after { width: 1px; height: 25px; }
 .environment-selection-cursor > span { position: absolute; left: 13px; top: 13px; padding: 3px 5px; white-space: nowrap; border: 1px solid rgba(89,192,218,.55); border-radius: 3px; background: rgba(4,28,41,.88); text-shadow: 0 1px 2px #00101d; }
-.environment-selection-load { position: absolute; z-index: 27; min-width: 70px; height: 28px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; color: #ffe4df; border: 1px solid rgba(255,105,94,.84); border-radius: 4px; background: rgba(62,18,21,.92); box-shadow: 0 6px 18px rgba(0,8,18,.5), 0 0 12px rgba(255,90,82,.18); cursor: pointer; font: 10px 'Microsoft YaHei',sans-serif; transform: translateX(-50%); }
+.environment-selection-load { position: absolute; z-index: 27; min-width: 64px; height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; color: #ffe4df; border: 1px solid rgba(255,105,94,.84); border-radius: 4px; background: rgba(62,18,21,.92); box-shadow: 0 6px 18px rgba(0,8,18,.5), 0 0 12px rgba(255,90,82,.18); cursor: pointer; font: 650 11px 'Microsoft YaHei',sans-serif; letter-spacing: 1px; transform: translateX(-50%); }
 .environment-selection-load:hover { color: #fff; border-color: #ff8178; background: rgba(91,25,29,.96); }
 .environment-selection-load > span { width: 8px; height: 8px; border: 1.5px solid #ff6b62; background: rgba(255,90,82,.16); }
 .globe-feature-menus { position: absolute; right: 18px; top: 82px; z-index: 23; width: 220px; display: grid; gap: 8px; color: #c9eefc; font-family: 'Microsoft YaHei', sans-serif; }

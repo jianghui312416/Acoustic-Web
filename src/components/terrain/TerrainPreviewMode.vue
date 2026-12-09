@@ -208,6 +208,14 @@
         </details>
       </div>
     </aside>
+
+    <TerrainEnvironmentLayers
+      v-if="active"
+      :top="envLayerMenuTop"
+      :max-height="envLayerMenuMaxHeight"
+      :bounds="grid?.bounds"
+      :source="{ lon: simulationControls.coordX, lat: simulationControls.coordY }"
+    />
     <slot :anchor="anchor" />
     <TerrainPreviewDock v-model:bounds="bounds" :collapsed="thumbnailCollapsed" :loading="status === 'loading'" :active="active"
       @update:collapsed="$emit('update:thumbnailCollapsed', $event)" @load="loadTerrainFromDock" />
@@ -254,6 +262,7 @@ import {
 import { TERRAIN_MAX_MESH_SEGMENTS } from '@/utils/terrainRendering.js'
 import UserMenu from '@/components/layout/UserMenu.vue'
 import TerrainPreviewDock from './TerrainPreviewDock.vue'
+import TerrainEnvironmentLayers from './TerrainEnvironmentLayers.vue'
 import TerrainStationCard from './TerrainStationCard.vue'
 import TrackPointCard from './TrackPointCard.vue'
 import TrackBathymetryProfile from './TrackBathymetryProfile.vue'
@@ -279,6 +288,8 @@ import {
   oceanCurrentOverlayActive, oceanCurrentRegional, OCEAN_CURRENT_OVERLAY_FIELD,
   regionalNoiseOverlayActive, weatherOverlayActive,
 } from '@/utils/weatherOverlay.js'
+import { environmentFeatureOverlayState } from '@/modules/environment/environmentFeatureOverlayState.js'
+import { drawEnvironmentFeatureOverlays } from '@/utils/environmentFeatureScene.js'
 import { SIGNAL_EXCESS_COLOR_STOPS, resolveSignalExcessDepthRange, resolveSignalExcessOffset } from '@/utils/signalExcess.js'
 import { signalExcessState } from '@/modules/acoustic/signalExcessState.js'
 import {
@@ -549,6 +560,8 @@ const measureShowProjection = ref(true)
 const measureProfile = ref([])
 const measurePanelOpen = ref(false)
 const measureTab = ref('draw')
+const envLayerMenuTop = computed(() => (measurePanelOpen.value ? 'calc(60% + 158px)' : '210px'))
+const envLayerMenuMaxHeight = computed(() => (measurePanelOpen.value ? 'calc(40% - 174px)' : 'calc(100% - 230px)'))
 let measureSerial = 0
 const MEASURE_TABS = Object.freeze([
   { id: 'draw', label: '地图标绘', icon: 'M4 20l4-1L20 7l-4-4L4 15zM13 6l4 4' },
@@ -976,6 +989,7 @@ function draw() {
     anchor.value = nextAnchor
     emit('anchor', nextAnchor)
   }
+  drawEnvironmentFeatureOverlays(canvasEl.value, lastScene, environmentFeatureOverlayState)
   if (weatherOverlayOn.value && lastScene?.project) {
     const field = currentOverlayField(weatherNoiseState)
     if (field && weatherNoiseState.regionalWeather) {
@@ -3206,6 +3220,14 @@ watch(() => [
 watch(() => [weatherNoiseState.oceanCurrentDepth, weatherNoiseState.oceanCurrentDynamic], () => {
   scheduleDraw()
   syncRayAnimation()
+})
+watch(() => [
+  environmentFeatureOverlayState.oceanFront,
+  environmentFeatureOverlayState.mesoscaleEddy,
+  environmentFeatureOverlayState.layers.oceanFront,
+  environmentFeatureOverlayState.layers.mesoscaleEddy,
+], () => {
+  scheduleDraw()
 })
 
 onBeforeUnmount(() => {

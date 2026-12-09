@@ -21,6 +21,7 @@
           class="coord-input"
           type="text"
           aria-label="纬度, 经度"
+          @input="onCoordInput"
           @keydown.enter.prevent="applyCoordEdit"
           @keydown.esc.prevent="cancelCoordEdit"
         />
@@ -175,7 +176,7 @@
       </label>
     </div>
 
-    <DynamicAnalysisControls v-if="dynamic" @run="$emit('run-dynamic')" />
+    <DynamicAnalysisControls @run="$emit('run-dynamic')" />
 
     <nav>
       <button type="button" class="run-action" :disabled="busy" @click="dynamic ? $emit('run-dynamic') : $emit('run')">
@@ -207,12 +208,14 @@ const simulationModels = SIMULATION_MODELS
 const coordInputEl = ref(null)
 const coordEditing = ref(false)
 const coordDraft = ref('')
+const coordOriginal = ref(null)
 const coordText = computed(() => formatCoordPair(simulation.coordY, simulation.coordX, simulation.coordFormat))
 const depthM = computed(() => Math.max(0, -Number(props.point?.elevation || 0)))
 function cycleCoordFormat() {
   simulation.coordFormat = nextCoordFormat(simulation.coordFormat)
 }
 function beginCoordEdit() {
+  coordOriginal.value = { lon: Number(simulation.coordX), lat: Number(simulation.coordY) }
   coordDraft.value = formatCoordPair(simulation.coordY, simulation.coordX, simulation.coordFormat)
   coordEditing.value = true
   nextTick(() => {
@@ -220,19 +223,37 @@ function beginCoordEdit() {
     coordInputEl.value?.select?.()
   })
 }
-function cancelCoordEdit() {
-  coordEditing.value = false
-  coordDraft.value = ''
-}
-function applyCoordEdit() {
+/** 输入经纬度时即时写回，避免改了坐标但没按回车就点运行仍使用旧位置。 */
+function onCoordInput() {
   const coords = parseCoordPair(coordDraft.value)
   if (!coords) return
   simulation.coordX = coords.lon
   simulation.coordY = coords.lat
   normalize()
+}
+function cancelCoordEdit() {
+  if (coordOriginal.value) {
+    simulation.coordX = coordOriginal.value.lon
+    simulation.coordY = coordOriginal.value.lat
+    normalize()
+  }
+  coordOriginal.value = null
   coordEditing.value = false
   coordDraft.value = ''
-  // 同步写入 calcParams 后再按新位置运行；动态声场由动态分析菜单驱动。
+}
+function applyCoordEdit() {
+  const draft = String(coordDraft.value || '').trim()
+  if (draft) {
+    const coords = parseCoordPair(draft)
+    if (!coords) return
+    simulation.coordX = coords.lon
+    simulation.coordY = coords.lat
+    normalize()
+  }
+  coordOriginal.value = null
+  coordEditing.value = false
+  coordDraft.value = ''
+  // 动态声场按动态分析重算，普通声场按普通仿真运行。
   if (props.dynamic) emit('run-dynamic')
   else emit('run')
 }

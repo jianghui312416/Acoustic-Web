@@ -140,7 +140,7 @@
       :time="stationPositionTime"
       :busy="loading"
       :has-run="stationPositionHasRun"
-      :dynamic="currentFieldIsDynamic"
+      :dynamic="currentFieldIsDynamic && runSettingsHiddenPanelId === CURRENT_RUN_PANEL_ID"
       @run="runStationPositionCard"
       @run-dynamic="runDynamicFromSettings"
       @close="closeStationPositionCard"
@@ -149,7 +149,7 @@
 
     <template v-if="viewMode === 'terrain'">
       <AcousticRunPanel v-for="layer in visibleRunHistoryPanels" :key="layer.id"
-        :minimized="layer.panelMinimized" ready historical :ray-busy="layer.rayLoading" :slice-open="signalSliceWindows.some(window => window.fieldId === `history:${layer.id}`)" :layer-visible="layer.visible" :source="layer.source"
+        :minimized="layer.panelMinimized" ready historical :dynamic="layer.dynamic === true" :ray-busy="layer.rayLoading" :slice-open="signalSliceWindows.some(window => window.fieldId === `history:${layer.id}`)" :layer-visible="layer.visible" :source="layer.source"
         :anchor="terrainJobAnchors[layer.id] || layer.anchor" :time="layer.time" :accent="layer.accent" :scene-bounds="terrainSceneBounds"
         :dock-index="runPanelDockIndex(layer.id)" :dock-count="minimizedRunPanelCount"
         :style="{ opacity: terrainLeaving ? 0 : 1, transition: 'opacity 0.32s ease', pointerEvents: terrainLeaving ? 'none' : 'auto' }"
@@ -1589,6 +1589,12 @@ import {
   dynamicAnalysisControls,
   resetDynamicAnalysisResult,
 } from '@/modules/acoustic/dynamicAnalysisControls.js'
+import {
+  clearDynamicGroups,
+  dynamicFieldGroups,
+  registerDynamicGroup,
+  removeDynamicGroup,
+} from '@/modules/acoustic/dynamicFieldGroups.js'
 import {
   annotatePropagationReceiver,
   publishPropagationLink,
@@ -3111,7 +3117,9 @@ function runRunHistoryLayer(id) {
   if (!layer?.params || loading.value) return
   if (analysisMode.value !== '3d') switchMode('3d')
   Object.assign(calcParams.value, JSON.parse(JSON.stringify(layer.params)))
-  runTerrainField()
+  // 归档自动态分析的声场，重跑时仍按动态分析执行，保持“动态声场”属性。
+  if (layer.dynamic) runDynamicFromSettings()
+  else runTerrainField()
 }
 /** 历史声场的动态声线请求，按图层去重，避免重复点击时并发调用接口。 */
 const historyRayRequests = new Map()
@@ -3224,6 +3232,91 @@ function invalidateHistoryLayerBearing(layer) {
   refreshRunHistoryLayers()
 }
 /** 历史声场胶囊「二维传播损失」：打开该次声场的垂直切面。 */
+/**
+ * 历史动态声场的二维动态切面：按该声场归档时的动态轴/点位并行计算多帧剖面，
+ * 存到图层上，供对应滑杆切换。
+ */
+async function runHistoryDynamic2dSlice(layer) {
+  if (!layer || loading.value) return
+  const axis = layer.dynamicAxis || dynamicAnalysisControls.resultAxis || 'time'
+  const values = Array.isArray(layer.dynamicValues) ? layer.dynamicValues : []
+  const labels = Array.isArray(layer.dynamicLabels) ? layer.dynamicLabels : []
+  if (!values.length) return
+  const sourceLon = Number(layer.source?.lon)
+  const sourceLat = Number(layer.source?.lat)
+  if (!Number.isFinite(sourceLon) || !Number.isFinite(sourceLat)) return
+  const internalAzimuth = normalizeAzimuth360(Number(layer.sliceAzimuthDeg) || 0)
+  const bearingCompass = internalAzimuthToCompassBearing(internalAzimuth)
+  const baseParams = { ...(layer.params || calcParams.value) }
+  const radiusKm = Number(layer.sourceRadiusKm || layer.radiusKm) || Number(baseParams.range) * 1.852 || 20
+  const rangeNm = Math.max(0.1, radiusKm / 1.852)
+  const sourceDepth = Number(layer.source?.depth ?? baseParams.srcDepth)
+  const payload = portalParamsFor(baseParams, {
+    coordX: sourceLon,
+    coordY: sourceLat,
+    srcDepth: Number.isFinite(sourceDepth) ? sourceDepth : Number(calcParams.value.srcDepth),
+    range: rangeNm,
+    azimuth: bearingCompass,
+    rtimeRes: 0,
+    dynamicAxis: axis,
+    dynamicValues: values,
+  })
+  // 二维动态切面 TL 跟随该声场自身参数的相干性。
+  payload.coherent = Boolean(baseParams.coherent)
+  const ice = String(baseParams.regionType || calcParams.value.regionType) === 'ice'
+  const model = String(baseParams.model || calcParams.value.model || 'bellhop').toLowerCase()
+  layer.rayLoading = true
+  try {
+    const json = await analyse2dDynamicTLRD(payload, model, ice)
+    const business = portalUnitResponse(json)
+    const frames = Array.isArray(business?.frames) ? business.frames : []
+    if (!frames.length) throw new Error('二维动态声场接口未返回任何结果')
+    const taskId = String(json?.Data?.TaskId || '').trim()
+    const records = frames.map((frame, index) => {
+      const adaptedData = adapt2dTlResponse(dynamicFramePortal(frame), bearingCompass)
+      const parsed = parseAnalyse3DTlrd(adaptedData)
+      return {
+        value: frame.value,
+        label: frame.label || labels[index] || String(frame.value),
+        profile: {
+          data: adaptedData,
+          soundProfile: parsed.soundProfile,
+          rayData: null,
+          animated: false,
+          azimuth: internalAzimuth,
+          lineCount: 0,
+          sourceLon,
+          sourceLat,
+          sourceDepthM: payload.srcDepth,
+          maxRadiusM: rangeNm * 1852,
+          fieldTaskId: taskId,
+        },
+      }
+    })
+    layer.dynamic2dFrames = records
+    const windowId = `history:${layer.id}`
+    const index = Math.max(0, Math.min(records.length - 1, Math.round(Number(layer.dynamicIndex) || 0)))
+    const record = records[index]
+    openOrCreateSignalSliceWindow(windowId, {
+      profile: record.profile,
+      soundField: layer.field,
+      soundProfile: record.profile.soundProfile || layer.field?.soundProfile || null,
+      label: layer.time || '时间未记录',
+      accent: layer.accent,
+      minimized: false,
+      kind: 'history',
+      bottomTypeSegments: layer.bottomTypeSegments || [],
+      bottomTypeState: layer.bottomTypeState || 'idle',
+    })
+    viewer?.scene?.requestRender?.()
+  } catch (error) {
+    console.warn('[历史动态二维切面]', error?.message ?? error)
+    layer.dynamic2dFrames = []
+  } finally {
+    layer.rayLoading = false
+  }
+}
+
 async function showHistoryLayerProfile(id) {
   const layer = runHistoryLayers.value.find(item => item.id === id)
   if (!layer) return
@@ -3239,6 +3332,13 @@ async function showHistoryLayerProfile(id) {
     refreshRunHistoryLayers()
   }
   selectedProfileLayerId.value = id
+  if (layer.dynamic) {
+    activeSignalSliceRouteId.value = `history:${id}`
+    verticalSliceControls.dynamicRays = true
+    earthRaysVisible.value = true
+    await runHistoryDynamic2dSlice(layer)
+    return
+  }
   const windowId = `history:${id}`
   activeSignalSliceRouteId.value = windowId
   // 「二维传播损失」胶囊入口本身就代表要查看动态声线。
@@ -3337,6 +3437,7 @@ function closeRunHistoryLayer(id) {
   closeProfileWindowsForLayer(id)
   if (runSettingsHiddenPanelId.value === id) runSettingsHiddenPanelId.value = ''
   runHistoryLayers.value = runHistoryLayers.value.filter(item => item.id !== id)
+  removeDynamicGroup(id)
   removeRunPanelFromDock(id)
   viewer?.scene?.requestRender?.()
 }
@@ -3348,6 +3449,8 @@ function closeTerrainRun() {
   ])
   if (currentJobId.value) markJobClosed(currentJobId.value)
   currentJobId.value = ''
+  removeDynamicGroup('current')
+  currentFieldIsDynamic.value = false
   terrainRunVisible.value = false
   terrainRunMinimized.value = false
   removeRunPanelFromDock(CURRENT_RUN_PANEL_ID)
@@ -3479,6 +3582,7 @@ function runTerrainField() {
 function runCurrentFieldFromPanel() {
   if (loading.value) return
   if (currentFieldIsDynamic.value) {
+    if (analysisMode.value === '3d') archiveCurrent3dRun()
     submitDynamicCalculation()
     return
   }
@@ -3501,6 +3605,8 @@ async function runDynamicFromSettings() {
   const sceneBounds = terrainSceneBounds.value ? { ...terrainSceneBounds.value } : null
   closeStationPositionCard()
   try {
+    // 先把当前声场归档为历史层，动态重算失败时也不会让当前声场直接消失。
+    if (analysisMode.value === '3d') archiveCurrent3dRun()
     // 直接就地运行动态分析，不走 submitDynamicCalculation 的区域/声源面板重置。
     await runDynamicField({ preserveScene: true })
   } finally {
@@ -3579,6 +3685,8 @@ function loadTerrainStationParameters(point) {
   calcParams.value.coordX = Number(point.lon.toFixed(6))
   calcParams.value.coordY = Number(point.lat.toFixed(6))
   stationPositionPoint.value = { ...point }
+  // 站点参数卡片属于“新位置普通运行”，不属于当前动态声场胶囊设置。
+  runSettingsHiddenPanelId.value = ''
   // 已有运行结果时沿用当前运行时间；没有运行时保持黄色点与空白时间。
   const hasCurrentRun = Boolean(terrainRunVisible.value && terrainRunTime.value)
   stationPositionHasRun.value = hasCurrentRun
@@ -3627,6 +3735,12 @@ function runSettingsCardPoint(source, field, azimuthDeg, anchor, fallbackDepth) 
 /** 当前运行面板「参数设置」：用参数卡片替换运行面板。 */
 function openCurrentRunSettings() {
   if (!terrainRunVisible.value) return
+  // 仅在计算结束、当前声场已装载时载入其参数快照；计算过程中不能用上一个声场
+  // 的快照覆盖用户刚改好的参数。
+  if (!loading.value && soundField?.loaded
+    && currentFieldBaseParams.value && typeof currentFieldBaseParams.value === 'object') {
+    Object.assign(calcParams.value, JSON.parse(JSON.stringify(currentFieldBaseParams.value)))
+  }
   const source = terrainSource.value || sourcePoint.value
   const point = runSettingsCardPoint(
     source, terrainField.value, sliceAzimuthDeg.value, terrainAnchor.value, calcParams.value.srcDepth
@@ -5459,6 +5573,8 @@ const currentFieldIsDynamic = ref(false)
 const dynamic2dFrames = shallowRef([])
 /** 最近一次二维动态切面的方位/范围等元数据。 */
 const dynamic2dMeta = shallowRef(null)
+/** 已应用的动态分组索引，避免滑杆 revision 触发重复渲染。 */
+const appliedDynamicGroupIndices = new Map()
 /** 三维切面显示模式：off | single | multi */
 const sliceDisplayMode = ref('off')
 /** 是否启用了任意切面（单方位 / 多方位） */
@@ -8784,6 +8900,8 @@ async function loadExactBearing2dSlice(source, params = null, options = {}) {
     rtimeRes: 0,
     ...(fieldTaskId ? { fieldTaskId } : {}),
   })
+  // 垂直切面 TL 按该声场自身的参数计算相干性。
+  payload.coherent = Boolean(baseParams.coherent)
   const ice = String(baseParams.regionType || calcParams.value.regionType) === 'ice'
   const model = String(baseParams.model || calcParams.value.model || 'bellhop').toLowerCase()
   let tlJson = null
@@ -8797,9 +8915,12 @@ async function loadExactBearing2dSlice(source, params = null, options = {}) {
       rangeNm,
     )
     rayJson = ice ? await analyseIce2dDynamicRTRD(rayPayload) : await analyse2dDynamicRTRD(rayPayload)
-    // Bellhop 动态声线接口已在同一次求解中返回二维 TL，禁止再调用 Analyse2DTLRD
-    // 重复计算同一方位的环境、声线和传播损失。
-    tlJson = dynamicRayTransmissionLossResponse(rayJson)
+    // 二维声线请求不携带相干性；但二维切面的 TL 必须按当前相干性单独计算，
+    // 否则相干三维体对应的切面会变成非相干 TL。
+    const coherent = payload.coherent
+    tlJson = coherent
+      ? await analyse2dTLRDByModel(payload, model, ice)
+      : dynamicRayTransmissionLossResponse(rayJson)
   } else {
     // Kraken / RAM 没有动态声线，只按需计算当前方位的二维 TL。
     tlJson = await analyse2dTLRDByModel(payload, model, ice)
@@ -10549,7 +10670,11 @@ function archiveCurrent3dRun() {
   const id = `run-${Date.now()}-${runHistoryLayers.value.length + 1}`
   // 归档参数必须锁定到该声场自己的声源 / 深度 / 距离；否则之后重新补算历史声线
   // 会误用新一次运行的坐标，导致多个声场显示同一份动态声线数据。
-  const archivedParams = JSON.parse(JSON.stringify(calcParams.value))
+  const archivedBase = currentFieldBaseParams.value && typeof currentFieldBaseParams.value === 'object'
+    ? currentFieldBaseParams.value
+    : calcParams.value
+  // 归档使用该声场实际计算时的参数快照，避免把为下一次运行修改的全局参数写进历史声场。
+  const archivedParams = JSON.parse(JSON.stringify(archivedBase))
   archivedParams.coordX = source.lon
   archivedParams.coordY = source.lat
   archivedParams.srcDepth = source.depth
@@ -10565,6 +10690,20 @@ function archiveCurrent3dRun() {
   } catch {}
   const layer = shallowReactive({
     id,
+    dynamic: currentFieldIsDynamic.value === true,
+    dynamicAxis: dynamicAnalysisControls.resultAxis,
+    dynamicLabels: currentFieldIsDynamic.value ? [...dynamicAnalysisControls.labels] : [],
+    dynamicValues: currentFieldIsDynamic.value ? [...dynamicAnalysisControls.values] : [],
+    dynamicFrames: currentFieldIsDynamic.value
+      ? dynamicFrames.value.map(frame => ({
+          value: frame.value,
+          label: frame.label,
+          parsed: frame.parsed,
+          texture: frame.texture,
+        }))
+      : [],
+    dynamicIndex: Math.max(0, Math.round(Number(dynamicAnalysisControls.sliderIndex) || 0)),
+    dynamic2dFrames: [],
     jobId: currentJobId.value || undefined,
     windowOwnerId: currentFieldWindowId(),
     field,
@@ -10597,6 +10736,18 @@ function archiveCurrent3dRun() {
   }
   // 用户未主动关闭前始终保留；不按数量自动淘汰状态窗口或对应声场。
   runHistoryLayers.value = [...runHistoryLayers.value, layer]
+  if (layer.dynamic && layer.dynamicFrames.length) {
+    registerDynamicGroup({
+      id: layer.id,
+      time: layer.time,
+      axis: layer.dynamicAxis,
+      labels: layer.dynamicLabels,
+      index: layer.dynamicIndex,
+      current: false,
+    })
+    appliedDynamicGroupIndices.set(layer.id, layer.dynamicIndex)
+    removeDynamicGroup('current')
+  }
   currentJobId.value = ''
   // 再次计算后保持原声场为活动对象：方向方位线 / 剖切继续落在刚归档的声场上，
   // 新结果作为独立图层显示；只有点击该图层的「二维切面」按钮才切到新声场。
@@ -10666,6 +10817,9 @@ async function runDynamicField(options = {}) {
   runtimeError.value = ''
   dynamicFrames.value = []
   dynamicAnalysisControls.active = false
+  // 重新运行动态分析会替换当前动态声场，移除其旧滑杆分组。
+  removeDynamicGroup('current')
+  terrainRunTime.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   try {
     if (!soundField) throw new Error('Cesium 未就绪，请稍后重试')
     await detectModelSeaIce()
@@ -10732,6 +10886,27 @@ async function runDynamicField(options = {}) {
     dynamicAnalysisControls.sliderIndex = 0
     dynamicAnalysisControls.active = true
     currentFieldIsDynamic.value = true
+    // 动态声场也要建立胶囊/声源与方位指针，避免方向方位线缺失。
+    terrainRunVisible.value = true
+    terrainRunMinimized.value = false
+    terrainSource.value = {
+      lon: Number(calcParams.value.coordX),
+      lat: Number(calcParams.value.coordY),
+      depth: Number(calcParams.value.srcDepth),
+    }
+    terrainRadiusKm.value = Math.max(0.1, Number(calcParams.value.range) * 1.852)
+    setupAzimuthPointer()
+    applyPointerVisibility()
+    // 注册当前动态声场滑杆分组（带运行时间）。
+    registerDynamicGroup({
+      id: 'current',
+      time: terrainRunTime.value,
+      axis: spec.axis,
+      labels: dynamicAnalysisControls.labels,
+      index: 0,
+      current: true,
+    })
+    appliedDynamicGroupIndices.set('current', 0)
     // 新的动态分析结果会让旧的二维动态切面失效，等用户点击切面时再按当前帧重算。
     dynamic2dFrames.value = []
     dynamic2dMeta.value = null
@@ -10803,6 +10978,8 @@ async function runDynamic2dSlice() {
     dynamicAxis: spec.axis,
     dynamicValues: spec.values,
   })
+  // 二维动态切面 TL 跟随该声场自身参数的相干性。
+  payload.coherent = Boolean(baseParams.coherent)
   const ice = calcParams.value.regionType === 'ice'
   const model = String(baseParams.model || calcParams.value.model || 'bellhop').toLowerCase()
   currentSliceLoading.value = true
@@ -10886,6 +11063,8 @@ function applyDynamicFrame(index) {
   }
   syncSoundField()
   updateSliceCurtain()
+  setupAzimuthPointer()
+  applyPointerVisibility()
   applyDynamic2dFrame(clamped)
   soundField.requestRender()
 }
@@ -10911,11 +11090,54 @@ function applyDynamic2dFrame(index) {
   })
 }
 
+/** 把历史动态声场切到指定帧（更新该图层体纹理）。 */
+function applyHistoryDynamicFrame(layerId, index) {
+  const layer = runHistoryLayers.value.find(item => item.id === layerId)
+  const frames = layer?.dynamicFrames
+  if (!frames?.length) return
+  const clamped = Math.max(0, Math.min(frames.length - 1, Math.round(Number(index) || 0)))
+  const frame = frames[clamped]
+  if (!frame?.texture) return
+  layer.field = frame.parsed
+  layer.texture = frame.texture
+  layer.dynamicIndex = clamped
+  if (props.viewMode !== 'terrain') {
+    try {
+      layer.renderer?.setVolume?.(frame.texture, raw => raw)
+    } catch {}
+  }
+  refreshRunHistoryLayers()
+  syncHistoricalSoundFields()
+  // 同步该历史动态声场已打开的二维动态切面窗口。
+  const dynamic2d = layer.dynamic2dFrames
+  if (Array.isArray(dynamic2d) && dynamic2d.length) {
+    const index2d = Math.max(0, Math.min(dynamic2d.length - 1, clamped))
+    const frame2d = dynamic2d[index2d]
+    const windowId = `history:${layerId}`
+    const win = signalSliceWindows.value.find(item => item.fieldId === windowId)
+    if (win && frame2d?.profile) {
+      updateSignalSliceWindow(win.id, { profile: frame2d.profile, label: layer.time || '时间未记录' })
+    }
+  }
+}
+
 watch(
-  () => dynamicAnalysisControls.sliderIndex,
-  (index) => {
-    if (!dynamicAnalysisControls.active) return
-    applyDynamicFrame(index)
+  () => dynamicFieldGroups.revision,
+  () => {
+    for (const group of dynamicFieldGroups.groups) {
+      if (appliedDynamicGroupIndices.get(group.id) === group.index) continue
+      appliedDynamicGroupIndices.set(group.id, group.index)
+      if (group.id === 'current') {
+        dynamicAnalysisControls.sliderIndex = group.index
+        applyDynamicFrame(group.index)
+      } else {
+        applyHistoryDynamicFrame(group.id, group.index)
+      }
+    }
+    const ids = new Set(dynamicFieldGroups.groups.map(group => group.id))
+    for (const key of appliedDynamicGroupIndices.keys()) {
+      if (!ids.has(key)) appliedDynamicGroupIndices.delete(key)
+    }
   },
 )
 
@@ -10924,13 +11146,14 @@ watch(
 
 function submitCalculation() {
   activeMapPick.value = ''
+  // 先按当前声场类型归档（保留动态/普通属性），再重置当前状态。
+  if (analysisMode.value === '3d') archiveCurrent3dRun()
   // 普通仿真运行会覆盖当前三维体，清空上一次连续声场结果的滑杆状态。
   resetDynamicAnalysisResult()
   dynamicFrames.value = []
   currentFieldIsDynamic.value = false
   dynamic2dFrames.value = []
   dynamic2dMeta.value = null
-  if (analysisMode.value === '3d') archiveCurrent3dRun()
   currentJobId.value = ''
   if (props.viewMode === 'terrain' && analysisMode.value === '3d') {
     terrainRunVisible.value = true
@@ -11264,6 +11487,8 @@ async function detectModelSeaIce() {
 
 async function loadData(precomputed = null) {
   loading.value = true
+  // 装载结果默认按普通声场；动态运行成功后会再置为 true。
+  currentFieldIsDynamic.value = false
   errorText.value = ''
   runtimeError.value = ''
   buildProgress.value = 0
@@ -12115,6 +12340,7 @@ onDeactivated(() => {
 
 onBeforeUnmount(() => {
   stopSignalExcessTrailSimulation('')
+  clearDynamicGroups()
   window.clearTimeout(sessionPersistTimer)
   sessionPersistTimer = 0
   // 先落盘当前现场：下面的图层拆除会 markJobClosed 清空 openedIds。

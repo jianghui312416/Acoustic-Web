@@ -82,23 +82,26 @@
         {{ dynamicState.running ? '动态分析计算中…' : '运行动态分析' }}
       </button>
 
-      <div v-if="dynamicState.active && dynamicResultLabels.length" class="dynamic-slider">
-        <span class="dynamic-slider-head">
-          <span>{{ dynamicAxisLabel(dynamicState.resultAxis) }}</span>
-          <b>{{ dynamicResultLabels[dynamicState.sliderIndex] || dynamicResultLabels[0] }}</b>
-        </span>
-        <input
-          v-model.number="dynamicState.sliderIndex"
-          type="range"
-          min="0"
-          :max="Math.max(0, dynamicResultLabels.length - 1)"
-          step="1"
-          aria-label="动态分析滑杆"
-        />
-        <span class="dynamic-slider-ends">
-          <span>{{ dynamicResultLabels[0] }}</span>
-          <span>{{ dynamicResultLabels[dynamicResultLabels.length - 1] }}</span>
-        </span>
+      <div v-if="dynamicGroups.length" class="dynamic-sliders">
+        <div v-for="group in dynamicGroups" :key="group.id" class="dynamic-slider">
+          <span class="dynamic-slider-head">
+            <span>{{ group.time || '时间未记录' }}{{ group.current ? ' · 当前' : ' · 历史' }} · {{ dynamicAxisLabel(group.axis) }}</span>
+            <b>{{ group.labels[group.index] || group.labels[0] || '' }}</b>
+          </span>
+          <input
+            type="range"
+            min="0"
+            :max="Math.max(0, group.labels.length - 1)"
+            step="1"
+            :value="group.index"
+            :aria-label="`${group.time || '动态声场'} 动态分析滑杆`"
+            @input="onGroupSlider(group.id, $event)"
+          />
+          <span class="dynamic-slider-ends">
+            <span>{{ group.labels[0] }}</span>
+            <span>{{ group.labels[group.labels.length - 1] }}</span>
+          </span>
+        </div>
       </div>
     </div>
   </details>
@@ -112,15 +115,18 @@ import {
   dynamicAnalysisControls,
   dynamicAxisLabel,
 } from '@/modules/acoustic/dynamicAnalysisControls.js'
+import { dynamicFieldGroups, setDynamicGroupIndex } from '@/modules/acoustic/dynamicFieldGroups.js'
 
 defineEmits(['run'])
 
 const dynamicState = dynamicAnalysisControls
 const dynamicAxes = DYNAMIC_AXES
 const dynamicPreview = computed(() => buildDynamicValues(dynamicState))
-const dynamicResultLabels = computed(() => (
-  Array.isArray(dynamicState.labels) ? dynamicState.labels : []
-))
+const dynamicGroups = computed(() => dynamicFieldGroups.groups)
+
+function onGroupSlider(id, event) {
+  setDynamicGroupIndex(id, Number(event?.target?.value))
+}
 </script>
 
 <style scoped>
@@ -143,7 +149,8 @@ const dynamicResultLabels = computed(() => (
 .dynamic-run-button { width: 100%; height: 30px; color: #8ee6ff; border: 1px solid #2f6f8f; border-radius: 5px; background: #15374a; cursor: pointer; font-size: 10px; letter-spacing: .3px; }
 .dynamic-run-button:hover:not(:disabled) { color: #eaffff; border-color: #3d94bd; background: #1a4960; }
 .dynamic-run-button:disabled { opacity: .55; cursor: default; }
-.dynamic-slider { display: grid; gap: 5px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #253e52; }
+.dynamic-sliders { display: grid; gap: 8px; margin-top: 10px; padding-top: 9px; border-top: 1px solid #253e52; }
+.dynamic-slider { display: grid; gap: 5px; }
 .dynamic-slider-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #88a8b7; font-size: 9px; }
 .dynamic-slider-head b { color: #7bd9f3; font: 10px ui-monospace, monospace; }
 .dynamic-slider input[type='range'] { width: 100%; height: 3px; margin: 0; accent-color: #24d2bf; cursor: pointer; }
