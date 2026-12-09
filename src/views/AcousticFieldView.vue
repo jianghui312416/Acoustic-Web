@@ -3747,6 +3747,21 @@ async function requestTrackPointField(params, index) {
   return { index, params, response, jobId }
 }
 
+/** 已计算航线的参数签名：参数与航迹点未变且历史层仍在时，重复运行直接复用。 */
+const trackRouteFieldSignatures = new Map()
+
+/** 该航线是否仍有完整的历史声场层（每个航迹点对应一层）。 */
+function routeHasArchivedFields(route) {
+  if (!route?.points?.length) return false
+  const indices = new Set()
+  for (const layer of runHistoryLayers.value) {
+    if (String(layer.routeId || '') !== String(route.id)) continue
+    const index = Number(layer.trackPointIndex)
+    if (Number.isInteger(index) && index >= 0 && index < route.points.length) indices.add(index)
+  }
+  return indices.size >= route.points.length
+}
+
 async function runTrackPointFields() {
   if (loading.value || trackFieldRunState.running) return
   // 侧边栏按钮只完成当前航线；这里统一收尾所有已落点航线，保证多航线一次算全。
@@ -3765,28 +3780,52 @@ async function runTrackPointFields() {
   trackFieldRunState.completedCount = 0
   const failures = []
   let completedCount = 0
+  const failedRouteIds = new Set()
   try {
     archiveCurrent3dRun()
     // 多航线：按航线顺序展开全部航迹点，每个点使用本航线的中心频率。
+    // 已计算且参数未变（历史层仍在）的航线直接复用，避免重复计算。
     const jobs = []
+    const pendingRoutes = []
+    const reusedRoutes = []
     routes.forEach((route, routeIndex) => {
       const centerFrequencyHz = routeCenterFrequencyHz(route)
-      route.points.forEach((point, index) => {
+      const routeJobs = route.points.map((point, index) => {
         const params = route.params[index] || {}
-        jobs.push({
+        return {
           routeId: route.id,
           routeIndex,
           index,
           point: { ...point, index },
           centerFrequencyHz,
           params: trackPointCalculationParams(original, point, params, centerFrequencyHz),
-        })
+        }
       })
+      const signature = JSON.stringify(routeJobs.map(job => job.params))
+      if (trackRouteFieldSignatures.get(route.id) === signature && routeHasArchivedFields(route)) {
+        reusedRoutes.push(route)
+        return
+      }
+      routeJobs.forEach(job => jobs.push(job))
+      pendingRoutes.push({ route, signature })
     })
     const total = jobs.length
-    trackFieldRunState.message = routes.length > 1
-      ? `准备计算 ${routes.length} 条航线 / ${total} 个航迹点声场…`
-      : `准备计算 ${total} 个航迹点声场…`
+    if (reusedRoutes.length === routes.length) {
+      trackFieldRunState.error = ''
+      trackFieldRunState.message = `已复用 ${reusedRoutes.length} 条已计算航线声场，无需重复计算`
+      trackFieldRunState.completedCount = 0
+      updateComputeProgress({
+        label: '航迹点声场计算',
+        percent: 100,
+        message: trackFieldRunState.message,
+      })
+      return
+    }
+    trackFieldRunState.message = reusedRoutes.length
+      ? `复用 ${reusedRoutes.length} 条已计算航线，计算其余 ${pendingRoutes.length} 条 / ${total} 个航迹点…`
+      : (routes.length > 1
+        ? `准备计算 ${routes.length} 条航线 / ${total} 个航迹点声场…`
+        : `准备计算 ${total} 个航迹点声场…`)
     updateComputeProgress({
       label: '航迹点声场计算',
       percent: 0,
@@ -3812,6 +3851,7 @@ async function runTrackPointFields() {
             label,
             message: result.reason?.message || String(result.reason),
           })
+          failedRouteIds.add(job.routeId)
           trackFieldRunState.error = `${label} 声场计算失败：${failures.at(-1).message}`
           continue
         }
@@ -3879,6 +3919,11 @@ async function runTrackPointFields() {
         await nextTick()
       }
     }
+    for (const entry of pendingRoutes) {
+      if (!failedRouteIds.has(entry.route.id)) {
+        trackRouteFieldSignatures.set(entry.route.id, entry.signature)
+      }
+    }
     terrainRunVisible.value = false
     if (computeProgressState.stopRequested) {
       trackFieldRunState.error = ''
@@ -3891,6 +3936,9 @@ async function runTrackPointFields() {
       trackFieldRunState.message = routes.length > 1
         ? `已完成 ${routes.length} 条航线 / ${total} 个航迹点声场`
         : `已完成 ${completedCount} 个航迹点声场`
+    }
+    if (reusedRoutes.length) {
+      trackFieldRunState.message = `复用 ${reusedRoutes.length} 条已计算航线；${trackFieldRunState.message}`
     }
   } catch (error) {
     trackFieldRunState.error = error?.message || String(error)
@@ -7234,7 +7282,7 @@ function renderTrackPointFeatures() {
     viewer.scene?.requestRender?.()
     return
   }
-  const routes = trackPointState.routes.filter(route => route.points.length)
+  const routes = trackPointState.routes.filter(route => route.points.length && route.visible !== false)
   if (!routes.length) {
     viewer.scene?.requestRender?.()
     return

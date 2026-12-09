@@ -343,6 +343,21 @@
             </span>
             <span class="st-route-meta">{{ route.points.length }} 点 · {{ route.finished ? '已完成' : '录入中' }}</span>
           </button>
+          <button type="button" class="st-route-visibility" :class="{ off: route.visible === false }"
+            :title="route.visible === false ? '显示该航线航迹点与线' : '隐藏该航线航迹点与线'"
+            :aria-label="route.visible === false ? '显示该航线航迹点与线' : '隐藏该航线航迹点与线'"
+            :aria-pressed="route.visible !== false"
+            @click.stop="toggleRouteVisibility(route.id)">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <g v-if="route.visible === false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 3l18 18M10.6 10.6a3 3 0 004.2 4.2M9.9 5.2A10.6 10.6 0 0112 5c6.5 0 10 7 10 7a17 17 0 01-3.1 4.1M6.2 6.4A16.5 16.5 0 002 12s3.5 7 10 7a10.4 10.4 0 004.1-.8" />
+              </g>
+              <g v-else fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+                <circle cx="12" cy="12" r="3" />
+              </g>
+            </svg>
+          </button>
           <div v-if="expandedRouteId === route.id" class="st-route-detail">
             <label class="st-route-time">
               <span>发射时间</span>
@@ -626,6 +641,7 @@ import {
   selectTrackPoint,
   selectTrackRoute,
   trackPointState,
+  toggleRouteVisibility,
   updateRouteTransmitTime,
 } from '@/modules/acoustic/trackPointState.js'
 import {
@@ -1613,6 +1629,7 @@ function removeRoute(routeId) {
 
 .st-route-list > li {
   display: block;
+  position: relative;
   border: 1px solid transparent;
   border-radius: 6px;
 }
@@ -1632,7 +1649,7 @@ function removeRoute(routeId) {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 5px 7px;
+  padding: 5px 30px 5px 7px;
   color: #cfeef6;
   border: 0;
   background: transparent;
@@ -1667,6 +1684,36 @@ function removeRoute(routeId) {
   flex: none;
   color: #6de5c4;
   font: 500 9px ui-monospace, monospace;
+}
+
+.st-route-visibility {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: #8fd8ef;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.st-route-visibility svg {
+  width: 16px;
+  height: 16px;
+}
+
+.st-route-visibility:hover {
+  color: #eafaff;
+  background: rgba(30, 82, 104, 0.45);
+}
+
+.st-route-visibility.off {
+  color: #748b98;
 }
 
 .st-route-detail {

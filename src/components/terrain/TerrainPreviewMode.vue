@@ -1018,7 +1018,7 @@ function drawTrack() {
   ctx.clearRect(0, 0, width, height)
   const project = lastScene?.project
   if (typeof project !== 'function') return
-  const routes = trackPointState.routes.filter(route => route.points.length)
+  const routes = trackPointState.routes.filter(route => route.points.length && route.visible !== false)
   if (!routes.length) return
 
   ctx.save()
@@ -2178,6 +2178,7 @@ function pickTrackPointMarker(event) {
   let best = null
   let bestDistance = 14 ** 2
   trackPointState.routes.forEach((route, routeIndex) => {
+    if (route.visible === false) return
     route.points.forEach((trackPoint, index) => {
       const depth = Math.max(0, Number(route.params[index]?.sourceDepthM) || 0)
       const projected = project(trackPoint.lon, trackPoint.lat, -depth)

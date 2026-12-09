@@ -112,6 +112,15 @@ export function activeTrackRoute() {
   return trackPointState.routes.find(route => route.id === trackPointState.activeRouteId) || null
 }
 
+/** 切换某条航线航迹点与航线的显示状态，返回切换后的可见性。 */
+export function toggleRouteVisibility(routeId) {
+  const route = trackPointState.routes.find(item => item.id === String(routeId || ''))
+  if (!route) return false
+  route.visible = route.visible === false
+  trackPointState.revision += 1
+  return route.visible
+}
+
 /** 把当前航线镜像到顶层字段，供旧的单航迹代码继续读取。 */
 function syncActiveMirror() {
   const route = activeTrackRoute()
@@ -162,6 +171,7 @@ function createRouteObject({ transmitTime } = {}) {
     addedAt: [],
     finished: false,
     lastAddedAt: 0,
+    visible: true,
     transmitTime: transmitTime || defaultTransmitTimeString(),
     signal: normalizeRouteSignal(null),
   })
@@ -464,6 +474,7 @@ export function restoreTrackPoints(snapshot) {
         addedAt: [],
         finished: Boolean(item?.finished ?? true),
         lastAddedAt: 0,
+        visible: item?.visible !== false,
         transmitTime: normalizeTransmitTimeInput(item?.transmitTime) || defaultTransmitTimeString(),
         signal: normalizeRouteSignal(item?.signal),
       }))
@@ -478,6 +489,7 @@ export function restoreTrackPoints(snapshot) {
         addedAt: [],
         finished: Boolean(snapshot?.finished && points.length),
         lastAddedAt: 0,
+        visible: snapshot?.visible !== false,
         transmitTime: normalizeTransmitTimeInput(snapshot?.transmitTime) || defaultTransmitTimeString(),
         signal: normalizeRouteSignal(snapshot?.signal),
       }))
@@ -500,6 +512,7 @@ export function serializeTrackRoutes() {
     .map(route => ({
       transmitTime: route.transmitTime,
       finished: Boolean(route.finished),
+      visible: route.visible !== false,
       signal: normalizeRouteSignal(route.signal),
       points: route.points.map(point => ({
         lon: Number(point.lon),
