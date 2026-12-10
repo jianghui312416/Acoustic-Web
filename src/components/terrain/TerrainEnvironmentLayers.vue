@@ -16,7 +16,7 @@
 
       <div class="env-layer-body">
         <section v-for="feature in FEATURES" :key="feature.id" class="env-feature"
-          :class="{ open: expanded === feature.id }">
+          :class="{ open: expandedIds.includes(feature.id) }">
           <div class="env-feature-head">
             <button type="button" class="env-feature-toggle" @click="toggleFeature(feature.id)">
               <i aria-hidden="true">{{ feature.icon }}</i>
@@ -35,7 +35,7 @@
             </label>
           </div>
 
-          <div v-if="expanded === feature.id" class="env-feature-body">
+          <div v-if="expandedIds.includes(feature.id)" class="env-feature-body">
             <nav v-if="feature.modes.length > 1" class="env-mode-tabs" aria-label="查询范围">
               <button v-for="mode in feature.modes" :key="mode" type="button"
                 :class="{ active: activeModes[feature.id] === mode }"
@@ -62,19 +62,19 @@
             </div>
 
             <div v-if="activeModes[feature.id] === 'point'" class="env-fields two">
-              <label>经度<input v-model.number="form.lon" type="number" step="0.0001" /></label>
-              <label>纬度<input v-model.number="form.lat" type="number" step="0.0001" /></label>
+              <label>经度<input v-model.number="forms[feature.id].lon" type="number" step="0.0001" /></label>
+              <label>纬度<input v-model.number="forms[feature.id].lat" type="number" step="0.0001" /></label>
             </div>
 
             <div v-else-if="activeModes[feature.id] === 'region'" class="env-fields two">
-              <label>西经<input v-model.number="form.west" type="number" step="0.0001" /></label>
-              <label>东经<input v-model.number="form.east" type="number" step="0.0001" /></label>
-              <label>南纬<input v-model.number="form.south" type="number" step="0.0001" /></label>
-              <label>北纬<input v-model.number="form.north" type="number" step="0.0001" /></label>
+              <label>西经<input v-model.number="forms[feature.id].west" type="number" step="0.0001" /></label>
+              <label>东经<input v-model.number="forms[feature.id].east" type="number" step="0.0001" /></label>
+              <label>南纬<input v-model.number="forms[feature.id].south" type="number" step="0.0001" /></label>
+              <label>北纬<input v-model.number="forms[feature.id].north" type="number" step="0.0001" /></label>
             </div>
 
             <label v-else-if="activeModes[feature.id] === 'route'" class="env-route">航线（每行“经度, 纬度”）
-              <textarea v-model="form.routeText" rows="3"></textarea>
+              <textarea v-model="forms[feature.id].routeText" rows="3"></textarea>
             </label>
 
             <p v-if="feature.id === 'environment' && activeModes[feature.id] === 'region'" class="env-pick-note">
@@ -82,51 +82,51 @@
             </p>
 
             <div class="env-fields two">
-              <label>数据源<input v-model="form.dataSource" type="text" /></label>
-              <label>时间<input v-model="form.time" type="text" /></label>
+              <label>数据源<input v-model="forms[feature.id].dataSource" type="text" /></label>
+              <label>时间<input v-model="forms[feature.id].time" type="text" /></label>
             </div>
 
             <template v-if="feature.id === 'environment'">
               <div class="env-fields two">
-                <label>数据类型<input v-model="form.dataType" type="text" /></label>
-                <label v-if="activeModes[feature.id] === 'region'">深度 z<input v-model.number="form.z" type="number" step="1" /></label>
+                <label>数据类型<input v-model="forms[feature.id].dataType" type="text" /></label>
+                <label v-if="activeModes[feature.id] === 'region'">深度 z<input v-model.number="forms[feature.id].z" type="number" step="1" /></label>
               </div>
             </template>
 
             <template v-else-if="feature.id === 'mixed-layer'">
               <div class="env-fields two">
-                <label>分析深度<input v-model.number="form.analysisDepth" type="number" min="1" step="10" /></label>
-                <label>密度阈值<input v-model.number="form.densityThreshold" type="number" step="0.01" /></label>
+                <label>分析深度<input v-model.number="forms[feature.id].analysisDepth" type="number" min="1" step="10" /></label>
+                <label>密度阈值<input v-model.number="forms[feature.id].densityThreshold" type="number" step="0.01" /></label>
               </div>
             </template>
 
             <template v-else-if="feature.id === 'waveguide'">
               <div class="env-fields two">
-                <label>声源深度<input v-model.number="form.srcDepth" type="number" step="10" /></label>
-                <label>最小频率<input v-model.number="form.minFreq" type="number" step="1" /></label>
-                <label>最大频率<input v-model.number="form.maxFreq" type="number" step="1" /></label>
-                <label>最小角度<input v-model.number="form.minDegree" type="number" step="1" /></label>
-                <label>最大角度<input v-model.number="form.maxDegree" type="number" step="1" /></label>
-                <label>扫描最小频率<input v-model.number="form.minScanFreq" type="number" step="1" /></label>
-                <label>扫描最大频率<input v-model.number="form.maxScanFreq" type="number" step="1" /></label>
+                <label>声源深度<input v-model.number="forms[feature.id].srcDepth" type="number" step="10" /></label>
+                <label>最小频率<input v-model.number="forms[feature.id].minFreq" type="number" step="1" /></label>
+                <label>最大频率<input v-model.number="forms[feature.id].maxFreq" type="number" step="1" /></label>
+                <label>最小角度<input v-model.number="forms[feature.id].minDegree" type="number" step="1" /></label>
+                <label>最大角度<input v-model.number="forms[feature.id].maxDegree" type="number" step="1" /></label>
+                <label>扫描最小频率<input v-model.number="forms[feature.id].minScanFreq" type="number" step="1" /></label>
+                <label>扫描最大频率<input v-model.number="forms[feature.id].maxScanFreq" type="number" step="1" /></label>
               </div>
             </template>
 
             <template v-else-if="feature.id === 'ocean-front'">
               <div class="env-fields two">
-                <label>数据类型<input v-model="form.frontDataType" type="text" /></label>
+                <label>数据类型<input v-model="forms[feature.id].frontDataType" type="text" /></label>
               </div>
             </template>
 
             <template v-else-if="feature.id === 'eddy'">
               <div class="env-fields two">
-                <label>连续天数<input v-model.number="form.dayCount" type="number" min="1" max="366" step="1" /></label>
+                <label>连续天数<input v-model.number="forms[feature.id].dayCount" type="number" min="1" max="366" step="1" /></label>
               </div>
             </template>
 
             <div class="env-actions">
-              <button type="button" class="env-query" :disabled="!!querying" @click="runFeature(feature.id)">
-                {{ querying === feature.id ? '查询中…' : '查询' }}
+              <button type="button" class="env-query" :disabled="!!querying[feature.id]" @click="runFeature(feature.id)">
+                {{ querying[feature.id] ? '查询中…' : '查询' }}
               </button>
               <button v-if="completed[feature.id]" type="button" class="env-close" @click="panelOpen = false">关闭</button>
             </div>
@@ -202,22 +202,52 @@ const props = defineProps({
 
 const MODE_LABELS = Object.freeze({ point: '单点', route: '航线', region: '区域' })
 const FEATURES = Object.freeze([
-  { id: 'environment', label: '环境查询', icon: '⌖', description: '温盐声速等环境场', modes: ['point', 'region', 'route'] },
-  { id: 'mixed-layer', label: '海表混合层', icon: '≋', description: '混合层深度与均值', modes: ['point', 'region'] },
-  { id: 'sound-layer', label: '声跃层', icon: '↯', description: '声速梯度跃层识别', modes: ['point', 'region'] },
-  { id: 'waveguide', label: '波导特征', icon: '⌁', description: '声道轴与截止频率', modes: ['point'] },
-  { id: 'ocean-front', label: '海洋峰', icon: '∿', description: '海洋表层锋区域分析', modes: ['region'] },
-  { id: 'eddy', label: '中尺度涡', icon: '◉', description: '涡旋识别与轨迹', modes: ['region'] },
+  { id: 'environment', label: '环境查询', icon: '⌖', description: '', modes: ['point', 'region', 'route'] },
+  { id: 'mixed-layer', label: '海表混合层', icon: '≋', description: '', modes: ['point', 'region'] },
+  { id: 'sound-layer', label: '声跃层', icon: '↯', description: '', modes: ['point', 'region'] },
+  { id: 'waveguide', label: '波导特征', icon: '⌁', description: '', modes: ['point'] },
+  { id: 'ocean-front', label: '海洋峰', icon: '∿', description: '', modes: ['region'] },
+  { id: 'eddy', label: '中尺度涡', icon: '◉', description: '', modes: ['region'] },
 ])
 
 const panelOpen = ref(false)
-const expanded = ref('')
-const querying = ref('')
+/** 已展开的特征项；多个特征可同时展开，互不收起。 */
+const expandedIds = ref([])
+const querying = reactive({})
 const completed = reactive({})
 const errors = reactive({})
 const activeModes = reactive(Object.fromEntries(
   FEATURES.map(feature => [feature.id, feature.modes[0]]),
 ))
+
+function createForm() {
+  return {
+    dataSource: 'HYCOM',
+    dataType: 'DT_ENV_SOUND',
+    time: '2025-01-02T12:00:00',
+    lon: 116,
+    lat: 16,
+    west: 115,
+    south: 15,
+    east: 117,
+    north: 17,
+    z: 0,
+    analysisDepth: 200,
+    densityThreshold: 0.1,
+    srcDepth: 150,
+    minFreq: 100,
+    maxFreq: 100,
+    minDegree: -20,
+    maxDegree: 20,
+    minScanFreq: 5,
+    maxScanFreq: 150,
+    frontDataType: 'DT_ENV_TEMP',
+    dayCount: 1,
+    routeText: '116.0, 16.0\n117.0, 17.0',
+  }
+}
+
+const forms = reactive(Object.fromEntries(FEATURES.map(feature => [feature.id, createForm()])))
 
 const oceanFrontLegend = computed(() => {
   const payload = environmentFeatureOverlayState.oceanFront?.payload
@@ -245,31 +275,6 @@ const eddyLegend = computed(() => {
   }
 })
 
-const form = reactive({
-  dataSource: 'HYCOM',
-  dataType: 'DT_ENV_SOUND',
-  time: '2025-01-02T12:00:00',
-  lon: 116,
-  lat: 16,
-  west: 115,
-  south: 15,
-  east: 117,
-  north: 17,
-  z: 0,
-  analysisDepth: 200,
-  densityThreshold: 0.1,
-  srcDepth: 150,
-  minFreq: 100,
-  maxFreq: 100,
-  minDegree: -20,
-  maxDegree: 20,
-  minScanFreq: 5,
-  maxScanFreq: 150,
-  frontDataType: 'DT_ENV_TEMP',
-  dayCount: 1,
-  routeText: '116.0, 16.0\n117.0, 17.0',
-})
-
 function normalizeBounds(bounds) {
   const west = Number(bounds?.west)
   const east = Number(bounds?.east)
@@ -283,25 +288,31 @@ watch(() => props.bounds, (bounds) => {
   const next = normalizeBounds(bounds)
   if (!next) return
   // 每次加载/调整地形区域后都用新范围刷新查询区域，避免再次查询仍用旧经纬度。
-  form.west = Number(next.west.toFixed(4))
-  form.east = Number(next.east.toFixed(4))
-  form.south = Number(next.south.toFixed(4))
-  form.north = Number(next.north.toFixed(4))
-  form.routeText = `${next.west.toFixed(3)}, ${next.south.toFixed(3)}\n${next.east.toFixed(3)}, ${next.north.toFixed(3)}`
+  for (const form of Object.values(forms)) {
+    form.west = Number(next.west.toFixed(4))
+    form.east = Number(next.east.toFixed(4))
+    form.south = Number(next.south.toFixed(4))
+    form.north = Number(next.north.toFixed(4))
+  }
+  forms.environment.routeText = `${next.west.toFixed(3)}, ${next.south.toFixed(3)}\n${next.east.toFixed(3)}, ${next.north.toFixed(3)}`
 }, { immediate: true })
 
 watch(() => Number(props.source?.lon), (lon) => {
   if (!Number.isFinite(lon)) return
-  form.lon = Number(lon.toFixed(4))
+  for (const form of Object.values(forms)) form.lon = Number(lon.toFixed(4))
 }, { immediate: true })
 watch(() => Number(props.source?.lat), (lat) => {
   if (!Number.isFinite(lat)) return
-  form.lat = Number(lat.toFixed(4))
+  for (const form of Object.values(forms)) form.lat = Number(lat.toFixed(4))
 }, { immediate: true })
 
 function toggleFeature(id) {
-  if (expanded.value !== id && environmentPickState.featureId === 'environment') endEnvironmentPick()
-  expanded.value = expanded.value === id ? '' : id
+  if (expandedIds.value.includes(id)) {
+    expandedIds.value = expandedIds.value.filter(item => item !== id)
+    if (id === 'environment' && environmentPickState.featureId === 'environment') endEnvironmentPick()
+    return
+  }
+  expandedIds.value = [...expandedIds.value, id]
 }
 
 function isLayerFeature(id) {
@@ -319,6 +330,7 @@ function scenePickActive(id) {
 }
 
 function applyPickPointsToForm() {
+  const form = forms.environment
   if (environmentPickState.mode === 'point') {
     const point = environmentPickState.points[environmentPickState.points.length - 1]
     if (point) {
@@ -364,19 +376,19 @@ onBeforeUnmount(() => {
   if (environmentPickState.featureId === 'environment') endEnvironmentPick()
 })
 
-function apiTime() {
+function apiTime(form) {
   return String(form.time || '').replace('T', ' ')
 }
 
-function basePayload() {
-  return { dataSource: form.dataSource, time: apiTime() }
+function basePayload(form) {
+  return { dataSource: form.dataSource, time: apiTime(form) }
 }
 
-function pointPayload() {
+function pointPayload(form) {
   return { coordX: Number(form.lon), coordY: Number(form.lat) }
 }
 
-function boundsPayload() {
+function boundsPayload(form) {
   const payload = {
     bottomLeftX: Number(form.west),
     bottomLeftY: Number(form.south),
@@ -390,8 +402,8 @@ function boundsPayload() {
   return payload
 }
 
-function regionBounds() {
-  const payload = boundsPayload()
+function regionBounds(form) {
+  const payload = boundsPayload(form)
   return {
     west: payload.bottomLeftX,
     south: payload.bottomLeftY,
@@ -400,7 +412,7 @@ function regionBounds() {
   }
 }
 
-function routePoints() {
+function routePoints(form) {
   const points = form.routeText.split(/\r?\n/).filter(Boolean).map((line, index) => {
     const [x, y] = line.split(/[,，\s]+/).filter(Boolean).map(Number)
     if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`航线第 ${index + 1} 行格式不正确。`)
@@ -414,8 +426,8 @@ function unwrap(response) {
   return response?.Data?.Units?.[0]?.Response ?? response
 }
 
-function regionGrid(maxAxis = 5) {
-  const bounds = boundsPayload()
+function regionGrid(form, maxAxis = 5) {
+  const bounds = boundsPayload(form)
   const points = []
   for (let row = 0; row < maxAxis; row++) {
     for (let col = 0; col < maxAxis; col++) {
@@ -428,12 +440,12 @@ function regionGrid(maxAxis = 5) {
   return points
 }
 
-function soundLayerPayload() {
-  const common = basePayload()
-  if (activeModes['sound-layer'] === 'point') return analyseSoundLayer({ ...common, ...pointPayload() })
+function soundLayerPayload(form, mode) {
+  const common = basePayload(form)
+  if (mode === 'point') return analyseSoundLayer({ ...common, ...pointPayload(form) })
   return (async () => {
     const samples = []
-    const points = regionGrid()
+    const points = regionGrid(form)
     for (let index = 0; index < points.length; index += 5) {
       const batch = await Promise.all(points.slice(index, index + 5).map(point => (
         analyseSoundLayer({ ...common, ...point })
@@ -444,55 +456,56 @@ function soundLayerPayload() {
   })()
 }
 
-function dispatchFeature(id) {
-  const common = basePayload()
+function dispatchFeature(id, form) {
+  const common = basePayload(form)
   const mode = activeModes[id]
   if (id === 'environment') {
     if (mode === 'point') {
       return getEnvDataStation({
-        ...common, ...pointPayload(), dataType: form.dataType, timeRes: 0,
-        isReconstruct: false, rdataSource: form.dataSource, rtime: apiTime(), rtimeRes: 0,
+        ...common, ...pointPayload(form), dataType: form.dataType, timeRes: 0,
+        isReconstruct: false, rdataSource: form.dataSource, rtime: apiTime(form), rtimeRes: 0,
       })
     }
-    if (mode === 'route') return getEnvDataRoute({ ...common, dataType: form.dataType, timeRes: 0, points: routePoints() })
-    return getEnvDataRegion({ ...common, ...boundsPayload(), dataType: form.dataType, timeRes: 0, z: Number(form.z) })
+    if (mode === 'route') return getEnvDataRoute({ ...common, dataType: form.dataType, timeRes: 0, points: routePoints(form) })
+    return getEnvDataRegion({ ...common, ...boundsPayload(form), dataType: form.dataType, timeRes: 0, z: Number(form.z) })
   }
   if (id === 'mixed-layer') {
     return analyseArcticMixedLayer({
       ...common,
-      ...(mode === 'point' ? pointPayload() : boundsPayload()),
+      ...(mode === 'point' ? pointPayload(form) : boundsPayload(form)),
       analysisDepth: Number(form.analysisDepth),
       densityThreshold: Number(form.densityThreshold),
     })
   }
-  if (id === 'sound-layer') return soundLayerPayload()
+  if (id === 'sound-layer') return soundLayerPayload(form, mode)
   if (id === 'waveguide') {
     return analyseWaveguide({
-      ...common, ...pointPayload(),
+      ...common, ...pointPayload(form),
       srcDepth: Number(form.srcDepth), minFreq: Number(form.minFreq), maxFreq: Number(form.maxFreq),
       minDegree: Number(form.minDegree), maxDegree: Number(form.maxDegree),
       minScanFreq: Number(form.minScanFreq), maxScanFreq: Number(form.maxScanFreq),
     })
   }
   if (id === 'ocean-front') {
-    return analyseOceanFront({ ...common, ...boundsPayload(), dataType: form.frontDataType })
+    return analyseOceanFront({ ...common, ...boundsPayload(form), dataType: form.frontDataType })
   }
   if (id === 'eddy') {
-    return analyseMesoscaleEddy({ ...common, ...boundsPayload(), dayCount: Number(form.dayCount) })
+    return analyseMesoscaleEddy({ ...common, ...boundsPayload(form), dayCount: Number(form.dayCount) })
   }
   throw new Error('未知的环境特征。')
 }
 
 async function runFeature(id) {
-  if (querying.value) return
+  if (querying[id]) return
   // 停止继续拾取，但保留落点/航线继续显示。
   if (scenePickActive(id)) finishEnvironmentPick()
-  querying.value = id
+  const form = forms[id]
+  querying[id] = true
   errors[id] = ''
   completed[id] = false
   try {
-    const bounds = (id === 'ocean-front' || id === 'eddy') ? regionBounds() : null
-    const response = await dispatchFeature(id)
+    const bounds = (id === 'ocean-front' || id === 'eddy') ? regionBounds(form) : null
+    const response = await dispatchFeature(id, form)
     const data = unwrap(response)
     if (id === 'ocean-front') {
       rememberOceanFrontOverlay(data, bounds)
@@ -502,11 +515,11 @@ async function runFeature(id) {
       environmentFeatureOverlayState.layers.mesoscaleEddy = true
     }
     completed[id] = true
-    expanded.value = id
+    if (!expandedIds.value.includes(id)) expandedIds.value = [...expandedIds.value, id]
   } catch (error) {
     errors[id] = error?.message || '查询失败。'
   } finally {
-    querying.value = ''
+    querying[id] = false
   }
 }
 </script>

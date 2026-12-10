@@ -16,21 +16,33 @@
       <i class="globe-menu-dot" :class="{ enabled: windFieldState.enabled }" aria-hidden="true"></i>
     </button>
     <button
+      v-if="!measureMenuOpen"
+      type="button"
+      class="globe-menu-launch measure-launcher"
+      title="标绘与量测"
+      aria-label="打开量测菜单"
+      @click="openMeasureMenu"
+    >
+      <svg class="globe-menu-ico" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 16L16 3l5 5L8 21zM7 12l3 3M11 8l3 3M15 4l3 3" />
+      </svg>
+      <span>量测</span>
+    </button>
+    <button
       v-if="!environmentMenuOpen"
       type="button"
-      class="globe-menu-launch"
+      class="globe-menu-launch environment-launcher"
       title="环境特征"
       aria-label="打开环境特征菜单"
       @click="openEnvironmentMenu"
     >
       <svg class="globe-menu-ico" viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="5" />
-        <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
+        <path d="M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 17l10 5 10-5" />
       </svg>
       <span>环境</span>
     </button>
 
-    <aside v-if="motionMenuOpen" class="globe-feature-menu motion-menu" aria-label="全球视图动效显示菜单">
+    <aside v-if="motionMenuOpen" ref="motionPanelRef" class="globe-feature-menu motion-menu" aria-label="全球视图动效显示菜单">
       <header class="feature-menu-title">
         <span><i aria-hidden="true"></i>动效显示</span>
         <small>全球视图</small>
@@ -52,7 +64,7 @@
       </div>
     </aside>
 
-    <aside v-if="environmentMenuOpen" class="globe-feature-menu environment-menu" aria-label="全球视图环境特征菜单">
+    <aside v-if="environmentMenuOpen" ref="environmentPanelRef" class="globe-feature-menu environment-menu" aria-label="全球视图环境特征菜单">
       <header class="feature-menu-title">
         <span><i aria-hidden="true"></i>环境特征</span>
         <button type="button" class="feature-menu-close" aria-label="收起环境特征" @click="closeEnvironmentMenu">×</button>
@@ -62,50 +74,59 @@
           v-for="feature in FEATURES"
           :key="feature.id"
           class="environment-feature-group"
-          :class="{ open: activeFeatureId === feature.id }"
+          :class="{ open: expandedFeatureIds.includes(feature.id) }"
         >
-          <button
-            type="button"
-            class="feature-button environment-feature"
-            :class="{ active: activeFeatureId === feature.id }"
-            :aria-expanded="activeFeatureId === feature.id"
-            @click="toggleFeaturePanel(feature.id)"
-          >
-            <span class="feature-icon" aria-hidden="true">{{ feature.icon }}</span>
-            <span class="feature-copy">
-              <b>{{ feature.label }}</b>
-              <small>{{ feature.description }}</small>
-              <span class="mode-badges">
-                <em v-for="mode in feature.modes" :key="mode">{{ MODE_LABELS[mode] }}</em>
+          <div class="environment-feature-head">
+            <button
+              type="button"
+              class="feature-button environment-feature"
+              :class="{ active: expandedFeatureIds.includes(feature.id) }"
+              :aria-expanded="expandedFeatureIds.includes(feature.id)"
+              @click="toggleFeaturePanel(feature.id)"
+            >
+              <span class="feature-icon" aria-hidden="true">{{ feature.icon }}</span>
+              <span class="feature-copy">
+                <b>{{ feature.label }}</b>
+                <small>{{ feature.description }}</small>
+                <span class="mode-badges">
+                  <em v-for="mode in feature.modes" :key="mode">{{ MODE_LABELS[mode] }}</em>
+                </span>
               </span>
-            </span>
-            <span class="feature-arrow" :class="{ open: activeFeatureId === feature.id }" aria-hidden="true">›</span>
-          </button>
+              <span class="feature-arrow" :class="{ open: expandedFeatureIds.includes(feature.id) }" aria-hidden="true">›</span>
+            </button>
+            <label v-if="isLayerFeature(feature.id)" class="environment-feature-visible" title="显示/隐藏场景图层">
+              <input
+                v-model="environmentFeatureOverlayState.layers[feature.id === 'ocean-front' ? 'oceanFront' : 'mesoscaleEddy']"
+                type="checkbox"
+                :disabled="!hasLayerPayload(feature.id)"
+              />
+            </label>
+          </div>
 
-          <div v-if="activeFeatureId === feature.id" class="environment-inline-params">
-            <nav v-if="activeFeature.modes.length > 1" class="mode-tabs" aria-label="查询范围">
+          <div v-if="expandedFeatureIds.includes(feature.id)" class="environment-inline-params">
+            <nav v-if="feature.modes.length > 1" class="mode-tabs" aria-label="查询范围">
               <button
-                v-for="mode in activeFeature.modes"
+                v-for="mode in feature.modes"
                 :key="mode"
                 type="button"
-                :class="{ active: activeMode === mode }"
-                @click="activeMode = mode"
+                :class="{ active: featureStates[feature.id].mode === mode }"
+                @click="setFeatureMode(feature.id, mode)"
               >{{ MODE_LABELS[mode] }}</button>
             </nav>
 
-            <div v-if="activeMode === 'point' || activeMode === 'region'" class="map-pick-bar">
-              <button type="button" :class="{ active: mapPickActive }" @click="toggleMapPick">
-                <span aria-hidden="true">{{ activeMode === 'region' ? '▱' : '⌖' }}</span>
-                {{ mapPickActive ? '取消地图选取' : activeMode === 'region' ? '鼠标框选范围' : '在地球上取点' }}
+            <div v-if="featureStates[feature.id].mode === 'point' || featureStates[feature.id].mode === 'region'" class="map-pick-bar">
+              <button type="button" :class="{ active: mapPickActive && activeFeatureId === feature.id }" @click="toggleFeatureMapPick(feature.id)">
+                <span aria-hidden="true">{{ featureStates[feature.id].mode === 'region' ? '▱' : '⌖' }}</span>
+                {{ mapPickActive && activeFeatureId === feature.id ? '取消地图选取' : featureStates[feature.id].mode === 'region' ? '鼠标框选范围' : '在地球上取点' }}
               </button>
-              <small>{{ mapPickActive ? mapPickHint : '也可以直接输入下方经纬度' }}</small>
+              <small>{{ mapPickActive && activeFeatureId === feature.id ? mapPickHint : '也可以直接输入下方经纬度' }}</small>
             </div>
-            <div v-else-if="activeMode === 'route'" class="map-pick-bar route-pick-bar">
-              <button type="button" :class="{ active: mapPickActive }" @click="toggleMapPick">
+            <div v-else-if="featureStates[feature.id].mode === 'route'" class="map-pick-bar route-pick-bar">
+              <button type="button" :class="{ active: mapPickActive && activeFeatureId === feature.id }" @click="toggleFeatureMapPick(feature.id)">
                 <span aria-hidden="true">⋮</span>
-                {{ mapPickActive ? '结束地图航线取点' : '在地球上取航线点' }}
+                {{ mapPickActive && activeFeatureId === feature.id ? '结束地图航线取点' : '在地球上取航线点' }}
               </button>
-              <small>{{ mapPickActive ? mapPickHint : (routeMapPoints.length ? '可继续取点，或直接修改下方经纬度' : '也可以直接输入下方经纬度') }}</small>
+              <small>{{ mapPickActive && activeFeatureId === feature.id ? mapPickHint : (routeMapPoints.length ? '可继续取点，或直接修改下方经纬度' : '也可以直接输入下方经纬度') }}</small>
               <div v-if="routeMapPoints.length" class="route-pick-meta">
                 <span>已取 {{ routeMapPoints.length }} 点<template v-if="routeDistanceLabel"> · 总长 {{ routeDistanceLabel }}</template></span>
                 <button type="button" @click="undoRouteMapPoint">撤销</button>
@@ -114,12 +135,12 @@
             </div>
 
             <div class="parameter-grid">
-              <label><span>数据源</span><input v-model="form.dataSource" disabled /></label>
-              <label><span>数据时间</span><input v-model="form.time" type="datetime-local" step="1" /></label>
+              <label><span>数据源</span><input v-model="featureStates[feature.id].form.dataSource" disabled /></label>
+              <label><span>数据时间</span><input v-model="featureStates[feature.id].form.time" type="datetime-local" step="1" /></label>
 
-              <template v-if="activeFeature.id === 'environment'">
+              <template v-if="feature.id === 'environment'">
                 <label><span>数据类型</span>
-                  <select v-model="form.dataType">
+                  <select v-model="featureStates[feature.id].form.dataType">
                     <option value="DT_ENV_SOUND">声速</option>
                     <option value="DT_ENV_TEMP">温度</option>
                     <option value="DT_ENV_SALT">盐度</option>
@@ -129,56 +150,104 @@
                 </label>
               </template>
 
-              <template v-if="activeMode === 'point'">
-                <label><span>经度 coordX</span><input v-model.number="form.coordX" type="number" min="-180" max="180" step="0.01" /></label>
-                <label><span>纬度 coordY</span><input v-model.number="form.coordY" type="number" min="-90" max="90" step="0.01" /></label>
+              <template v-if="featureStates[feature.id].mode === 'point'">
+                <label><span>经度 coordX</span><input v-model.number="featureStates[feature.id].form.coordX" type="number" min="-180" max="180" step="0.01" /></label>
+                <label><span>纬度 coordY</span><input v-model.number="featureStates[feature.id].form.coordY" type="number" min="-90" max="90" step="0.01" /></label>
               </template>
 
-              <template v-else-if="activeMode === 'route'">
-                <label class="full"><span>航线点 points</span><textarea v-model="form.routeText" rows="5" placeholder="每行一个点：经度, 纬度\n116.0, 16.0\n117.0, 17.0"></textarea><small>至少两个点，按顺序生成 [{ x, y }]</small></label>
+              <template v-else-if="featureStates[feature.id].mode === 'route'">
+                <label class="full"><span>航线点 points</span><textarea v-model="featureStates[feature.id].form.routeText" rows="5" placeholder="每行一个点：经度, 纬度\n116.0, 16.0\n117.0, 17.0"></textarea><small>至少两个点，按顺序生成 [{ x, y }]</small></label>
               </template>
 
               <template v-else>
-                <label><span>左下经度</span><input v-model.number="form.bottomLeftX" type="number" min="-180" max="180" step="0.01" /></label>
-                <label><span>左下纬度</span><input v-model.number="form.bottomLeftY" type="number" min="-90" max="90" step="0.01" /></label>
-                <label><span>右上经度</span><input v-model.number="form.topRightX" type="number" min="-180" max="360" step="0.01" /></label>
-                <label><span>右上纬度</span><input v-model.number="form.topRightY" type="number" min="-90" max="90" step="0.01" /></label>
-                <label v-if="activeFeature.id === 'environment'"><span>查询深度 z (m)</span><input v-model.number="form.z" type="number" min="0" step="1" /></label>
+                <label><span>左下经度</span><input v-model.number="featureStates[feature.id].form.bottomLeftX" type="number" min="-180" max="180" step="0.01" /></label>
+                <label><span>左下纬度</span><input v-model.number="featureStates[feature.id].form.bottomLeftY" type="number" min="-90" max="90" step="0.01" /></label>
+                <label><span>右上经度</span><input v-model.number="featureStates[feature.id].form.topRightX" type="number" min="-180" max="360" step="0.01" /></label>
+                <label><span>右上纬度</span><input v-model.number="featureStates[feature.id].form.topRightY" type="number" min="-90" max="90" step="0.01" /></label>
+                <label v-if="feature.id === 'environment'"><span>查询深度 z (m)</span><input v-model.number="featureStates[feature.id].form.z" type="number" min="0" step="1" /></label>
               </template>
 
-              <template v-if="activeFeature.id === 'mixed-layer'">
-                <label><span>分析深度 (m)</span><input v-model.number="form.analysisDepth" type="number" min="1" step="1" /></label>
-                <label><span>密度阈值</span><input v-model.number="form.densityThreshold" type="number" min="0.001" step="0.01" /></label>
+              <template v-if="feature.id === 'mixed-layer'">
+                <label><span>分析深度 (m)</span><input v-model.number="featureStates[feature.id].form.analysisDepth" type="number" min="1" step="1" /></label>
+                <label><span>密度阈值</span><input v-model.number="featureStates[feature.id].form.densityThreshold" type="number" min="0.001" step="0.01" /></label>
               </template>
 
-              <template v-if="activeFeature.id === 'waveguide'">
-                <label><span>声源深度 (m)</span><input v-model.number="form.srcDepth" type="number" min="1" step="1" /></label>
-                <label><span>频率下限 (Hz)</span><input v-model.number="form.minFreq" type="number" min="1" step="1" /></label>
-                <label><span>频率上限 (Hz)</span><input v-model.number="form.maxFreq" type="number" min="1" step="1" /></label>
-                <label><span>最小发射角 (°)</span><input v-model.number="form.minDegree" type="number" min="-90" max="90" step="1" /></label>
-                <label><span>最大发射角 (°)</span><input v-model.number="form.maxDegree" type="number" min="-90" max="90" step="1" /></label>
-                <label><span>扫描频率下限</span><input v-model.number="form.minScanFreq" type="number" min="0.1" step="0.1" /></label>
-                <label><span>扫描频率上限</span><input v-model.number="form.maxScanFreq" type="number" min="0.1" step="0.1" /></label>
+              <template v-if="feature.id === 'waveguide'">
+                <label><span>声源深度 (m)</span><input v-model.number="featureStates[feature.id].form.srcDepth" type="number" min="1" step="1" /></label>
+                <label><span>频率下限 (Hz)</span><input v-model.number="featureStates[feature.id].form.minFreq" type="number" min="1" step="1" /></label>
+                <label><span>频率上限 (Hz)</span><input v-model.number="featureStates[feature.id].form.maxFreq" type="number" min="1" step="1" /></label>
+                <label><span>最小发射角 (°)</span><input v-model.number="featureStates[feature.id].form.minDegree" type="number" min="-90" max="90" step="1" /></label>
+                <label><span>最大发射角 (°)</span><input v-model.number="featureStates[feature.id].form.maxDegree" type="number" min="-90" max="90" step="1" /></label>
+                <label><span>扫描频率下限</span><input v-model.number="featureStates[feature.id].form.minScanFreq" type="number" min="0.1" step="0.1" /></label>
+                <label><span>扫描频率上限</span><input v-model.number="featureStates[feature.id].form.maxScanFreq" type="number" min="0.1" step="0.1" /></label>
               </template>
 
-              <label v-if="activeFeature.id === 'ocean-front'"><span>分析要素</span>
-                <select v-model="form.frontDataType">
+              <label v-if="feature.id === 'ocean-front'"><span>分析要素</span>
+                <select v-model="featureStates[feature.id].form.frontDataType">
                   <option value="DT_ENV_TEMP">温度锋</option>
                   <option value="DT_ENV_SALT">盐度锋</option>
                   <option value="DT_ENV_DENS">密度锋</option>
                 </select>
               </label>
-              <label v-if="activeFeature.id === 'eddy'"><span>连续天数</span><input v-model.number="form.dayCount" type="number" min="1" max="366" step="1" /></label>
+              <label v-if="feature.id === 'eddy'"><span>连续天数</span><input v-model.number="featureStates[feature.id].form.dayCount" type="number" min="1" max="366" step="1" /></label>
             </div>
 
-            <p v-if="errorText" class="submit-message error">{{ errorText }}</p>
-            <p v-else-if="resultSummary" class="submit-message success">{{ resultSummary }}</p>
-            <details v-if="resultJson" class="result-details"><summary>查看接口响应</summary><pre>{{ resultJson }}</pre></details>
+            <p v-if="featureStates[feature.id].error" class="submit-message error">{{ featureStates[feature.id].error }}</p>
+            <p v-else-if="featureStates[feature.id].summary" class="submit-message success">{{ featureStates[feature.id].summary }}</p>
+            <details v-if="featureStates[feature.id].json" class="result-details"><summary>查看接口响应</summary><pre>{{ featureStates[feature.id].json }}</pre></details>
 
             <div class="inline-actions">
-              <button type="button" class="inline-cancel" @click="closePanel">取消</button>
-              <button type="button" class="inline-submit" :disabled="submitting" @click="submitFeature">{{ submitting ? '查询中…' : '开始查询' }}</button>
+              <button type="button" class="inline-submit" :disabled="featureStates[feature.id].submitting" @click="submitFeature(feature.id)">{{ featureStates[feature.id].submitting ? '查询中…' : '开始查询' }}</button>
             </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <aside v-if="measureMenuOpen" ref="measurePanelRef" class="globe-feature-menu measure-menu" aria-label="全球视图量测菜单">
+      <header class="feature-menu-title">
+        <span><i aria-hidden="true"></i>地图量测</span>
+        <button type="button" class="feature-menu-close" aria-label="收起量测菜单" @click="closeMeasureMenu">×</button>
+      </header>
+      <div class="feature-menu-body measure-menu-body">
+        <section class="measure-group">
+          <h4>地图标绘</h4>
+          <div class="measure-grid">
+            <button
+              v-for="item in GLOBE_MEASURE_DRAW_TOOLS"
+              :key="item.id"
+              type="button"
+              :class="{ active: measureTool === item.id }"
+              @click="selectMeasureTool(item.id)"
+            >{{ item.label }}</button>
+          </div>
+        </section>
+        <section class="measure-group">
+          <h4>空间量测</h4>
+          <div class="measure-grid">
+            <button
+              v-for="item in GLOBE_MEASURE_SPACE_TOOLS"
+              :key="item.id"
+              type="button"
+              :class="{ active: measureTool === item.id }"
+              @click="selectMeasureTool(item.id)"
+            >{{ item.label }}</button>
+          </div>
+        </section>
+        <div class="measure-actions">
+          <button type="button" @click="finishMeasure">完成</button>
+          <button type="button" @click="undoMeasure">撤销节点</button>
+          <button type="button" @click="cancelMeasure">取消</button>
+          <button type="button" @click="clearMeasureRecords">全部清除</button>
+          <button type="button" @click="exportMeasureGeoJson">导出 GeoJSON</button>
+        </div>
+        <p class="measure-hint">{{ measureHint }}</p>
+        <p v-if="measureResult" class="measure-result">{{ measureResult }}</p>
+        <div v-if="measureRecords.length" class="measure-records">
+          <div v-for="record in measureRecords" :key="record.id" class="measure-record">
+            <span :title="record.summary">{{ record.name }}<small>{{ record.summary }}</small></span>
+            <button type="button" @click="toggleMeasureRecord(record.id)">{{ record.visible ? '隐藏' : '显示' }}</button>
+            <button type="button" @click="deleteMeasureRecord(record.id)">删除</button>
           </div>
         </div>
       </div>
@@ -241,14 +310,14 @@
   </button>
 
 
-  <aside v-if="oceanFrontLegend" class="ocean-front-legend" :class="{ 'with-eddy-legend': mesoscaleEddyLegend }" aria-label="海洋锋强度图例">
+  <aside v-if="oceanFrontLegend && environmentFeatureOverlayState.layers.oceanFront" class="ocean-front-legend" :class="{ 'with-eddy-legend': mesoscaleEddyLegend && environmentFeatureOverlayState.layers.mesoscaleEddy }" aria-label="海洋锋强度图例">
         <header><span>海洋锋强度</span><button type="button" title="移除海洋锋图层" @click="removeOceanFrontLayer">×</button></header>
     <div class="ocean-front-gradient"></div>
     <p><span>{{ oceanFrontLegend.min.toFixed(4) }}</span><span>强度 / km</span><span>{{ oceanFrontLegend.max.toFixed(4) }}</span></p>
     <div class="ocean-front-axis-key"><i></i><span>锋轴线</span><em>{{ oceanFrontLegend.axisCount }} 条</em></div>
   </aside>
 
-  <aside v-if="mesoscaleEddyLegend" class="mesoscale-eddy-legend" aria-label="中尺度涡图例">
+  <aside v-if="mesoscaleEddyLegend && environmentFeatureOverlayState.layers.mesoscaleEddy" class="mesoscale-eddy-legend" aria-label="中尺度涡图例">
         <header><span>海面高度异常</span><button type="button" title="移除中尺度涡图层" @click="removeMesoscaleEddyLayer">×</button></header>
     <div class="mesoscale-eddy-gradient"></div>
     <p class="eddy-scale"><span>{{ (-mesoscaleEddyLegend.amplitude).toFixed(3) }}</span><span>0 m</span><span>+{{ mesoscaleEddyLegend.amplitude.toFixed(3) }}</span></p>
@@ -282,6 +351,11 @@ import {
   getEnvDataStation,
 } from '@/api/soundFieldApi.js'
 import { toggleWindFieldPanel, windFieldState } from '@/modules/wind/windFieldStore.js'
+import {
+  GLOBE_MEASURE_DRAW_TOOLS,
+  GLOBE_MEASURE_SPACE_TOOLS,
+  useGlobeMeasureTools,
+} from '@/composables/useGlobeMeasureTools.js'
 import { formatDistanceKm, greatCircleDistanceKm, terrainBoundsKm } from '@/utils/terrainPreview.js'
 
 const props = defineProps({
@@ -289,16 +363,30 @@ const props = defineProps({
 })
 const emit = defineEmits(['load-terrain'])
 
-
+// 全球视图地图标绘与量测（点/折线/多边形/矩形/圆形/距离/面积/方位角/坐标）。
+const {
+  tool: measureTool,
+  hint: measureHint,
+  result: measureResult,
+  records: measureRecords,
+  selectTool: selectMeasureTool,
+  finish: finishMeasure,
+  undo: undoMeasure,
+  cancel: cancelMeasure,
+  clearRecords: clearMeasureRecords,
+  exportGeoJson: exportMeasureGeoJson,
+  toggleRecord: toggleMeasureRecord,
+  deleteRecord: deleteMeasureRecord,
+} = useGlobeMeasureTools(() => liveViewer())
 
 const MODE_LABELS = Object.freeze({ point: '单点', route: '航线', region: '区域' })
 const FEATURES = Object.freeze([
-  { id: 'environment', label: '环境查询', icon: '⌖', description: '温盐声速等环境场', modes: ['point', 'route', 'region'], endpoint: 'GetEnvDataStation / Route / Region' },
-  { id: 'mixed-layer', label: '海表混合层', icon: '≋', description: '混合层深度与均值', modes: ['point', 'region'], endpoint: 'AnalyseArcticMixedLayer · SN 16' },
-  { id: 'sound-layer', label: '声跃层', icon: '↯', description: '声速梯度跃层识别', modes: ['point', 'region'], endpoint: 'AnalyseSoundLayer · SN 16' },
-  { id: 'waveguide', label: '波导特征', icon: '⌁', description: '声道轴与截止频率', modes: ['point'], endpoint: 'AnalyseWaveguide · SN 16' },
-  { id: 'ocean-front', label: '海洋峰', icon: '∿', description: '海洋表层锋区域分析', modes: ['region'], endpoint: 'AnalyseOceanFront · SN 145' },
-  { id: 'eddy', label: '中尺度涡', icon: '◉', description: '涡旋识别与轨迹', modes: ['region'], endpoint: 'AnalysePetEddy · SN 145' },
+  { id: 'environment', label: '环境查询', icon: '⌖', description: '', modes: ['point', 'route', 'region'], endpoint: 'GetEnvDataStation / Route / Region' },
+  { id: 'mixed-layer', label: '海表混合层', icon: '≋', description: '', modes: ['point', 'region'], endpoint: 'AnalyseArcticMixedLayer · SN 16' },
+  { id: 'sound-layer', label: '声跃层', icon: '↯', description: '', modes: ['point', 'region'], endpoint: 'AnalyseSoundLayer · SN 16' },
+  { id: 'waveguide', label: '波导特征', icon: '⌁', description: '', modes: ['point'], endpoint: 'AnalyseWaveguide · SN 16' },
+  { id: 'ocean-front', label: '海洋峰', icon: '∿', description: '', modes: ['region'], endpoint: 'AnalyseOceanFront · SN 145' },
+  { id: 'eddy', label: '中尺度涡', icon: '◉', description: '', modes: ['region'], endpoint: 'AnalysePetEddy · SN 145' },
 ])
 
 const SELECTION_HANDLES = Object.freeze([
@@ -314,12 +402,76 @@ const SELECTION_HANDLES = Object.freeze([
 
 const motionMenuOpen = ref(false)
 const environmentMenuOpen = ref(false)
+const measureMenuOpen = ref(false)
+const motionPanelRef = ref(null)
+const environmentPanelRef = ref(null)
+const measurePanelRef = ref(null)
 const activeFeatureId = ref('')
-const activeMode = ref('point')
-const submitting = ref(false)
-const errorText = ref('')
-const resultSummary = ref('')
-const resultJson = ref('')
+/** 已展开的特征项；多个特征可同时展开，互不收起。 */
+const expandedFeatureIds = ref([])
+/** 当前正在取点/查询的特征，取点处理器只写入该特征的参数。 */
+const pickFeatureId = ref('')
+
+function createFeatureForm() {
+  return {
+    dataSource: 'HYCOM', dataType: 'DT_ENV_SOUND', time: '2025-01-02T12:00:00',
+    coordX: 116, coordY: 16, routeText: '116.0, 16.0\n117.0, 17.0',
+    bottomLeftX: 115, bottomLeftY: 15, topRightX: 117, topRightY: 17, z: 0,
+    analysisDepth: 200, densityThreshold: 0.1,
+    srcDepth: 150, minFreq: 100, maxFreq: 100, minDegree: -20, maxDegree: 20,
+    minScanFreq: 5, maxScanFreq: 150, frontDataType: 'DT_ENV_TEMP', dayCount: 1,
+  }
+}
+
+const featureStates = reactive(Object.fromEntries(FEATURES.map(feature => [feature.id, {
+  mode: feature.modes[0],
+  form: createFeatureForm(),
+  submitting: false,
+  error: '',
+  summary: '',
+  json: '',
+}])))
+
+function stateOf(id) {
+  return featureStates[id] || featureStates[FEATURES[0].id]
+}
+
+const activeState = computed(() => stateOf(activeFeatureId.value))
+const activeMode = computed({
+  get: () => activeState.value.mode,
+  set: (mode) => { activeState.value.mode = mode },
+})
+const submitting = computed({
+  get: () => activeState.value.submitting,
+  set: (value) => { activeState.value.submitting = value },
+})
+const errorText = computed({
+  get: () => activeState.value.error,
+  set: (value) => { activeState.value.error = value },
+})
+const resultSummary = computed({
+  get: () => activeState.value.summary,
+  set: (value) => { activeState.value.summary = value },
+})
+const resultJson = computed({
+  get: () => activeState.value.json,
+  set: (value) => { activeState.value.json = value },
+})
+/** 操作函数统一读写当前特征的表单；模板按特征各用一份。 */
+const form = new Proxy({}, {
+  get: (_, key) => stateOf(activeFeatureId.value).form[key],
+  set: (_, key, value) => {
+    stateOf(activeFeatureId.value).form[key] = value
+    return true
+  },
+  has: (_, key) => key in stateOf(activeFeatureId.value).form,
+  ownKeys: () => Reflect.ownKeys(stateOf(activeFeatureId.value).form),
+  getOwnPropertyDescriptor: (_, key) => ({
+    enumerable: true,
+    configurable: true,
+    value: stateOf(activeFeatureId.value).form[key],
+  }),
+})
 const mapPickActive = ref(false)
 const screenSelection = ref(null)
 const screenCursor = ref(null)
@@ -430,18 +582,19 @@ let cameraGuardCleanup = null
 let restoringSelection = false
 let selectionDrag = null
 
-const form = reactive({
-  dataSource: 'HYCOM', dataType: 'DT_ENV_SOUND', time: '2025-01-02T12:00:00',
-  coordX: 116, coordY: 16, routeText: '116.0, 16.0\n117.0, 17.0',
-  bottomLeftX: 115, bottomLeftY: 15, topRightX: 117, topRightY: 17, z: 0,
-  analysisDepth: 200, densityThreshold: 0.1,
-  srcDepth: 150, minFreq: 100, maxFreq: 100, minDegree: -20, maxDegree: 20,
-  minScanFreq: 5, maxScanFreq: 150, frontDataType: 'DT_ENV_TEMP', dayCount: 1,
-})
-
 function liveViewer() {
   const current = props.viewer
   return current && !current.isDestroyed?.() ? current : null
+}
+
+function isLayerFeature(id) {
+  return id === 'ocean-front' || id === 'eddy'
+}
+
+function hasLayerPayload(id) {
+  return id === 'ocean-front'
+    ? Boolean(environmentFeatureOverlayState.oceanFront?.payload)
+    : Boolean(environmentFeatureOverlayState.mesoscaleEddy?.payload)
 }
 
 /**
@@ -783,6 +936,8 @@ function addRouteMapPoint(point) {
 
 function undoRouteMapPoint() {
   if (!routeMapPoints.value.length) return
+  // 航线状态只属于环境查询项，写回前先切到该特征。
+  activeFeatureId.value = 'environment'
   routeMapPoints.value = routeMapPoints.value.slice(0, -1)
   routePointAddedAt.pop()
   routePreviewPoint.value = null
@@ -791,6 +946,7 @@ function undoRouteMapPoint() {
 }
 
 function clearRouteMapPoints() {
+  activeFeatureId.value = 'environment'
   routeMapPoints.value = []
   routePointAddedAt = []
   routePreviewPoint.value = null
@@ -1320,9 +1476,31 @@ function toggleMapPick() {
   else startMapPick()
 }
 
+function taggedLayers(current, flag) {
+  const list = []
+  const layers = current?.imageryLayers
+  if (!layers) return list
+  for (let index = 0; index < layers.length; index += 1) {
+    const layer = layers.get(index)
+    if (layer?.[flag]) list.push(layer)
+  }
+  return list
+}
+
+function taggedEntities(current, flag) {
+  return Array.from(current?.entities?.values || []).filter(entity => entity?.[flag])
+}
+
+function uniqueItems(items) {
+  return Array.from(new Set(items))
+}
+
 function clearFeatureBoundary() {
   const current = liveViewer()
-  if (current) featureBoundaryEntities.forEach(entity => current.entities?.remove?.(entity))
+  if (current) {
+    uniqueItems([...featureBoundaryEntities, ...taggedEntities(current, '_envFeatureBoundary')])
+      .forEach(entity => current.entities?.remove?.(entity))
+  }
   featureBoundaryEntities = []
   current?.scene?.requestRender?.()
 }
@@ -1343,7 +1521,7 @@ function drawFeatureBoundary(bounds) {
       range.west, bounds.north, 1500,
       range.west, bounds.south, 1500,
     ])
-    featureBoundaryEntities.push(current.entities.add({
+    const entity = current.entities.add({
       name: '环境特征区域边界',
       polyline: {
         positions,
@@ -1352,7 +1530,9 @@ function drawFeatureBoundary(bounds) {
         clampToGround: false,
         arcType: Cesium.ArcType.RHUMB,
       },
-    }))
+    })
+    entity._envFeatureBoundary = true
+    featureBoundaryEntities.push(entity)
   }
   rememberFeatureBoundary(bounds)
   current.scene.requestRender?.()
@@ -1361,8 +1541,12 @@ function drawFeatureBoundary(bounds) {
 function clearOceanFrontLayer() {
   oceanFrontLayerToken += 1
   const current = liveViewer()
-  if (current) oceanFrontLayers.forEach(layer => current.imageryLayers?.remove?.(layer, true))
-  if (current) oceanFrontAxisEntities.forEach(entity => current.entities?.remove?.(entity))
+  if (current) {
+    uniqueItems([...oceanFrontLayers, ...taggedLayers(current, '_envOceanFront')])
+      .forEach(layer => current.imageryLayers?.remove?.(layer, true))
+    uniqueItems([...oceanFrontAxisEntities, ...taggedEntities(current, '_envOceanFrontAxis')])
+      .forEach(entity => current.entities?.remove?.(entity))
+  }
   oceanFrontLayers = []
   oceanFrontAxisEntities = []
   oceanFrontLegend.value = null
@@ -1372,6 +1556,7 @@ function clearOceanFrontLayer() {
 function removeOceanFrontLayer() {
   clearOceanFrontLayer()
   forgetOceanFrontOverlay()
+  environmentFeatureOverlayState.layers.oceanFront = false
   const remaining = environmentFeatureOverlayState.mesoscaleEddy?.bounds
   if (remaining) drawFeatureBoundary(remaining)
   else clearFeatureBoundary()
@@ -1379,21 +1564,55 @@ function removeOceanFrontLayer() {
 
 function restoreStoredFeatureOverlays() {
   const stored = environmentFeatureOverlayState
-  if (stored.oceanFront?.payload) {
+  const current = liveViewer()
+  if (!current) return
+  // 场景/全球来回切换时共享同一个 Cesium viewer：保留已有影像层并接管引用，
+  // 只有确实不存在时才按缓存 payload 重新绘制，避免叠加或“返回后消失”。
+  const existingOceanLayers = taggedLayers(current, '_envOceanFront')
+  if (existingOceanLayers.length) {
+    oceanFrontLayers = existingOceanLayers
+    oceanFrontAxisEntities = taggedEntities(current, '_envOceanFrontAxis')
+    if (stored.oceanFront?.payload) {
+      try {
+        const image = buildOceanFrontImage(stored.oceanFront.payload)
+        oceanFrontLegend.value = {
+          min: image.min,
+          max: image.max,
+          axisCount: Array.isArray(stored.oceanFront.payload.frontAxes)
+            ? stored.oceanFront.payload.frontAxes.length
+            : 0,
+        }
+      } catch { /* ignore */ }
+    }
+  } else if (stored.oceanFront?.payload) {
     try {
       renderOceanFrontLayer(stored.oceanFront.payload, stored.oceanFront.bounds)
     } catch (error) {
       console.warn('[环境特征] 恢复海洋锋贴图失败：', error?.message ?? error)
     }
   }
-  if (stored.mesoscaleEddy?.payload) {
+  const existingEddyLayers = taggedLayers(current, '_envMesoscaleEddy')
+  if (existingEddyLayers.length) {
+    mesoscaleEddyLayers = existingEddyLayers
+    mesoscaleEddyContourEntities = taggedEntities(current, '_envEddyContour')
+    if (stored.mesoscaleEddy?.payload) {
+      try {
+        const image = buildSeaLevelAnomalyImage(stored.mesoscaleEddy.payload)
+        mesoscaleEddyLegend.value = { amplitude: image.amplitude, time: image.time }
+      } catch { /* ignore */ }
+    }
+  } else if (stored.mesoscaleEddy?.payload) {
     try {
       renderMesoscaleEddyLayer(stored.mesoscaleEddy.payload, stored.mesoscaleEddy.bounds)
     } catch (error) {
       console.warn('[环境特征] 恢复中尺度涡贴图失败：', error?.message ?? error)
     }
   }
-  if (stored.boundary && !stored.oceanFront && !stored.mesoscaleEddy) drawFeatureBoundary(stored.boundary)
+  featureBoundaryEntities = taggedEntities(current, '_envFeatureBoundary')
+  if (!featureBoundaryEntities.length && stored.boundary && !stored.oceanFront && !stored.mesoscaleEddy) {
+    drawFeatureBoundary(stored.boundary)
+  }
+  applyOverlayVisibility()
 }
 
 /** 从地形视图返回全球视图后，恢复上次的框选范围、经纬度标签与“加载”按钮。 */
@@ -1404,6 +1623,10 @@ function restoreStoredFeatureSelection() {
   const feature = FEATURES.find(item => item.id === stored.featureId)
   if (!feature || !feature.modes.includes('region')) return
   restoringSelection = true
+  environmentMenuOpen.value = true
+  if (!expandedFeatureIds.value.includes(feature.id)) {
+    expandedFeatureIds.value = [...expandedFeatureIds.value, feature.id]
+  }
   activeFeatureId.value = feature.id
   activeMode.value = 'region'
   if (stored.form) Object.assign(form, stored.form)
@@ -1520,14 +1743,17 @@ function renderOceanFrontLayer(payload, queryBounds) {
   const providers = buildWrappedImageProviders(image, queryBounds, '海洋锋强度伪彩图')
   if (!providers.length) return
   rememberOceanFrontOverlay(payload, bounds)
+  environmentFeatureOverlayState.layers.oceanFront = true
   const attach = () => {
     if (token !== oceanFrontLayerToken || !liveViewer()) return
     oceanFrontLayers = providers.map(provider => {
       const layer = current.imageryLayers.addImageryProvider(provider)
       layer.alpha = 0.82
+      layer._envOceanFront = true
       return layer
     })
     drawOceanFrontAxes(current, payload?.frontAxes)
+    oceanFrontAxisEntities.forEach(entity => { entity._envOceanFrontAxis = true })
     oceanFrontLegend.value = {
       min: image.min,
       max: image.max,
@@ -1535,6 +1761,7 @@ function renderOceanFrontLayer(payload, queryBounds) {
     }
     drawFeatureBoundary(bounds)
     restoreGlobeInteraction(current)
+    applyOverlayVisibility()
     current.scene.requestRender?.()
   }
   if (providers.every(provider => provider.ready === true)) attach()
@@ -1548,8 +1775,12 @@ function renderOceanFrontLayer(payload, queryBounds) {
 function clearMesoscaleEddyLayer() {
   mesoscaleEddyLayerToken += 1
   const current = liveViewer()
-  if (current) mesoscaleEddyLayers.forEach(layer => current.imageryLayers?.remove?.(layer, true))
-  if (current) mesoscaleEddyContourEntities.forEach(entity => current.entities?.remove?.(entity))
+  if (current) {
+    uniqueItems([...mesoscaleEddyLayers, ...taggedLayers(current, '_envMesoscaleEddy')])
+      .forEach(layer => current.imageryLayers?.remove?.(layer, true))
+    uniqueItems([...mesoscaleEddyContourEntities, ...taggedEntities(current, '_envEddyContour')])
+      .forEach(entity => current.entities?.remove?.(entity))
+  }
   mesoscaleEddyLayers = []
   mesoscaleEddyContourEntities = []
   mesoscaleEddyLegend.value = null
@@ -1559,6 +1790,7 @@ function clearMesoscaleEddyLayer() {
 function removeMesoscaleEddyLayer() {
   clearMesoscaleEddyLayer()
   forgetMesoscaleEddyOverlay()
+  environmentFeatureOverlayState.layers.mesoscaleEddy = false
   const remaining = environmentFeatureOverlayState.oceanFront?.bounds
   if (remaining) drawFeatureBoundary(remaining)
   else clearFeatureBoundary()
@@ -1573,6 +1805,25 @@ function restoreGlobeInteraction(current) {
   controller.enableTilt = true
   controller.enableLook = true
   controller.enableTranslate = true
+}
+
+/** 按环境特征图层开关同步地球影像/锋线/涡线的显隐。 */
+function applyOverlayVisibility() {
+  const current = liveViewer()
+  const oceanVisible = environmentFeatureOverlayState.layers.oceanFront !== false
+  const eddyVisible = environmentFeatureOverlayState.layers.mesoscaleEddy !== false
+  const oceanLayers = uniqueItems([...oceanFrontLayers, ...taggedLayers(current, '_envOceanFront')])
+  for (const layer of oceanLayers) layer.show = oceanVisible
+  const oceanAxes = uniqueItems([...oceanFrontAxisEntities, ...taggedEntities(current, '_envOceanFrontAxis')])
+  for (const entity of oceanAxes) entity.show = oceanVisible
+  const eddyLayers = uniqueItems([...mesoscaleEddyLayers, ...taggedLayers(current, '_envMesoscaleEddy')])
+  for (const layer of eddyLayers) layer.show = eddyVisible
+  const eddyContours = uniqueItems([...mesoscaleEddyContourEntities, ...taggedEntities(current, '_envEddyContour')])
+  for (const entity of eddyContours) entity.show = eddyVisible
+  const boundaryVisible = oceanVisible || eddyVisible
+  const boundaries = uniqueItems([...featureBoundaryEntities, ...taggedEntities(current, '_envFeatureBoundary')])
+  for (const entity of boundaries) entity.show = boundaryVisible
+  current?.scene?.requestRender?.()
 }
 
 function drawEddyContours(current, product, color, name) {
@@ -1601,6 +1852,7 @@ function drawEddyContours(current, product, color, name) {
         material,
       },
     })
+    entity._envEddyContour = true
     mesoscaleEddyContourEntities.push(entity)
   }
 }
@@ -1615,11 +1867,13 @@ function renderMesoscaleEddyLayer(payload, queryBounds) {
   const providers = buildWrappedImageProviders(image, queryBounds, '海面高度异常伪彩图')
   if (!providers.length) return
   rememberMesoscaleEddyOverlay(payload, bounds)
+  environmentFeatureOverlayState.layers.mesoscaleEddy = true
   const attach = () => {
     if (token !== mesoscaleEddyLayerToken || !liveViewer()) return
     mesoscaleEddyLayers = providers.map(provider => {
       const layer = current.imageryLayers.addImageryProvider(provider)
       layer.alpha = 0.78
+      layer._envMesoscaleEddy = true
       return layer
     })
     drawEddyContours(current, payload?.eddies?.cyclonic, '#2495ff', '冷涡')
@@ -1627,6 +1881,7 @@ function renderMesoscaleEddyLayer(payload, queryBounds) {
     mesoscaleEddyLegend.value = { amplitude: image.amplitude, time: image.time }
     drawFeatureBoundary(bounds)
     restoreGlobeInteraction(current)
+    applyOverlayVisibility()
     current.scene.requestRender?.()
   }
   if (providers.every(provider => provider.ready === true)) attach()
@@ -1637,78 +1892,140 @@ function renderMesoscaleEddyLayer(payload, queryBounds) {
   })
 }
 
+// 切换到另一个特征时，清掉上一个特征的临时取点/框选，但保留其面板与参数。
+function leaveActiveFeature(id) {
+  if (activeFeatureId.value && activeFeatureId.value !== id) {
+    stopMapPick({ keepSelection: false })
+    removeMapPointMarker()
+    forgetFeatureSelection()
+  }
+}
 function openFeature(id) {
   const feature = FEATURES.find(item => item.id === id)
   if (!feature) return
-  if (windFieldState.panelOpen) toggleWindFieldPanel()
+  leaveActiveFeature(id)
+  if (!expandedFeatureIds.value.includes(id)) {
+    expandedFeatureIds.value = [...expandedFeatureIds.value, id]
+  }
   activeFeatureId.value = id
-  activeMode.value = feature.modes[0]
 }
-// 菜单内点击特征：已展开则收起，否则在当前位置向下展开参数。
+// 菜单内点击特征：已展开则只收起该项，其它展开项不受影响。
 function toggleFeaturePanel(id) {
-  if (activeFeatureId.value === id) {
-    closePanel()
+  if (expandedFeatureIds.value.includes(id)) {
+    closeFeature(id)
     return
   }
   openFeature(id)
 }
+function closeFeature(id) {
+  expandedFeatureIds.value = expandedFeatureIds.value.filter(item => item !== id)
+  const state = stateOf(id)
+  state.error = ''
+  state.summary = ''
+  state.json = ''
+  if (id === 'environment') {
+    if (mapPickActive.value && pickFeatureId.value === id) stopMapPick({ keepSelection: false })
+    clearRouteTrack()
+    routeMapPoints.value = []
+    routePointAddedAt = []
+    forgetFeatureSelection()
+  } else if (mapPickActive.value && pickFeatureId.value === id) {
+    stopMapPick({ keepSelection: false })
+  }
+  if (activeFeatureId.value === id) {
+    activeFeatureId.value = expandedFeatureIds.value[expandedFeatureIds.value.length - 1] || ''
+  }
+}
+function setFeatureMode(id, mode) {
+  leaveActiveFeature(id)
+  const state = stateOf(id)
+  if (state.mode === mode) {
+    activeFeatureId.value = id
+    return
+  }
+  // 同一特征切换范围时也要结束旧的地图取点，避免旧处理器继续写入新表单。
+  stopMapPick({ keepSelection: false })
+  removeMapPointMarker()
+  activeFeatureId.value = id
+  state.mode = mode
+  state.error = ''
+  state.summary = ''
+  state.json = ''
+  if (id === 'environment' && mode !== 'route') {
+    clearRouteTrack()
+    routeMapPoints.value = []
+    routePointAddedAt = []
+  }
+  forgetFeatureSelection()
+}
+function toggleFeatureMapPick(id) {
+  const pickingThis = mapPickActive.value && pickFeatureId.value === id
+  if (pickingThis) {
+    toggleMapPick()
+    return
+  }
+  if (mapPickActive.value) stopMapPick({ keepSelection: false })
+  activeFeatureId.value = id
+  pickFeatureId.value = id
+  toggleMapPick()
+}
+function revealMenuPanel(panelRef) {
+  nextTick(() => {
+    const panel = panelRef.value
+    if (!panel) return
+    panel.scrollIntoView?.({ block: 'nearest' })
+  })
+}
+// 三个菜单相互独立：打开一个不收起另一个。
+function openMeasureMenu() {
+  measureMenuOpen.value = true
+  revealMenuPanel(measurePanelRef)
+}
+function closeMeasureMenu() {
+  measureMenuOpen.value = false
+  cancelMeasure()
+}
 function openMotionMenu() {
-  environmentMenuOpen.value = false
-  if (activeFeatureId.value) closePanel()
-  if (windFieldState.panelOpen) toggleWindFieldPanel()
   motionMenuOpen.value = true
+  revealMenuPanel(motionPanelRef)
 }
 function closeMotionMenu() {
   motionMenuOpen.value = false
 }
 function openEnvironmentMenu() {
-  motionMenuOpen.value = false
-  if (windFieldState.panelOpen) toggleWindFieldPanel()
   environmentMenuOpen.value = true
+  revealMenuPanel(environmentPanelRef)
 }
 function closeEnvironmentMenu() {
   environmentMenuOpen.value = false
   closePanel()
 }
 function toggleMotionPanel() {
-  closePanel()
   motionMenuOpen.value = false
   toggleWindFieldPanel()
 }
 function closePanel() {
+  // 关闭环境菜单：收起所有展开项并清理临时取点。
   stopMapPick({ keepSelection: false })
   removeMapPointMarker()
-  clearRouteTrack()
-  routeMapPoints.value = []
-  routePointAddedAt = []
-  forgetFeatureSelection()
+  for (const id of expandedFeatureIds.value) {
+    const state = stateOf(id)
+    state.error = ''
+    state.summary = ''
+    state.json = ''
+  }
+  expandedFeatureIds.value = []
   activeFeatureId.value = ''
-}
-watch([activeFeatureId, activeMode], () => {
-  if (restoringSelection) return
-  stopMapPick({ keepSelection: false })
-  removeMapPointMarker()
+  pickFeatureId.value = ''
   clearRouteTrack()
   routeMapPoints.value = []
   routePointAddedAt = []
-  errorText.value = ''
-  resultSummary.value = ''
-  resultJson.value = ''
   forgetFeatureSelection()
-  // 进入航线模式时从空航线开始，由用户选点生成；输入框里的旧文本不预先铺到地球上。
-})
-watch(form, () => {
-  if (!selectedBounds) return
-  rememberFeatureSelection({
-    featureId: activeFeatureId.value,
-    mode: activeMode.value,
-    bounds: selectedBounds,
-    form,
-  })
-}, { deep: true })
-// 手工编辑航线经纬度时同步地球上的连线与落点，保持“输入即所见”。
-watch(() => form.routeText, (text) => {
-  if (activeFeatureId.value !== 'environment' || activeMode.value !== 'route') return
+}
+// 手工编辑环境航线经纬度时同步地球上的连线与落点，保持“输入即所见”。
+watch(() => featureStates.environment.form.routeText, (text) => {
+  if (!expandedFeatureIds.value.includes('environment')) return
+  if (stateOf('environment').mode !== 'route') return
   if (!liveViewer()) return
   const parsed = parseRouteTextPoints(text)
   if (JSON.stringify(parsed) === JSON.stringify(routeMapPoints.value)) return
@@ -1722,13 +2039,18 @@ watch(() => props.viewer, (viewer, previous) => {
   stopMapPick({ keepSelection: false })
   removeMapPointMarker()
   clearRouteTrack()
-  clearOceanFrontLayer()
-  clearMesoscaleEddyLayer()
-  clearFeatureBoundary()
   if (routeMapPoints.value.length) rebuildRouteTrack()
   restoreStoredFeatureOverlays()
   restoreStoredFeatureSelection()
 }, { immediate: true })
+
+// 环境特征图层开关：与场景模式的显隐复选框共用同一状态。
+watch(() => [
+  environmentFeatureOverlayState.layers.oceanFront,
+  environmentFeatureOverlayState.layers.mesoscaleEddy,
+], () => {
+  applyOverlayVisibility()
+})
 
 function apiTime() { return String(form.time || '').replace('T', ' ') }
 function boundsPayload() {
@@ -1818,22 +2140,32 @@ async function dispatchFeature() {
   if (activeFeatureId.value === 'eddy') return analyseMesoscaleEddy({ ...common, ...boundsPayload(), dayCount: Number(form.dayCount) })
   throw new Error('未选择环境特征。')
 }
-async function submitFeature() {
+function submitFeature(id) {
+  if (id) {
+    activeFeatureId.value = id
+    pickFeatureId.value = id
+  }
+  return submitCurrentFeature()
+}
+async function submitCurrentFeature() {
+  const targetId = activeFeatureId.value
+  const targetState = stateOf(targetId)
+  const targetMode = targetState.mode
   // 无论参数来自框选还是手工输入，查询开始后都释放临时鼠标处理器。
-  if (selectedBounds && activeMode.value === 'region') selectionGeoLocked.value = true
+  if (selectedBounds && targetMode === 'region') selectionGeoLocked.value = true
   stopMapPick({ keepSelection: true })
-  submitting.value = true
-  errorText.value = ''
-  resultSummary.value = ''
-  resultJson.value = ''
+  targetState.submitting = true
+  targetState.error = ''
+  targetState.summary = ''
+  targetState.json = ''
   try {
-    const submittedFeatureId = activeFeatureId.value
-    const submittedFeature = activeFeature.value
+    const submittedFeatureId = targetId
+    const submittedFeature = FEATURES.find(item => item.id === targetId) || null
     // 在异步请求前冻结本次查询边界，避免等待期间表单变化导致结果与框选范围错位。
     const submittedBounds = activeMode.value === 'region' ? boundsPayload() : null
     // 航线可能被手工修改过，提交前用输入框内容刷新一次地球上的连线。
-    if (submittedFeatureId === 'environment' && activeMode.value === 'route') {
-      const parsed = parseRouteTextPoints(form.routeText)
+    if (submittedFeatureId === 'environment' && targetMode === 'route') {
+      const parsed = parseRouteTextPoints(targetState.form.routeText)
       if (parsed.length >= 2) {
         routeMapPoints.value = parsed
         routePointAddedAt = parsed.map(() => 0)
@@ -1850,12 +2182,12 @@ async function submitFeature() {
       renderMesoscaleEddyLayer(data, submittedBounds)
       hideSelectionRectangleFill()
     }
-    resultSummary.value = `${submittedFeature?.label || '环境特征'}查询完成。`
-    resultJson.value = responseJsonForDisplay(data)
+    targetState.summary = `${submittedFeature?.label || '环境特征'}查询完成。`
+    targetState.json = responseJsonForDisplay(data)
   } catch (error) {
-    errorText.value = error?.message || '环境特征查询失败。'
+    targetState.error = error?.message || '环境特征查询失败。'
   } finally {
-    submitting.value = false
+    targetState.submitting = false
   }
 }
 
@@ -1867,9 +2199,7 @@ onBeforeUnmount(() => {
   restoreViewerDoubleClick()
   removeMapPointMarker()
   clearRouteTrack()
-  clearOceanFrontLayer()
-  clearMesoscaleEddyLayer()
-  clearFeatureBoundary()
+  // 海洋锋/中尺度涡图层保留在共享的 Cesium viewer 上，返回全球视图时继续显示。
 })
 </script>
 
@@ -1914,13 +2244,17 @@ onBeforeUnmount(() => {
 .environment-selection-load { position: absolute; z-index: 27; min-width: 64px; height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; color: #ffe4df; border: 1px solid rgba(255,105,94,.84); border-radius: 4px; background: rgba(62,18,21,.92); box-shadow: 0 6px 18px rgba(0,8,18,.5), 0 0 12px rgba(255,90,82,.18); cursor: pointer; font: 650 11px 'Microsoft YaHei',sans-serif; letter-spacing: 1px; transform: translateX(-50%); }
 .environment-selection-load:hover { color: #fff; border-color: #ff8178; background: rgba(91,25,29,.96); }
 .environment-selection-load > span { width: 8px; height: 8px; border: 1.5px solid #ff6b62; background: rgba(255,90,82,.16); }
-.globe-feature-menus { position: absolute; right: 16px; top: 82px; z-index: 23; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; color: #c9eefc; font-family: 'Microsoft YaHei', sans-serif; }
+.globe-feature-menus { position: absolute; right: 16px; top: 82px; bottom: 40px; z-index: 23; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; color: #c9eefc; font-family: 'Microsoft YaHei', sans-serif; }
 .globe-menu-launch { position: relative; width: 52px; height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0; color: #65f0d2; border: 1px solid #218b84; border-radius: 8px; background: #0b1d2ef2; box-shadow: 0 8px 22px #00101d88; font: 9px 'Microsoft YaHei', sans-serif; cursor: pointer; }
 .globe-menu-launch:hover { background: #153b40; }
 .globe-menu-ico { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .globe-menu-dot { position: absolute; right: 7px; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: #496776; }
 .globe-menu-dot.enabled { background: #4ff0b7; box-shadow: 0 0 8px rgba(79,240,183,.8); }
-.globe-feature-menu { width: 286px; max-height: calc(100vh - 150px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid #2b5570; border-radius: 8px; background: #0b1d2ef5; box-shadow: 0 8px 22px #00101d88; backdrop-filter: blur(6px); }
+.globe-feature-menu { width: 286px; max-height: calc(100% - 120px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid #2b5570; border-radius: 8px; background: #0b1d2ef5; box-shadow: 0 8px 22px #00101d88; backdrop-filter: blur(6px); }
+/* 量测与环境交换位置后，面板堆叠顺序也与入口按钮一致。 */
+.motion-menu { order: 1; }
+.measure-menu { order: 2; }
+.environment-menu { order: 3; }
 .feature-menu-title { flex: none; height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid #244052; }
 .feature-menu-title span { display: flex; align-items: center; gap: 7px; color: #7bd9f3; font-size: 12px; font-weight: 600; letter-spacing: .8px; }
 .feature-menu-title span i { width: 7px; height: 7px; border-radius: 50%; background: #55e4ff; box-shadow: 0 0 8px rgba(85,228,255,.85); }
@@ -1943,6 +2277,11 @@ onBeforeUnmount(() => {
 .feature-status { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #496776; }
 .feature-status.enabled { background: #4ff0b7; box-shadow: 0 0 8px rgba(79,240,183,.8); }
 .environment-feature-group { border-bottom: 1px solid #1d3446; }
+.environment-feature-head { display: flex; align-items: center; gap: 4px; }
+.environment-feature-head .feature-button { flex: 1; min-width: 0; }
+.environment-feature-visible { flex: none; display: flex; align-items: center; padding: 0 4px; }
+.environment-feature-visible input { width: 13px; height: 13px; accent-color: #55d6df; }
+.environment-feature-visible input:disabled { opacity: .35; }
 .environment-feature-group:last-child { border-bottom: 0; }
 .environment-feature-group.open { background: #081d2b; }
 .environment-feature-group .feature-button { border-bottom: 0; }
@@ -1950,8 +2289,25 @@ onBeforeUnmount(() => {
 .inline-actions { display: flex; justify-content: flex-end; gap: 7px; padding-top: 2px; }
 .inline-cancel,.inline-submit { height: 27px; padding: 0 12px; border-radius: 4px; cursor: pointer; font-size: 10px; }
 .inline-cancel { color: #82a9b8; border: 1px solid #31586a; background: transparent; }
+.inline-actions .inline-submit { flex: 1; }
 .inline-submit { color: #e9fcff; border: 1px solid #35b9d2; background: #12647e; }
 .inline-submit:disabled { cursor: wait; opacity: .55; }
+.measure-menu-body { display: grid; gap: 10px; padding: 10px; }
+.measure-group h4 { margin: 0 0 6px; color: #96b1c6; font-size: 10px; font-weight: 600; }
+.measure-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 5px; }
+.measure-grid button { height: 28px; color: #a9d3df; border: 1px solid rgba(95,158,184,.42); border-radius: 4px; background: rgba(104,144,165,.18); cursor: pointer; font-size: 10px; }
+.measure-grid button:hover,.measure-grid button.active { color: #e6fbff; border-color: #2fc4f1; background: rgba(28,112,139,.46); }
+.measure-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.measure-actions button { flex: 1 1 30%; height: 26px; color: #a9d3df; border: 1px solid rgba(95,158,184,.42); border-radius: 4px; background: rgba(104,144,165,.18); cursor: pointer; font-size: 9px; }
+.measure-actions button:hover { color: #e6fbff; border-color: #2fc4f1; background: rgba(28,112,139,.46); }
+.measure-hint { margin: 0; color: #6f9bac; font-size: 9px; line-height: 1.5; }
+.measure-result { margin: 0; color: #f5d77e; font-size: 10px; line-height: 1.5; white-space: pre-line; }
+.measure-records { display: grid; gap: 4px; max-height: 150px; overflow-y: auto; }
+.measure-record { display: flex; align-items: center; gap: 4px; padding: 4px 0; border-bottom: 1px solid #1d3446; }
+.measure-record > span { min-width: 0; flex: 1; display: grid; gap: 1px; color: #9ccbdd; font-size: 9px; }
+.measure-record small { overflow: hidden; color: #678fa2; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
+.measure-record button { height: 20px; padding: 0 6px; color: #9bbdd3; border: 1px solid #315267; border-radius: 3px; background: #12293a; cursor: pointer; font-size: 8px; }
+.measure-record button:hover { color: #dff6ff; border-color: #3b7289; }
 .feature-panel-body { min-height: 0; padding: 12px 14px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #245f73 #061a28; }
 .mode-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin-bottom: 12px; padding: 3px; border-radius: 5px; background: #071d2c; }
 .mode-tabs button { height: 25px; color: #6f9bac; border: 0; border-radius: 4px; background: transparent; cursor: pointer; font-size: 10px; }

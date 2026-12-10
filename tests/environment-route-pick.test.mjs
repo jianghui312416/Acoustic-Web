@@ -88,6 +88,17 @@ test('global right menu collapses and expands params inline', async () => {
   assert.match(source, /class="inline-actions"/)
   assert.match(source, /function toggleFeaturePanel\(id\)/)
   assert.doesNotMatch(source, /class="feature-parameter-panel"/)
+  // 图层显隐与场景模式一致，取消按钮移除。
+  assert.match(source, /environmentFeatureOverlayState\.layers\[feature\.id === 'ocean-front'/)
+  assert.match(source, /function applyOverlayVisibility\(\)/)
+  assert.doesNotMatch(source, /class="inline-cancel"/)
+  // 多个特征可同时展开，各自维护模式/参数/结果。
+  assert.match(source, /expandedFeatureIds\.includes\(feature\.id\)/)
+  assert.match(source, /featureStates\[feature\.id\]\.mode/)
+  assert.match(source, /featureStates\[feature\.id\]\.form\.dataSource/)
+  assert.match(source, /function setFeatureMode\(id, mode\)/)
+  assert.match(source, /function toggleFeatureMapPick\(id\)/)
+  assert.match(source, /function submitFeature\(id\)/)
 })
 
 test('popup parameter windows are draggable and resizable at the bottom-right', async () => {
@@ -99,6 +110,19 @@ test('popup parameter windows are draggable and resizable at the bottom-right', 
   assert.match(wind, /right: 68px/)
   assert.match(view, /class="parameter-window-resize-handle"/)
   assert.match(view, /\.parameter-window \{[^}]*resize: both;/)
+})
+
+test('global view exposes a collapsible map measure menu', async () => {
+  const source = await read('../src/components/environment/GlobeEnvironmentMenus.vue')
+  const tools = await read('../src/composables/useGlobeMeasureTools.js')
+  assert.match(source, /function openMeasureMenu\(\)/)
+  assert.match(source, /class="globe-feature-menu measure-menu"/)
+  assert.match(source, /GLOBE_MEASURE_DRAW_TOOLS/)
+  assert.match(source, /GLOBE_MEASURE_SPACE_TOOLS/)
+  assert.match(source, /class="measure-actions"/)
+  assert.match(tools, /export function useGlobeMeasureTools\(getViewer\)/)
+  assert.match(tools, /exportGeoJson/)
+  assert.match(tools, /ScreenSpaceEventHandler/)
 })
 
 test('terrain footer shows a centered FPS readout', async () => {
@@ -116,6 +140,11 @@ test('terrain scene picks point and route on the loaded region', async () => {
   assert.match(layers, /toggleScenePick/)
   assert.match(layers, /environmentPickState/)
   assert.match(layers, /区域范围即当前场景已加载的区域/)
+  // 场景侧多个特征可同时展开，参数与查询状态按特征独立。
+  assert.match(layers, /expandedIds\.includes\(feature\.id\)/)
+  assert.match(layers, /const forms = reactive/)
+  assert.match(layers, /forms\[feature\.id\]\.lon/)
+  assert.match(layers, /querying\[feature\.id\]/)
   assert.match(preview, /environmentPickState\.active && event\.button === 0/)
   assert.match(preview, /addEnvironmentPickPoint\(picked\)/)
   assert.match(preview, /finishEnvironmentPick\(\{ dropDoubleClick: true \}\)/)
