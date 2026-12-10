@@ -426,12 +426,17 @@ function drawRegionalFill(ctx, scene, width, height, grid, field, sampler, eleva
   const longitudeEdges = axisCellEdges(sampler.longitudes)
   const latitudeEdges = axisCellEdges(sampler.latitudes)
   for (let row = 0; row < sampler.latitudes.length; row++) {
-    const north = Math.min(Number(bounds.north), latitudeEdges[row])
-    const south = Math.max(Number(bounds.south), latitudeEdges[row + 1])
+    // 兼容纬度轴升序/降序：取相邻格点包围的南/北边界。
+    const latEdgeA = latitudeEdges[row]
+    const latEdgeB = latitudeEdges[row + 1]
+    const north = Math.min(Number(bounds.north), Math.max(latEdgeA, latEdgeB))
+    const south = Math.max(Number(bounds.south), Math.min(latEdgeA, latEdgeB))
     if (!(north > south)) continue
     for (let column = 0; column < sampler.longitudes.length; column++) {
-      const west = Math.max(Number(bounds.west), longitudeEdges[column])
-      const east = Math.min(Number(bounds.east), longitudeEdges[column + 1])
+      const lonEdgeA = longitudeEdges[column]
+      const lonEdgeB = longitudeEdges[column + 1]
+      const west = Math.max(Number(bounds.west), Math.min(lonEdgeA, lonEdgeB))
+      const east = Math.min(Number(bounds.east), Math.max(lonEdgeA, lonEdgeB))
       if (!(east > west)) continue
       const value = num(sampler.values[row]?.[column])
       if (!Number.isFinite(value)) continue
@@ -444,7 +449,9 @@ function drawRegionalFill(ctx, scene, width, height, grid, field, sampler, eleva
           points.every(point => point.y < 0) || points.every(point => point.y > height)) continue
       const ratio = normalizeRange(value, dataRange)
       const rgb = lighten(colorAt(field, ratio), 0.55)
-      const color = `rgba(${rgb.join(',')},${(0.3 + 0.45 * ratio).toFixed(3)})`
+      const alpha = 0.3 + 0.45 * ratio
+      if (alpha <= 0.01) continue
+      const color = `rgba(${rgb.join(',')},${alpha.toFixed(3)})`
       ctx.fillStyle = color
       ctx.beginPath()
       points.forEach((point, index) => index ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y))
@@ -503,14 +510,16 @@ function drawAdvectedFlow(ctx, scene, width, height, grid, field, sampler, dataR
 
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
+  // 场景动态流线统一使用白色，并加宽、提高亮度，避免与底层彩色填色混在一起看不清。
+  const white = [255, 255, 255]
 
   const projectAt = (lon, lat) => scene.project(lon, lat, elevationM)
 
   for (const particle of particles) {
     const intensity = normalizeRange(particle.speed, dataRange)
     if (intensity <= 0.005) continue
-    const alpha = 0.22 + 0.78 * intensity
-    const lineRgb = lighten(colorAt(field, intensity), 0.25)
+    const alpha = 0.35 + 0.65 * intensity
+    const lineRgb = white
 
     const head = projectAt(particle.lon, particle.lat)
     if (!head || ![head.x, head.y].every(Number.isFinite)) continue
@@ -518,11 +527,20 @@ function drawAdvectedFlow(ctx, scene, width, height, grid, field, sampler, dataR
 
     if (isSea) {
       if (!Number.isFinite(particle.direction)) continue
-      // 生命周期淡入淡出（海面闪烁感）+ 浪峰长度/线宽随波高缩放。
+      // 粒子跨越区域边界会 wrap 到另一侧；在边缘附近淡出/淡入，避免边界线段反复闪隐。
+      const edgeMargin = Math.max(1e-6, span * 0.03)
+      const edgeDistance = Math.min(
+        particle.lon - bounds.west,
+        bounds.east - particle.lon,
+        particle.lat - bounds.south,
+        bounds.north - particle.lat,
+      )
+      const edgeFade = clamp(edgeDistance / edgeMargin, 0, 1)
+      if (edgeFade <= 0.01) continue
       const lifeRatio = clamp(particle.ageMs / particle.maxAgeMs, 0, 1)
       const envelope = Math.min(1, lifeRatio * 5, (1 - lifeRatio) * 4)
       const crestHalf = span * (0.005 + intensity * 0.02)
-      const waveAlpha = clamp(alpha * envelope, 0, 1)
+      const waveAlpha = clamp(alpha * envelope * edgeFade, 0, 1)
       if (waveAlpha <= 0.01) continue
       const flow = bearingUnit(particle.direction)
       const perpLon = -flow.kLat
@@ -531,11 +549,11 @@ function drawAdvectedFlow(ctx, scene, width, height, grid, field, sampler, dataR
       const b = projectAt(particle.lon - perpLon * crestHalf, particle.lat - perpLat * crestHalf)
       if (!a || !b || ![a.x, a.y, b.x, b.y].every(Number.isFinite)) continue
       const grad = ctx.createLinearGradient(a.x, a.y, b.x, b.y)
-      grad.addColorStop(0, rgba(lineRgb, waveAlpha * 0.22))
+      grad.addColorStop(0, rgba(lineRgb, waveAlpha * 0.3))
       grad.addColorStop(0.5, rgba(lineRgb, waveAlpha))
-      grad.addColorStop(1, rgba(lineRgb, waveAlpha * 0.22))
+      grad.addColorStop(1, rgba(lineRgb, waveAlpha * 0.3))
       ctx.strokeStyle = grad
-      ctx.lineWidth = 0.8 + intensity * 1.1
+      ctx.lineWidth = 1.4 + intensity * 1.6
       ctx.beginPath()
       ctx.moveTo(a.x, a.y)
       ctx.lineTo(b.x, b.y)
@@ -575,10 +593,10 @@ function drawAdvectedFlow(ctx, scene, width, height, grid, field, sampler, dataR
       const headPoint = points[points.length - 1]
       const grad = ctx.createLinearGradient(tailPoint.x, tailPoint.y, headPoint.x, headPoint.y)
       grad.addColorStop(0, rgba(lineRgb, 0))
-      grad.addColorStop(0.6, rgba(lineRgb, alpha * 0.45))
+      grad.addColorStop(0.6, rgba(lineRgb, alpha * 0.55))
       grad.addColorStop(1, rgba(lineRgb, alpha))
       ctx.strokeStyle = grad
-      ctx.lineWidth = 1.4
+      ctx.lineWidth = 2.2 + intensity * 1.2
       ctx.beginPath()
       points.forEach((point, index) => index ? ctx.lineTo(point.x, point.y) : ctx.moveTo(point.x, point.y))
       ctx.stroke()

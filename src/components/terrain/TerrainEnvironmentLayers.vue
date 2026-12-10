@@ -26,14 +26,12 @@
               </span>
               <i class="env-feature-chev" aria-hidden="true">›</i>
             </button>
-            <label class="env-feature-visible" :title="isLayerFeature(feature.id) ? '显示/隐藏场景图层' : '显示/隐藏查询结果'">
+            <label v-if="isLayerFeature(feature.id)" class="env-feature-visible" title="显示/隐藏场景图层">
               <input
-                v-if="isLayerFeature(feature.id)"
                 v-model="environmentFeatureOverlayState.layers[feature.id === 'ocean-front' ? 'oceanFront' : 'mesoscaleEddy']"
                 type="checkbox"
                 :disabled="!hasLayerPayload(feature.id)"
               />
-              <input v-else v-model="resultVisible[feature.id]" type="checkbox" :disabled="!results[feature.id]" />
             </label>
           </div>
 
@@ -41,8 +39,27 @@
             <nav v-if="feature.modes.length > 1" class="env-mode-tabs" aria-label="查询范围">
               <button v-for="mode in feature.modes" :key="mode" type="button"
                 :class="{ active: activeModes[feature.id] === mode }"
-                @click="activeModes[feature.id] = mode">{{ MODE_LABELS[mode] }}</button>
+                @click="setMode(feature.id, mode)">{{ MODE_LABELS[mode] }}</button>
             </nav>
+
+            <div v-if="feature.id === 'environment' && (activeModes[feature.id] === 'point' || activeModes[feature.id] === 'route')"
+              class="env-pick-bar">
+              <button type="button" class="env-pick-toggle" :class="{ active: scenePickActive(feature.id) }"
+                @click="toggleScenePick(feature.id)">
+                {{ scenePickActive(feature.id) ? '结束地形拾取' : (activeModes[feature.id] === 'route' ? '在地形上取航线点' : '在地形上取点') }}
+              </button>
+              <small v-if="scenePickActive(feature.id)">
+                {{ activeModes[feature.id] === 'route' ? '依次单击落点，双击完成，右键撤销' : '单击海面读取经纬度' }}
+              </small>
+              <small v-else-if="activeModes[feature.id] === 'route' && environmentPickState.points.length">航线已生成，可再次取点继续编辑</small>
+              <small v-else>也可在下方直接输入经纬度</small>
+              <div v-if="activeModes[feature.id] === 'route' && environmentPickState.points.length"
+                class="env-pick-meta">
+                <span>已取 {{ environmentPickState.points.length }} 点</span>
+                <button type="button" @click="undoScenePick">撤销</button>
+                <button type="button" @click="clearEnvironmentPickPoints">清空</button>
+              </div>
+            </div>
 
             <div v-if="activeModes[feature.id] === 'point'" class="env-fields two">
               <label>经度<input v-model.number="form.lon" type="number" step="0.0001" /></label>
@@ -59,6 +76,10 @@
             <label v-else-if="activeModes[feature.id] === 'route'" class="env-route">航线（每行“经度, 纬度”）
               <textarea v-model="form.routeText" rows="3"></textarea>
             </label>
+
+            <p v-if="feature.id === 'environment' && activeModes[feature.id] === 'region'" class="env-pick-note">
+              区域范围即当前场景已加载的区域。
+            </p>
 
             <div class="env-fields two">
               <label>数据源<input v-model="form.dataSource" type="text" /></label>
@@ -107,11 +128,36 @@
               <button type="button" class="env-query" :disabled="!!querying" @click="runFeature(feature.id)">
                 {{ querying === feature.id ? '查询中…' : '查询' }}
               </button>
-              <button v-if="results[feature.id]" type="button" class="env-clear" @click="clearResult(feature.id)">清除结果</button>
+              <button v-if="completed[feature.id]" type="button" class="env-close" @click="panelOpen = false">关闭</button>
+            </div>
+
+            <div v-if="feature.id === 'ocean-front' && oceanFrontLegend" class="env-legend">
+              <div class="env-legend-gradient ocean-front"></div>
+              <p>
+                <span>{{ oceanFrontLegend.min.toFixed(4) }}</span>
+                <span>强度 / km</span>
+                <span>{{ oceanFrontLegend.max.toFixed(4) }}</span>
+              </p>
+              <div class="env-legend-key">
+                <i class="front"></i><span>锋线</span>
+                <em>{{ oceanFrontLegend.axisCount }} 条</em>
+              </div>
+            </div>
+            <div v-else-if="feature.id === 'eddy' && eddyLegend" class="env-legend">
+              <div class="env-legend-gradient eddy"></div>
+              <p class="eddy-scale">
+                <span>-{{ eddyLegend.amplitude.toFixed(3) }}</span>
+                <span>0 m</span>
+                <span>+{{ eddyLegend.amplitude.toFixed(3) }}</span>
+              </p>
+              <div class="env-legend-types">
+                <span><i class="cold"></i>冷涡</span>
+                <span><i class="warm"></i>暖涡</span>
+                <time v-if="eddyLegend.time">{{ eddyLegend.time }}</time>
+              </div>
             </div>
 
             <p v-if="errors[feature.id]" class="env-error">{{ errors[feature.id] }}</p>
-            <pre v-if="results[feature.id] && resultVisible[feature.id]" class="env-result">{{ results[feature.id] }}</pre>
           </div>
         </section>
       </div>
@@ -120,7 +166,7 @@
 </template>
 
 <script setup>
-import { reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import {
   analyseArcticMixedLayer,
   analyseMesoscaleEddy,
@@ -136,6 +182,16 @@ import {
   rememberMesoscaleEddyOverlay,
   rememberOceanFrontOverlay,
 } from '@/modules/environment/environmentFeatureOverlayState.js'
+import {
+  beginEnvironmentPick,
+  clearEnvironmentPickPoints,
+  endEnvironmentPick,
+  environmentPickState,
+  finishEnvironmentPick,
+  undoEnvironmentPickPoint,
+} from '@/modules/environment/environmentPickState.js'
+import { normaliseOceanFrontGrid } from '@/utils/oceanFrontOverlay.js'
+import { normaliseSeaLevelAnomaly } from '@/utils/mesoscaleEddyOverlay.js'
 
 const props = defineProps({
   top: { type: String, default: '210px' },
@@ -157,12 +213,37 @@ const FEATURES = Object.freeze([
 const panelOpen = ref(false)
 const expanded = ref('')
 const querying = ref('')
-const results = reactive({})
+const completed = reactive({})
 const errors = reactive({})
-const resultVisible = reactive(Object.fromEntries(FEATURES.map(feature => [feature.id, true])))
 const activeModes = reactive(Object.fromEntries(
   FEATURES.map(feature => [feature.id, feature.modes[0]]),
 ))
+
+const oceanFrontLegend = computed(() => {
+  const payload = environmentFeatureOverlayState.oceanFront?.payload
+  if (!payload) return null
+  try {
+    const grid = normaliseOceanFrontGrid(payload)
+    return {
+      min: grid.min,
+      max: grid.max,
+      axisCount: Array.isArray(payload.frontAxes) ? payload.frontAxes.length : 0,
+    }
+  } catch {
+    return null
+  }
+})
+
+const eddyLegend = computed(() => {
+  const payload = environmentFeatureOverlayState.mesoscaleEddy?.payload
+  if (!payload) return null
+  try {
+    const grid = normaliseSeaLevelAnomaly(payload)
+    return { amplitude: grid.amplitude, time: grid.time }
+  } catch {
+    return null
+  }
+})
 
 const form = reactive({
   dataSource: 'HYCOM',
@@ -189,9 +270,6 @@ const form = reactive({
   routeText: '116.0, 16.0\n117.0, 17.0',
 })
 
-let boundsReady = false
-let sourceReady = false
-
 function normalizeBounds(bounds) {
   const west = Number(bounds?.west)
   const east = Number(bounds?.east)
@@ -203,29 +281,26 @@ function normalizeBounds(bounds) {
 
 watch(() => props.bounds, (bounds) => {
   const next = normalizeBounds(bounds)
-  if (!next || boundsReady) return
-  boundsReady = true
+  if (!next) return
+  // 每次加载/调整地形区域后都用新范围刷新查询区域，避免再次查询仍用旧经纬度。
   form.west = Number(next.west.toFixed(4))
   form.east = Number(next.east.toFixed(4))
   form.south = Number(next.south.toFixed(4))
   form.north = Number(next.north.toFixed(4))
-  if (!sourceReady) {
-    form.lon = Number(((next.west + next.east) / 2).toFixed(4))
-    form.lat = Number(((next.south + next.north) / 2).toFixed(4))
-  }
   form.routeText = `${next.west.toFixed(3)}, ${next.south.toFixed(3)}\n${next.east.toFixed(3)}, ${next.north.toFixed(3)}`
 }, { immediate: true })
 
-watch(() => props.source, (source) => {
-  const lon = Number(source?.lon)
-  const lat = Number(source?.lat)
-  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return
-  sourceReady = true
+watch(() => Number(props.source?.lon), (lon) => {
+  if (!Number.isFinite(lon)) return
   form.lon = Number(lon.toFixed(4))
+}, { immediate: true })
+watch(() => Number(props.source?.lat), (lat) => {
+  if (!Number.isFinite(lat)) return
   form.lat = Number(lat.toFixed(4))
 }, { immediate: true })
 
 function toggleFeature(id) {
+  if (expanded.value !== id && environmentPickState.featureId === 'environment') endEnvironmentPick()
   expanded.value = expanded.value === id ? '' : id
 }
 
@@ -238,6 +313,56 @@ function hasLayerPayload(id) {
     ? Boolean(environmentFeatureOverlayState.oceanFront?.payload)
     : Boolean(environmentFeatureOverlayState.mesoscaleEddy?.payload)
 }
+
+function scenePickActive(id) {
+  return environmentPickState.active && environmentPickState.featureId === id
+}
+
+function applyPickPointsToForm() {
+  if (environmentPickState.mode === 'point') {
+    const point = environmentPickState.points[environmentPickState.points.length - 1]
+    if (point) {
+      form.lon = Number(point.lon.toFixed(4))
+      form.lat = Number(point.lat.toFixed(4))
+    }
+    return
+  }
+  form.routeText = environmentPickState.points.map(point => `${point.lon}, ${point.lat}`).join('\n')
+}
+
+function toggleScenePick(id) {
+  if (scenePickActive(id)) {
+    // 结束取点但保留已选点/航线，便于继续查看反馈。
+    finishEnvironmentPick()
+    return
+  }
+  const mode = activeModes[id]
+  if (mode !== 'point' && mode !== 'route') return
+  // 不把输入框里的旧文本预先铺成航线；仅在上一次已完成且仍属于该特征时继续编辑。
+  const points = mode === 'route' && environmentPickState.featureId === id
+    ? environmentPickState.points
+    : []
+  beginEnvironmentPick({ mode, featureId: id, points })
+}
+
+function setMode(id, mode) {
+  if (activeModes[id] === mode) return
+  if (environmentPickState.featureId === id) endEnvironmentPick()
+  activeModes[id] = mode
+}
+
+function undoScenePick() {
+  if (undoEnvironmentPickPoint()) applyPickPointsToForm()
+}
+
+watch(() => environmentPickState.revision, () => {
+  if (environmentPickState.featureId !== 'environment') return
+  applyPickPointsToForm()
+})
+
+onBeforeUnmount(() => {
+  if (environmentPickState.featureId === 'environment') endEnvironmentPick()
+})
 
 function apiTime() {
   return String(form.time || '').replace('T', ' ')
@@ -360,8 +485,11 @@ function dispatchFeature(id) {
 
 async function runFeature(id) {
   if (querying.value) return
+  // 停止继续拾取，但保留落点/航线继续显示。
+  if (scenePickActive(id)) finishEnvironmentPick()
   querying.value = id
   errors[id] = ''
+  completed[id] = false
   try {
     const bounds = (id === 'ocean-front' || id === 'eddy') ? regionBounds() : null
     const response = await dispatchFeature(id)
@@ -373,27 +501,13 @@ async function runFeature(id) {
       rememberMesoscaleEddyOverlay(data, bounds)
       environmentFeatureOverlayState.layers.mesoscaleEddy = true
     }
-    resultVisible[id] = true
-    results[id] = formatResult(data)
+    completed[id] = true
     expanded.value = id
   } catch (error) {
     errors[id] = error?.message || '查询失败。'
   } finally {
     querying.value = ''
   }
-}
-
-function formatResult(data) {
-  const text = JSON.stringify(data, null, 2)
-  if (!text) return '—'
-  return text.length > 12000 ? `${text.slice(0, 12000)}\n…（结果过长已截断）` : text
-}
-
-function clearResult(id) {
-  delete results[id]
-  errors[id] = ''
-  if (id === 'ocean-front') environmentFeatureOverlayState.oceanFront = null
-  if (id === 'eddy') environmentFeatureOverlayState.mesoscaleEddy = null
 }
 </script>
 
@@ -426,6 +540,16 @@ function clearResult(id) {
 .env-mode-tabs { display: flex; gap: 4px; }
 .env-mode-tabs button { flex: 1; height: 24px; padding: 0 4px; color: #9bbdd3; border: 1px solid #26465c; border-radius: 4px; background: #12293a; font: 9px 'Microsoft YaHei', sans-serif; cursor: pointer; }
 .env-mode-tabs button.active { color: #65f0d2; border-color: #218b84; background: #153b40; }
+.env-pick-bar { display: grid; gap: 4px; padding: 6px; border: 1px solid #26465c; border-radius: 5px; background: #0a2333; }
+.env-pick-toggle { height: 26px; color: #a9d3df; border: 1px solid #315267; border-radius: 4px; background: #12293a; font: 9px 'Microsoft YaHei', sans-serif; cursor: pointer; }
+.env-pick-toggle.active { color: #10201a; border-color: #65f0d2; background: #65f0d2; }
+.env-pick-toggle:hover { border-color: #3b7289; }
+.env-pick-bar small { color: #6f8da0; font-size: 8px; line-height: 1.4; }
+.env-pick-meta { display: flex; align-items: center; gap: 5px; padding-top: 4px; border-top: 1px solid #1d3446; }
+.env-pick-meta span { flex: 1; min-width: 0; color: #d9d18a; font: 8px ui-monospace, monospace; }
+.env-pick-meta button { height: 20px; padding: 0 6px; color: #9bbdd3; border: 1px solid #315267; border-radius: 3px; background: #12293a; font: 8px 'Microsoft YaHei', sans-serif; cursor: pointer; }
+.env-pick-meta button:hover { color: #dff6ff; border-color: #3b7289; }
+.env-pick-note { margin: 0; color: #6f8da0; font-size: 8px; line-height: 1.5; }
 .env-fields { display: grid; gap: 6px; }
 .env-fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .env-fields label, .env-route { display: grid; gap: 3px; color: #8da9bc; font-size: 9px; }
@@ -435,7 +559,21 @@ function clearResult(id) {
 .env-query { flex: 1; height: 28px; color: #65f0d2; border: 1px solid #218b84; border-radius: 5px; background: #153b40; font: 600 10px 'Microsoft YaHei', sans-serif; cursor: pointer; }
 .env-query:disabled { opacity: .6; cursor: wait; }
 .env-query:hover:not(:disabled) { background: #1b4c4f; }
-.env-clear { height: 28px; padding: 0 8px; color: #dc9b9b; border: 1px solid #5c3138; border-radius: 5px; background: #2a1a23; font: 9px 'Microsoft YaHei', sans-serif; cursor: pointer; }
+.env-close { height: 28px; padding: 0 10px; color: #9bbdd3; border: 1px solid #315267; border-radius: 5px; background: #12293a; font: 9px 'Microsoft YaHei', sans-serif; cursor: pointer; }
+.env-close:hover { color: #dff6ff; border-color: #3b7289; background: #173247; }
+.env-legend { display: grid; gap: 4px; padding: 6px; border: 1px solid #294657; border-radius: 5px; background: #081c29; }
+.env-legend-gradient { height: 8px; border: 1px solid rgba(255,255,255,.18); border-radius: 2px; }
+.env-legend-gradient.ocean-front { background: linear-gradient(90deg,#30123b,#433ea7,#287ddc,#1abcb4,#5cde61,#cadd35,#faa12c,#e24923,#7a0403); }
+.env-legend-gradient.eddy { background: linear-gradient(90deg,#14349c,#226fd2,#6fb1e8,#ebf4f7,#f4a98b,#d34c3e,#800026); }
+.env-legend p { display: flex; justify-content: space-between; margin: 0; color: #789ead; font: 8px ui-monospace, monospace; }
+.env-legend-key { display: flex; align-items: center; gap: 6px; color: #9ebdca; font-size: 9px; }
+.env-legend-key i.front { width: 26px; height: 0; border-top: 2px solid #000; box-shadow: 0 0 0 1px rgba(255,255,255,.18); }
+.env-legend-key em { margin-left: auto; color: #668f9f; font: normal 8px ui-monospace, monospace; }
+.env-legend-types { display: flex; align-items: center; gap: 12px; color: #8fb5c3; font-size: 9px; }
+.env-legend-types span { display: inline-flex; align-items: center; gap: 5px; }
+.env-legend-types i { width: 22px; height: 0; border-top: 2px dashed; }
+.env-legend-types i.cold { border-color: #2495ff; }
+.env-legend-types i.warm { border-color: #ff4545; }
+.env-legend-types time { min-width: 0; margin-left: auto; overflow: hidden; color: #5f899a; font: 8px ui-monospace, monospace; text-overflow: ellipsis; white-space: nowrap; }
 .env-error { margin: 0; color: #f1c38c; font-size: 9px; line-height: 1.5; }
-.env-result { margin: 0; max-height: 180px; overflow: auto; padding: 6px; color: #cfe9f6; border: 1px solid #294657; border-radius: 4px; background: #081c29; font: 9px/1.45 ui-monospace, monospace; white-space: pre-wrap; word-break: break-all; }
 </style>

@@ -156,15 +156,62 @@ export function offlineForecastEnvironmentNoise(params = {}) {
   }
 }
 
-function nativeAxis(start, end) {
-  const first = Math.floor(Number(start) / 0.25 + 1e-9)
-  const last = Math.ceil(Number(end) / 0.25 - 1e-9)
-  return Array.from({ length: Math.max(1, last - first + 1) }, (_, index) => round((first + index) * 0.25, 6))
+function nativeAxis(start, end, step = 0.125) {
+  const first = Math.floor(Number(start) / step + 1e-9)
+  const last = Math.ceil(Number(end) / step - 1e-9)
+  return Array.from({ length: Math.max(1, last - first + 1) }, (_, index) => round((first + index) * step, 6))
 }
 
-function regionalGrid(params) {
-  const longitudes = nativeAxis(params.bottomLeftX ?? 115.4, params.topRightX ?? 116.6)
-  const latitudes = nativeAxis(params.bottomLeftY ?? 15.4, params.topRightY ?? 16.6).reverse()
+function hashUnit(x, y, seed) {
+  let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(seed | 0, 1442695041)
+  h = Math.imul(h ^ (h >>> 13), 1274126177)
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295
+}
+
+function smoothNoise2D(x, y, seed) {
+  const x0 = Math.floor(x)
+  const y0 = Math.floor(y)
+  const tx = x - x0
+  const ty = y - y0
+  const sx = tx * tx * (3 - 2 * tx)
+  const sy = ty * ty * (3 - 2 * ty)
+  const a = hashUnit(x0, y0, seed)
+  const b = hashUnit(x0 + 1, y0, seed)
+  const c = hashUnit(x0, y0 + 1, seed)
+  const d = hashUnit(x0 + 1, y0 + 1, seed)
+  return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy
+}
+
+function fbmNoise2D(x, y, seed) {
+  let value = 0
+  let amplitude = 0.6
+  let frequency = 1
+  for (let octave = 0; octave < 3; octave++) {
+    value += smoothNoise2D(x * frequency, y * frequency, seed + octave * 101) * amplitude
+    frequency *= 2
+    amplitude *= 0.5
+  }
+  return value / 1.05
+}
+
+/** 离线雨场按风场的方式生成大尺度平滑分布，不做高频噪声和硬阈值。 */
+function offlineRainValue(row, column, axes, hour, rainBase, multiplier = 1) {
+  const lonStart = axes.longitudes[0]
+  const lonSpan = Math.max(1e-9, axes.longitudes[axes.longitudes.length - 1] - lonStart)
+  const latSouth = axes.latitudes[axes.latitudes.length - 1]
+  const latSpan = Math.max(1e-9, axes.latitudes[0] - latSouth)
+  const u = (axes.longitudes[column] - lonStart) / lonSpan
+  const v = (axes.latitudes[row] - latSouth) / latSpan
+  const slowA = fbmNoise2D(u * 2.2 + hour * 0.05, v * 2.2 - hour * 0.03, 1201)
+  const slowB = fbmNoise2D(u * 4.5 - hour * 0.02, v * 4.5 + hour * 0.04, 2201)
+  const gradient = (u - v) * 0.9
+  const rate = Math.max(0, 0.6 + slowA * 2.6 + (slowB - 0.5) * 0.8 + gradient + rainBase * 0.4)
+  return round(rate * multiplier, 2)
+}
+
+function regionalGrid(params, step = 0.125) {
+  const longitudes = nativeAxis(params.bottomLeftX ?? 115.4, params.topRightX ?? 116.6, step)
+  const latitudes = nativeAxis(params.bottomLeftY ?? 15.4, params.topRightY ?? 16.6, step).reverse()
   return { longitudes, latitudes, rows: latitudes.length, columns: longitudes.length }
 }
 
@@ -186,7 +233,7 @@ export function offlineRegionalWeather(params = {}) {
     grid: {
       ...axes,
       row_order: 'north_to_south',
-      native_resolution_degrees: 0.25,
+      native_resolution_degrees: 0.125,
       sampling_bounds: { west: axes.longitudes[0], south: axes.latitudes.at(-1), east: axes.longitudes.at(-1), north: axes.latitudes[0] },
       source_grid_latitudes: sourceLat,
       source_grid_longitudes: sourceLon,
@@ -198,8 +245,8 @@ export function offlineRegionalWeather(params = {}) {
       wind_direction_deg: field((row, column) => round((RECORDED_WEATHER_SNAPSHOT.windDirection[hour] + column * 3 - row * 2 + 360) % 360, 1)),
       wind_speed_p10_mps: field((row, column) => round(Math.max(0, windBase * 0.78 + (column - row) * 0.15), 2)),
       wind_speed_p90_mps: field((row, column) => round(Math.max(0, windBase * 1.25 + (column - row) * 0.28), 2)),
-      rain_rate_mmh: field((row, column) => round(Math.max(0, rainBase + Math.sin(row + column) * 0.18), 2)),
-      rain_rate_p90_mmh: field((row, column) => round(Math.max(0, rainBase * 1.6 + Math.sin(row + column) * 0.25), 2)),
+      rain_rate_mmh: field((row, column) => offlineRainValue(row, column, axes, hour, rainBase, 1)),
+      rain_rate_p90_mmh: field((row, column) => offlineRainValue(row, column, axes, hour, rainBase, 1.45)),
       wave_height_m: field((row, column) => round(Math.max(0, waveBase + (row + column) * 0.025), 2)),
       wave_direction_deg: field((row, column) => round((170 + hour * 0.8 + column * 2 + row + 360) % 360, 1)),
       wave_period_s: field((row, column) => round(8.5 + Math.sin((hour + row + column) / 8) * 0.35, 2)),

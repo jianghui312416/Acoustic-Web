@@ -408,20 +408,6 @@ export async function analyseRegionalForecastEnvironmentNoise(params) {
   return data
 }
 
-/** 获取HYCOM原生网格的区域三维海流u/v及全深度平均。 */
-export async function getRegionalOceanCurrent(params, options = {}) {
-  const { response, data } = await postJson(
-    directEndpoint('GetRegionalOceanCurrent'),
-    params,
-    { timeoutMs: 600_000, signal: options.signal }
-  )
-  if (!response.ok || !data || !data.grid || !Array.isArray(data.depths_m) ||
-      !Array.isArray(data.data?.u_mps) || !Array.isArray(data.data?.v_mps)) {
-    throw directApiError('HYCOM区域海流预报', response, data)
-  }
-  return data
-}
-
 /** 二维声线轨迹 (SN=19 → Analyse2DRTRD)。params 覆盖 / 补充通用缺省字段。*/
 export function analyse2dRTRD(params) {
   return callPortal(

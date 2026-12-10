@@ -224,6 +224,9 @@
       <span v-if="hover">经度 {{ hover.lon.toFixed(4) }}°　纬度 {{ hover.lat.toFixed(4) }}°　{{ hover.elevation < 0 ? '水深' : '高程' }} {{ Math.abs(hover.elevation).toFixed(0) }} m</span>
       <span v-else-if="error" class="terrain-warn">{{ error }}</span>
       <span v-else>{{ status === 'loading' ? '正在加载地形' : grid ? '地形已就绪' : '等待加载地形' }}</span>
+      <span class="terrain-fps" :title="`帧间隔 ${Number(frameMs).toFixed(1)} ms`">
+        <b>{{ fps }}</b> FPS
+      </span>
       <div class="terrain-source" role="group" aria-label="海底高程数据源">
         <button v-for="option in BATHYMETRY_SOURCE_OPTIONS" :key="option.value" type="button"
           :class="{ active: bathymetrySourceState.source === option.value }" :title="option.title"
@@ -289,6 +292,12 @@ import {
   regionalNoiseOverlayActive, weatherOverlayActive,
 } from '@/utils/weatherOverlay.js'
 import { environmentFeatureOverlayState } from '@/modules/environment/environmentFeatureOverlayState.js'
+import {
+  addEnvironmentPickPoint,
+  environmentPickState,
+  finishEnvironmentPick,
+  undoEnvironmentPickPoint,
+} from '@/modules/environment/environmentPickState.js'
 import { drawEnvironmentFeatureOverlays } from '@/utils/environmentFeatureScene.js'
 import { SIGNAL_EXCESS_COLOR_STOPS, resolveSignalExcessDepthRange, resolveSignalExcessOffset } from '@/utils/signalExcess.js'
 import { signalExcessState } from '@/modules/acoustic/signalExcessState.js'
@@ -328,6 +337,9 @@ import { aisHeadingDegrees, screenHeadingAngle } from '@/utils/aisTrackMotion.js
 
 const props = defineProps({
   active: Boolean,
+  /** 底部居中的帧率读数，复用全球视图的采样结果。 */
+  fps: { type: Number, default: 0 },
+  frameMs: { type: Number, default: 0 },
   dataset: { type: String, default: 'HYCOM' },
   time: { type: String, default: '' },
   running: Boolean,
@@ -692,6 +704,8 @@ let hoverRaf = 0
 let token = 0
 let disposed = false
 let dragState = null
+/** 上一次环境查询落点时间，用于把 400 ms 内的第二次单击识别为“双击完成”。 */
+let envPickLastClickAt = 0
 let lastScene = null
 let terrainGl = null
 let aisMarkerHits = []
@@ -2533,6 +2547,80 @@ function drawMeasureOverlay() {
 
   for (const object of measureObjects.value) drawSet(object.tool, object.nodes, true, object.result)
   drawSet(measureTool.value, measureNodes.value, false, computeMeasureReadout(measureTool.value, measureNodes.value))
+  drawEnvironmentPickOverlay(ctx, project)
+}
+
+/** 环境查询在地形场景中的落点/航线反馈，风格与量测工具一致。 */
+function drawEnvironmentPickOverlay(ctx, project) {
+  const state = environmentPickState
+  // 双击完成后 active 会变 false，但保留 points 以便继续显示航线反馈。
+  if (!state.points.length) return
+  const projected = state.points
+    .map(point => ({ point, screen: project(Number(point.lon), Number(point.lat), 0) }))
+    .filter(item => item.screen && Number.isFinite(item.screen.x) && Number.isFinite(item.screen.y))
+  if (!projected.length) return
+  const isRoute = state.mode === 'route'
+  const accent = '#ffd166'
+  ctx.save()
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  if (isRoute && projected.length >= 2) {
+    ctx.beginPath()
+    projected.forEach((item, index) => {
+      if (index) ctx.lineTo(item.screen.x, item.screen.y)
+      else ctx.moveTo(item.screen.x, item.screen.y)
+    })
+    ctx.strokeStyle = accent
+    ctx.lineWidth = 2
+    ctx.setLineDash([8, 5])
+    ctx.stroke()
+    ctx.setLineDash([])
+    ctx.font = "600 10px 'Microsoft YaHei', sans-serif"
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    let totalKm = 0
+    for (let index = 1; index < projected.length; index += 1) {
+      const previous = projected[index - 1]
+      const current = projected[index]
+      const segmentKm = greatCircleDistanceKm(
+        previous.point.lon, previous.point.lat,
+        current.point.lon, current.point.lat,
+      )
+      totalKm += segmentKm
+      const x = (previous.screen.x + current.screen.x) / 2
+      const y = (previous.screen.y + current.screen.y) / 2
+      const text = formatDistance(segmentKm * 1000)
+      ctx.lineWidth = 3
+      ctx.strokeStyle = 'rgba(2,10,20,0.85)'
+      ctx.strokeText(text, x, y - 6)
+      ctx.fillStyle = '#ffe9b0'
+      ctx.fillText(text, x, y - 6)
+    }
+    const last = projected[projected.length - 1].screen
+    const total = `总长 ${formatDistance(totalKm * 1000)}`
+    ctx.lineWidth = 3
+    ctx.strokeStyle = 'rgba(2,10,20,0.85)'
+    ctx.strokeText(total, last.x, last.y - 18)
+    ctx.fillStyle = accent
+    ctx.fillText(total, last.x, last.y - 18)
+  }
+  projected.forEach((item, index) => {
+    ctx.beginPath()
+    ctx.arc(item.screen.x, item.screen.y, 3.6, 0, Math.PI * 2)
+    ctx.fillStyle = '#0c1c2e'
+    ctx.fill()
+    ctx.lineWidth = 1.7
+    ctx.strokeStyle = accent
+    ctx.stroke()
+    if (isRoute) {
+      ctx.font = "600 9px 'Microsoft YaHei', sans-serif"
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'bottom'
+      ctx.fillStyle = accent
+      ctx.fillText(String(index + 1), item.screen.x, item.screen.y - 6)
+    }
+  })
+  ctx.restore()
 }
 
 function measureExportFeatures() {
@@ -2588,6 +2676,21 @@ function exportMeasureGeoJson() {
 
 function onPointerDown(event) {
   if (!grid.value || (event.button !== 0 && event.button !== 2)) return
+  // 环境查询拾取：左键落点，不触发平移/取点等既有交互。
+  if (environmentPickState.active && event.button === 0) {
+    event.preventDefault()
+    canvasEl.value?.setPointerCapture?.(event.pointerId)
+    dragState = {
+      pointerId: event.pointerId,
+      mode: 'envpick',
+      x: event.clientX,
+      y: event.clientY,
+      startedAt: performance.now(),
+      moved: false,
+    }
+    if (canvasEl.value) canvasEl.value.style.cursor = 'crosshair'
+    return
+  }
   // 量测工具激活时：左键落点，不触发平移/取点等既有交互。
   if (measureTool.value && event.button === 0) {
     event.preventDefault()
@@ -2789,6 +2892,24 @@ function onPointerUp(event) {
   dragState = null
   settleInteraction()
   try { canvasEl.value?.releasePointerCapture?.(event.pointerId) } catch {}
+  if (mode === 'envpick') {
+    if (canvasEl.value) canvasEl.value.style.cursor = environmentPickState.active ? 'crosshair' : ''
+    if (!moved && event.type !== 'pointercancel') {
+      const now = performance.now()
+      if (environmentPickState.mode === 'route' && envPickLastClickAt && now - envPickLastClickAt <= 400) {
+        // 双击完成：第二次单击不新增点，并丢弃双击手势刚落下的点。
+        envPickLastClickAt = 0
+        finishEnvironmentPick({ dropDoubleClick: true })
+      } else {
+        envPickLastClickAt = now
+        const rect = canvasEl.value.getBoundingClientRect()
+        const picked = pickTerrainPoint(lastScene, event.clientX - rect.left, event.clientY - rect.top)
+        if (picked) addEnvironmentPickPoint(picked)
+      }
+    }
+    scheduleDraw()
+    return
+  }
   if (mode === 'measure') {
     if (canvasEl.value) canvasEl.value.style.cursor = measureTool.value ? 'crosshair' : ''
     if (!moved && event.type !== 'pointercancel') {
@@ -2817,6 +2938,11 @@ function onPointerUp(event) {
     return
   }
   if (!moved && mode === 'rotate' && event.type !== 'pointercancel' && heldMs <= TRACK_RIGHT_CLICK_MAX_MS) {
+    // 环境查询拾取中：右键撤销最后一个落点。
+    if (environmentPickState.active) {
+      if (undoEnvironmentPickPoint()) scheduleDraw()
+      return
+    }
     if (trackPointDrawing.value) {
       if (undoLastTrackPoint()) {
         trackPointAnchor.value = null
@@ -2918,6 +3044,13 @@ function onPointerLeave() { if (!dragState) hover.value = null }
 
 function onTrackDoubleClick(event) {
   event.preventDefault?.()
+  // 环境查询航线：双击完成，并丢弃双击手势本身落下的点。
+  if (environmentPickState.active && environmentPickState.mode === 'route') {
+    envPickLastClickAt = 0
+    finishEnvironmentPick({ dropDoubleClick: true })
+    scheduleDraw()
+    return
+  }
   if (trackPointDrawing.value) {
     if (finishTrackPointsFromDoubleClick()) {
       signalTransmissionControls.selectTrackPoints = false
@@ -3089,6 +3222,19 @@ watch(() => trackPointState.revision, () => {
 watch(() => trackPointState.selectedIndex, (index) => {
   if (index >= 0) station.value = null
   scheduleDraw()
+})
+// 环境查询拾取开关/落点变化：刷新光标与落点反馈。
+watch(() => [environmentPickState.active, environmentPickState.revision], () => {
+  if (canvasEl.value) {
+    canvasEl.value.style.cursor = environmentPickState.active
+      ? 'crosshair'
+      : (measureTool.value ? 'crosshair' : '')
+  }
+  scheduleDraw()
+})
+// 每次重新进入取点状态时清空上次双击计时，避免刚结束又立刻点击被误判成双击。
+watch(() => environmentPickState.active, (active) => {
+  if (active) envPickLastClickAt = 0
 })
 // 关闭“航线编辑”时，收起已完成航线上的参数卡片，避免继续修改。
 watch(() => signalTransmissionControls.routeEditMode, (enabled) => {
@@ -3283,6 +3429,8 @@ onBeforeUnmount(() => {
 .depth-tooltip { position: absolute; z-index: 7; pointer-events: none; background: #071b2ee8; border: 1px solid #42748e; border-radius: 4px; padding: 7px 10px; font: 11px/1.7 monospace; }.depth-tooltip b { color: #66ebda; }
 .terrain-status { position: absolute; bottom: 0; left: 0; right: 0; z-index: 6; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 14px; box-sizing: border-box; background: #101e30; border-top: 1px solid #304256; font-size: 10px; }
 .terrain-status i { width: 6px; height: 6px; border-radius: 50%; background: #00c8b0; }.terrain-status a { margin-left: 8px; color: #83a9c0; text-decoration: none; }.terrain-warn { color: #f1c38c; }
+.terrain-fps { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: 4px; color: #8fb3c6; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+.terrain-fps b { color: #65f0d2; font-weight: 600; }
 .terrain-source { display: flex; gap: 2px; margin-left: auto; }
 .terrain-source button { padding: 1px 7px; border: 1px solid #35516a; border-radius: 3px; background: #14283c; color: #9bbdd3; font: inherit; font-size: 10px; line-height: 16px; cursor: pointer; }
 .terrain-source button:hover { border-color: #5c90b3; color: #dff6ff; }

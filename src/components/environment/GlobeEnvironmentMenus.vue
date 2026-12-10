@@ -1,41 +1,75 @@
 <template>
   <div class="globe-feature-menus" aria-label="全球视图右侧功能菜单">
-    <aside class="globe-feature-menu motion-menu" aria-label="全球视图动效显示菜单">
-      <MenuHeader title="动效显示" subtitle="全球视图" />
-      <button
-        type="button"
-        class="feature-button"
-        :class="{ active: windFieldState.panelOpen }"
-        :aria-pressed="windFieldState.panelOpen"
+    <!-- 收起态：与场景模式的量测/图层一致，仅保留紧凑入口按钮。 -->
+    <button
+      v-if="!motionMenuOpen"
+      type="button"
+      class="globe-menu-launch"
+      title="动效显示"
+      aria-label="打开动效显示菜单"
+      @click="openMotionMenu"
+    >
+      <svg class="globe-menu-ico" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h9" />
+      </svg>
+      <span>动效</span>
+      <i class="globe-menu-dot" :class="{ enabled: windFieldState.enabled }" aria-hidden="true"></i>
+    </button>
+    <button
+      v-if="!environmentMenuOpen"
+      type="button"
+      class="globe-menu-launch"
+      title="环境特征"
+      aria-label="打开环境特征菜单"
+      @click="openEnvironmentMenu"
+    >
+      <svg class="globe-menu-ico" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="5" />
+        <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
+      </svg>
+      <span>环境</span>
+    </button>
+
+    <aside v-if="motionMenuOpen" class="globe-feature-menu motion-menu" aria-label="全球视图动效显示菜单">
+      <MenuHeader title="动效显示" subtitle="全球视图" closable @close="closeMotionMenu" />
+      <div class="feature-menu-body">
+        <button
+          type="button"
+          class="feature-button"
+          :class="{ active: windFieldState.panelOpen }"
+          :aria-pressed="windFieldState.panelOpen"
         title="打开风场与海流控制"
-        @click="toggleMotionPanel"
-      >
+          @click="toggleMotionPanel"
+        >
         <span class="feature-icon" aria-hidden="true">≋</span>
         <span class="feature-copy"><b>风场</b><small>ERA5 风 · HYCOM 海流</small></span>
-        <i class="feature-status" :class="{ enabled: windFieldState.enabled }" aria-hidden="true"></i>
-      </button>
+          <i class="feature-status" :class="{ enabled: windFieldState.enabled }" aria-hidden="true"></i>
+        </button>
+      </div>
     </aside>
 
-    <aside class="globe-feature-menu environment-menu" aria-label="全球视图环境特征菜单">
-      <MenuHeader title="环境特征" subtitle="分析查询" />
-      <button
-        v-for="feature in FEATURES"
-        :key="feature.id"
-        type="button"
-        class="feature-button environment-feature"
-        :class="{ active: activeFeatureId === feature.id }"
-        @click="openFeature(feature.id)"
-      >
-        <span class="feature-icon" aria-hidden="true">{{ feature.icon }}</span>
-        <span class="feature-copy">
-          <b>{{ feature.label }}</b>
-          <small>{{ feature.description }}</small>
-          <span class="mode-badges">
-            <em v-for="mode in feature.modes" :key="mode">{{ MODE_LABELS[mode] }}</em>
+    <aside v-if="environmentMenuOpen" class="globe-feature-menu environment-menu" aria-label="全球视图环境特征菜单">
+      <MenuHeader title="环境特征" subtitle="分析查询" closable @close="closeEnvironmentMenu" />
+      <div class="feature-menu-body">
+        <button
+          v-for="feature in FEATURES"
+          :key="feature.id"
+          type="button"
+          class="feature-button environment-feature"
+          :class="{ active: activeFeatureId === feature.id }"
+          @click="openFeature(feature.id)"
+        >
+          <span class="feature-icon" aria-hidden="true">{{ feature.icon }}</span>
+          <span class="feature-copy">
+            <b>{{ feature.label }}</b>
+            <small>{{ feature.description }}</small>
+            <span class="mode-badges">
+              <em v-for="mode in feature.modes" :key="mode">{{ MODE_LABELS[mode] }}</em>
+            </span>
           </span>
-        </span>
         <span class="feature-arrow" aria-hidden="true">›</span>
-      </button>
+        </button>
+      </div>
     </aside>
   </div>
 
@@ -94,8 +128,16 @@
     <span aria-hidden="true"></span>加载
   </button>
 
-  <section v-if="activeFeature" class="feature-parameter-panel" role="dialog" :aria-label="`${activeFeature.label}参数`">
-    <header>
+  <section
+    v-if="activeFeature"
+    ref="featurePanelRef"
+    class="feature-parameter-panel"
+    :class="{ dragging: featurePanelDragging }"
+    :style="featurePanelDragStyle"
+    role="dialog"
+    :aria-label="`${activeFeature.label}参数`"
+  >
+    <header title="拖动移动参数窗口，双击复位" @pointerdown="startFeaturePanelDrag" @dblclick="resetFeaturePanelPosition">
       <span><i aria-hidden="true">{{ activeFeature.icon }}</i>{{ activeFeature.label }}</span>
       <button type="button" aria-label="关闭环境特征参数" @click="closePanel">×</button>
     </header>
@@ -118,6 +160,18 @@
           {{ mapPickActive ? '取消地图选取' : activeMode === 'region' ? '鼠标框选范围' : '在地球上取点' }}
         </button>
         <small>{{ mapPickActive ? mapPickHint : '也可以直接输入下方经纬度' }}</small>
+      </div>
+      <div v-else-if="activeMode === 'route'" class="map-pick-bar route-pick-bar">
+        <button type="button" :class="{ active: mapPickActive }" @click="toggleMapPick">
+    <span aria-hidden="true"></span>加载
+          {{ mapPickActive ? '结束地图航线取点' : '在地球上取航线点' }}
+        </button>
+        <small>{{ mapPickActive ? mapPickHint : (routeMapPoints.length ? '可继续取点，或直接修改下方经纬度' : '也可以直接输入下方经纬度') }}</small>
+        <div v-if="routeMapPoints.length" class="route-pick-meta">
+          <span>已取 {{ routeMapPoints.length }} 点<template v-if="routeDistanceLabel"> · 总长 {{ routeDistanceLabel }}</template></span>
+          <button type="button" @click="undoRouteMapPoint">撤销</button>
+          <button type="button" @click="clearRouteMapPoints">清空</button>
+        </div>
       </div>
 
       <div class="parameter-grid">
@@ -190,6 +244,7 @@
       <button type="button" class="cancel" @click="closePanel">取消</button>
       <button type="button" class="submit" :disabled="submitting" @click="submitFeature">{{ submitting ? '查询中…' : '开始查询' }}</button>
     </footer>
+    <span class="feature-param-resize-handle" aria-hidden="true"></span>
   </section>
 
   <aside v-if="oceanFrontLegend" class="ocean-front-legend" :class="{ 'with-eddy-legend': mesoscaleEddyLegend }" aria-label="海洋锋强度图例">
@@ -233,19 +288,38 @@ import {
   getEnvDataStation,
 } from '@/api/soundFieldApi.js'
 import { toggleWindFieldPanel, windFieldState } from '@/modules/wind/windFieldStore.js'
-import { formatDistanceKm, terrainBoundsKm } from '@/utils/terrainPreview.js'
+import { useDraggablePanel } from '@/composables/useDraggablePanel.js'
+import { formatDistanceKm, greatCircleDistanceKm, terrainBoundsKm } from '@/utils/terrainPreview.js'
 
 const props = defineProps({
   viewer: { type: Object, default: null },
 })
 const emit = defineEmits(['load-terrain'])
 
+// 参数窗口可拖动；右下角用原生 resize 手柄调整大小。
+const {
+  panelRef: featurePanelRef,
+  dragging: featurePanelDragging,
+  dragStyle: featurePanelDragStyle,
+  startDragging: startFeaturePanelDrag,
+  resetPanelPosition: resetFeaturePanelPosition,
+} = useDraggablePanel()
+
 const MenuHeader = defineComponent({
-  props: { title: String, subtitle: String },
-  setup(props) {
+  props: { title: String, subtitle: String, closable: Boolean },
+  emits: ['close'],
+  setup(props, { emit }) {
     return () => h('header', { class: 'feature-menu-title' }, [
       h('span', [h('i', { 'aria-hidden': 'true' }), props.title]),
       h('small', props.subtitle),
+      props.closable
+        ? h('button', {
+          type: 'button',
+          class: 'feature-menu-close',
+          'aria-label': `收起${props.title || ''}`,
+          onClick: () => emit('close'),
+        }, '×')
+        : null,
     ])
   },
 })
@@ -271,6 +345,8 @@ const SELECTION_HANDLES = Object.freeze([
   { key: 'w', label: '左边缩放' },
 ])
 
+const motionMenuOpen = ref(false)
+const environmentMenuOpen = ref(false)
 const activeFeatureId = ref('')
 const activeMode = ref('point')
 const submitting = ref(false)
@@ -284,7 +360,24 @@ const selectionGeoLocked = ref(false)
 const selectionComplete = ref(false)
 const mapPickHint = computed(() => activeMode.value === 'region'
   ? '单击起点，移动鼠标调整矩形，再单击一次确定'
+  : activeMode.value === 'route'
+    ? '依次单击落点，自动连线；双击完成，右键撤销上一点'
   : '在地球海面单击一个位置')
+/** 地图上手工拾取的航线点，和输入框共用同一份经纬度。 */
+const routeMapPoints = ref([])
+/** 取点过程中鼠标所在的预览点，用于绘制最后一段虚线。 */
+const routePreviewPoint = ref(null)
+const routeDistanceKm = computed(() => {
+  const points = routeMapPoints.value
+  let total = 0
+  for (let index = 1; index < points.length; index++) {
+    total += greatCircleDistanceKm(points[index - 1].lon, points[index - 1].lat, points[index].lon, points[index].lat)
+  }
+  return total
+})
+const routeDistanceLabel = computed(() => (
+  routeMapPoints.value.length >= 2 ? formatDistanceKm(routeDistanceKm.value) : ''
+))
 const oceanFrontLegend = ref(null)
 const mesoscaleEddyLegend = ref(null)
 const activeFeature = computed(() => FEATURES.find(item => item.id === activeFeatureId.value) || null)
@@ -354,6 +447,19 @@ let mesoscaleEddyLayerToken = 0
 let mesoscaleEddyContourEntities = []
 let featureBoundaryEntities = []
 let mapPointMarker = null
+let routeLineEntity = null
+let routeMarkerEntities = []
+/** 与 routeMapPoints 一一对应的落点时间，双击完成时用于丢弃手势本身落下的点。 */
+let routePointAddedAt = []
+/** 上一次航线落点时间，用于把 400 ms 内的第二次单击识别为“双击完成”。 */
+let routeLastClickAt = 0
+/** 暂存 GeoVis 默认的双击动作，取点期间移除它，避免双击缩放/跟踪改变相机。 */
+let viewerDoubleClickTargets = []
+/** 完成取点后延迟恢复默认双击动作，避免同一次双击手势又被 GeoVis 处理。 */
+let doubleClickRestoreTimer = 0
+/** 完成航线后短暂锁定相机，兜底拦截任何由同一次双击触发的视角变化。 */
+let cameraGuardRaf = 0
+let cameraGuardCleanup = null
 let restoringSelection = false
 let selectionDrag = null
 
@@ -369,6 +475,127 @@ const form = reactive({
 function liveViewer() {
   const current = props.viewer
   return current && !current.isDestroyed?.() ? current : null
+}
+
+/**
+ * 移除 GeoVis 默认的双击动作（双击实体会跟踪/缩放到该对象）。
+ * 航线取点用双击表示“完成”，不应让相机因此移动；取点结束后再恢复。
+ */
+function doubleClickHandlers(current) {
+  const list = []
+  const seen = new Set()
+  const add = (handler) => {
+    if (!handler || typeof handler.removeInputAction !== 'function' || seen.has(handler)) return
+    seen.add(handler)
+    list.push(handler)
+  }
+  add(current?.screenSpaceEventHandler)
+  add(current?.scene?.screenSpaceEventHandler)
+  add(current?.cesiumWidget?.screenSpaceEventHandler)
+  add(current?._cesiumWidget?.screenSpaceEventHandler)
+  add(current?._scene?.screenSpaceEventHandler)
+  return list
+}
+
+function cancelScheduledDoubleClickRestore() {
+  if (!doubleClickRestoreTimer) return
+  clearTimeout(doubleClickRestoreTimer)
+  doubleClickRestoreTimer = 0
+}
+
+function suppressViewerDoubleClick(current) {
+  cancelScheduledDoubleClickRestore()
+  stopCameraGuard()
+  if (viewerDoubleClickTargets.length) return
+  // GeoVis/Viewer 可能把默认双击动作挂在不同的 handler 上，这里全部移除。
+  for (const handler of doubleClickHandlers(current)) {
+    let action = null
+    try {
+      action = handler.getInputAction?.(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK) ?? null
+    } catch {
+      action = null
+    }
+    if (!action) continue
+    try {
+      handler.removeInputAction?.(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK)
+    } catch {
+      continue
+    }
+    viewerDoubleClickTargets.push({ handler, action })
+  }
+}
+
+function restoreViewerDoubleClick() {
+  const targets = viewerDoubleClickTargets
+  viewerDoubleClickTargets = []
+  for (const { handler, action } of targets) {
+    try {
+      handler.setInputAction(action, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK)
+    } catch {
+      /* 地球可能已销毁，忽略恢复失败。 */
+    }
+  }
+}
+
+function scheduleRestoreViewerDoubleClick() {
+  cancelScheduledDoubleClickRestore()
+  // 延迟到双击手势完全结束再恢复，避免同一次双击被 GeoVis 再次识别为缩放/跟踪。
+  doubleClickRestoreTimer = window.setTimeout(() => {
+    doubleClickRestoreTimer = 0
+    restoreViewerDoubleClick()
+  }, 700)
+}
+
+function stopCameraGuard() {
+  if (cameraGuardRaf) cancelAnimationFrame(cameraGuardRaf)
+  cameraGuardRaf = 0
+  if (cameraGuardCleanup) {
+    cameraGuardCleanup()
+    cameraGuardCleanup = null
+  }
+}
+
+/**
+ * 完成航线后短暂锁定相机：若同一次双击仍触发了 GeoVis 的 zoomTo/flight，
+ * 立即取消飞行动画并恢复到完成瞬间的视角。用户一操作就解除锁定。
+ */
+function startCameraGuard() {
+  const current = liveViewer()
+  const camera = current?.camera
+  if (!camera?.position) return
+  stopCameraGuard()
+  const startedAt = performance.now()
+  const position = Cesium.Cartesian3.clone(camera.positionWC || camera.position)
+  const heading = camera.heading
+  const pitch = camera.pitch
+  const roll = camera.roll
+  const canvas = current.canvas
+  const cancel = () => stopCameraGuard()
+  canvas?.addEventListener('pointerdown', cancel, true)
+  canvas?.addEventListener('wheel', cancel, true)
+  cameraGuardCleanup = () => {
+    canvas?.removeEventListener('pointerdown', cancel, true)
+    canvas?.removeEventListener('wheel', cancel, true)
+  }
+  const tick = () => {
+    cameraGuardRaf = 0
+    if (!liveViewer() || performance.now() - startedAt > 900) {
+      stopCameraGuard()
+      return
+    }
+    const currentPosition = camera.positionWC || camera.position
+    if (Cesium.Cartesian3.distance(currentPosition, position) > 5) {
+      try { camera.cancelFlight?.() } catch { /* ignore */ }
+      camera.setView({
+        destination: position,
+        orientation: { heading, pitch, roll },
+      })
+      stopCameraGuard()
+      return
+    }
+    cameraGuardRaf = requestAnimationFrame(tick)
+  }
+  cameraGuardRaf = requestAnimationFrame(tick)
 }
 
 function pickGlobe(position) {
@@ -482,6 +709,167 @@ function showMapPointMarker(point) {
   current.scene.requestRender?.()
 }
 
+function parseRouteTextPoints(text) {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [x, y] = line.split(/[,，\s]+/).filter(Boolean).map(Number)
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+      return { lon: Number(x.toFixed(4)), lat: Number(y.toFixed(4)) }
+    })
+    .filter(Boolean)
+}
+
+function syncRouteText() {
+  form.routeText = routeMapPoints.value
+    .map(point => `${point.lon}, ${point.lat}`)
+    .join('\n')
+}
+
+function routePolylinePositions() {
+  const points = [...routeMapPoints.value]
+  if (mapPickActive.value && activeMode.value === 'route' && routePreviewPoint.value) {
+    points.push(routePreviewPoint.value)
+  }
+  if (points.length < 2) return undefined
+  const coordinates = []
+  for (const point of points) {
+    coordinates.push(Number(point.lon), Number(point.lat), 1600)
+  }
+  return Cesium.Cartesian3.fromDegreesArrayHeights(coordinates)
+}
+
+function ensureRouteLineEntity() {
+  const current = liveViewer()
+  if (!current || routeLineEntity) return
+  routeLineEntity = current.entities.add({
+    name: '环境查询航线',
+    polyline: {
+      positions: new Cesium.CallbackProperty(routePolylinePositions, false),
+      width: 3,
+      material: new Cesium.PolylineDashMaterialProperty({
+        color: Cesium.Color.fromCssColorString('#ffd166'),
+        dashLength: 16,
+      }),
+      clampToGround: false,
+      arcType: Cesium.ArcType.RHUMB,
+    },
+  })
+}
+
+function addRoutePointMarker(point, index) {
+  const current = liveViewer()
+  if (!current) return
+  const color = Cesium.Color.fromCssColorString('#ffd166')
+  routeMarkerEntities.push(current.entities.add({
+    name: `环境查询航线点 ${index + 1}`,
+    position: Cesium.Cartesian3.fromDegrees(Number(point.lon), Number(point.lat), 1850),
+    point: {
+      pixelSize: 10,
+      color,
+      outlineColor: Cesium.Color.fromCssColorString('#062533'),
+      outlineWidth: 2,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    },
+    label: {
+      text: String(index + 1),
+      font: '600 11px "Microsoft YaHei",sans-serif',
+      fillColor: Cesium.Color.fromCssColorString('#062533'),
+      showBackground: true,
+      backgroundColor: color,
+      backgroundPadding: new Cesium.Cartesian2(4, 2),
+      pixelOffset: new Cesium.Cartesian2(0, -20),
+      horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+      verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    },
+  }))
+}
+
+function rebuildRouteTrack() {
+  const current = liveViewer()
+  if (!current) return
+  routeMarkerEntities.forEach(entity => current.entities?.remove?.(entity))
+  routeMarkerEntities = []
+  ensureRouteLineEntity()
+  routeMapPoints.value.forEach((point, index) => addRoutePointMarker(point, index))
+  current.scene.requestRender?.()
+}
+
+function addRouteMapPoint(point) {
+  const lon = Number(point?.lon)
+  const lat = Number(point?.lat)
+  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return
+  const next = { lon: Number(lon.toFixed(4)), lat: Number(lat.toFixed(4)) }
+  const last = routeMapPoints.value[routeMapPoints.value.length - 1]
+  if (last && last.lon === next.lon && last.lat === next.lat) return
+  routeMapPoints.value = [...routeMapPoints.value, next]
+  routePointAddedAt.push(Date.now())
+  routePreviewPoint.value = null
+  syncRouteText()
+  ensureRouteLineEntity()
+  addRoutePointMarker(next, routeMapPoints.value.length - 1)
+  liveViewer()?.scene?.requestRender?.()
+}
+
+function undoRouteMapPoint() {
+  if (!routeMapPoints.value.length) return
+  routeMapPoints.value = routeMapPoints.value.slice(0, -1)
+  routePointAddedAt.pop()
+  routePreviewPoint.value = null
+  syncRouteText()
+  rebuildRouteTrack()
+}
+
+function clearRouteMapPoints() {
+  routeMapPoints.value = []
+  routePointAddedAt = []
+  routePreviewPoint.value = null
+  syncRouteText()
+  rebuildRouteTrack()
+}
+
+/**
+ * 双击完成航线：丢弃最近 1~2 个由双击手势落下的点（与场景模式航迹选点一致），
+ * 然后停止取点；不移动相机。
+ */
+function finishRoutePick({ dropDoubleClick = false } = {}) {
+  // 同一次双击可能先后触发 LEFT_CLICK 与 LEFT_DOUBLE_CLICK，只允许完成一次。
+  if (!mapPickActive.value) return
+  if (dropDoubleClick && routeMapPoints.value.length) {
+    const now = Date.now()
+    let removed = 0
+    while (removed < 2 && routeMapPoints.value.length) {
+      const addedAt = routePointAddedAt[routePointAddedAt.length - 1] || 0
+      if (now - addedAt > 600) break
+      routeMapPoints.value = routeMapPoints.value.slice(0, -1)
+      routePointAddedAt.pop()
+      removed += 1
+    }
+    if (removed) {
+      syncRouteText()
+      rebuildRouteTrack()
+    }
+  }
+  stopMapPick({ keepSelection: true })
+  startCameraGuard()
+  liveViewer()?.scene?.requestRender?.()
+}
+
+function clearRouteTrack() {
+  const current = liveViewer()
+  if (current) {
+    if (routeLineEntity) current.entities?.remove?.(routeLineEntity)
+    routeMarkerEntities.forEach(entity => current.entities?.remove?.(entity))
+  }
+  routeLineEntity = null
+  routeMarkerEntities = []
+  routePreviewPoint.value = null
+  current?.scene?.requestRender?.()
+}
+
 function stopMapPick({ keepSelection = true } = {}) {
   mapHandler?.destroy?.()
   mapHandler = null
@@ -491,6 +879,10 @@ function stopMapPick({ keepSelection = true } = {}) {
   dragCurrent = null
   mapPickActive.value = false
   screenCursor.value = null
+  routePreviewPoint.value = null
+  routeLastClickAt = 0
+  scheduleRestoreViewerDoubleClick()
+  current?.scene?.requestRender?.()
   if (!keepSelection) removeMapSelection()
 }
 
@@ -879,6 +1271,8 @@ function startMapPick() {
   stopMapPick({ keepSelection: false })
   removeMapPointMarker()
   forgetFeatureSelection()
+  // 取点期间禁用地球默认的双击缩放/跟踪，双击只用于完成航线。
+  suppressViewerDoubleClick(current)
   mapPickActive.value = true
   current.canvas.style.cursor = 'crosshair'
   mapHandler = new Cesium.ScreenSpaceEventHandler(current.canvas)
@@ -886,6 +1280,13 @@ function startMapPick() {
     const point = pickGlobe(event.endPosition)
     if (!point) {
       screenCursor.value = null
+      return
+    }
+    if (activeMode.value === 'route') {
+      // 取航线点期间，鼠标位置作为最后一段预览虚线，形成与量测工具一致的反馈。
+      routePreviewPoint.value = { lon: point.lon, lat: point.lat }
+      screenCursor.value = screenPoint(event.endPosition, point)
+      current.scene.requestRender?.()
       return
     }
     updateScreenSelection(event.endPosition, point)
@@ -901,6 +1302,30 @@ function startMapPick() {
       showMapPointMarker(point)
       stopMapPick({ keepSelection: false })
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK)
+    return
+  }
+  if (activeMode.value === 'route') {
+    mapHandler.setInputAction((event) => {
+      const point = pickGlobe(event.position)
+      if (!point) return
+      // 双击完成：400 ms 内的第二次单击不再新增点，而是结束航线取点。
+      const now = performance.now()
+      if (routeLastClickAt && now - routeLastClickAt <= 400) {
+        routeLastClickAt = 0
+        finishRoutePick({ dropDoubleClick: true })
+        return
+      }
+      routeLastClickAt = now
+      addRouteMapPoint(point)
+      liveViewer()?.scene?.requestRender?.()
+    }, Cesium.ScreenSpaceEventType.LEFT_CLICK)
+    mapHandler.setInputAction(() => {
+      if (routeMapPoints.value.length) undoRouteMapPoint()
+    }, Cesium.ScreenSpaceEventType.RIGHT_CLICK)
+    // 兼容识别较慢的系统双击：结束取点，并丢弃双击手势落下的点。
+    mapHandler.setInputAction(() => {
+      finishRoutePick({ dropDoubleClick: true })
+    }, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK)
     return
   }
   mapHandler.setInputAction((event) => {
@@ -1252,13 +1677,35 @@ function openFeature(id) {
   activeFeatureId.value = id
   activeMode.value = feature.modes[0]
 }
+function openMotionMenu() {
+  environmentMenuOpen.value = false
+  if (activeFeatureId.value) closePanel()
+  if (windFieldState.panelOpen) toggleWindFieldPanel()
+  motionMenuOpen.value = true
+}
+function closeMotionMenu() {
+  motionMenuOpen.value = false
+}
+function openEnvironmentMenu() {
+  motionMenuOpen.value = false
+  if (windFieldState.panelOpen) toggleWindFieldPanel()
+  environmentMenuOpen.value = true
+}
+function closeEnvironmentMenu() {
+  environmentMenuOpen.value = false
+  closePanel()
+}
 function toggleMotionPanel() {
   closePanel()
+  motionMenuOpen.value = false
   toggleWindFieldPanel()
 }
 function closePanel() {
   stopMapPick({ keepSelection: false })
   removeMapPointMarker()
+  clearRouteTrack()
+  routeMapPoints.value = []
+  routePointAddedAt = []
   forgetFeatureSelection()
   activeFeatureId.value = ''
 }
@@ -1266,10 +1713,14 @@ watch([activeFeatureId, activeMode], () => {
   if (restoringSelection) return
   stopMapPick({ keepSelection: false })
   removeMapPointMarker()
+  clearRouteTrack()
+  routeMapPoints.value = []
+  routePointAddedAt = []
   errorText.value = ''
   resultSummary.value = ''
   resultJson.value = ''
   forgetFeatureSelection()
+  // 进入航线模式时从空航线开始，由用户选点生成；输入框里的旧文本不预先铺到地球上。
 })
 watch(form, () => {
   if (!selectedBounds) return
@@ -1280,14 +1731,26 @@ watch(form, () => {
     form,
   })
 }, { deep: true })
+// 手工编辑航线经纬度时同步地球上的连线与落点，保持“输入即所见”。
+watch(() => form.routeText, (text) => {
+  if (activeFeatureId.value !== 'environment' || activeMode.value !== 'route') return
+  if (!liveViewer()) return
+  const parsed = parseRouteTextPoints(text)
+  if (JSON.stringify(parsed) === JSON.stringify(routeMapPoints.value)) return
+  routeMapPoints.value = parsed
+  routePointAddedAt = parsed.map(() => 0)
+  rebuildRouteTrack()
+})
 watch(() => props.viewer, (viewer, previous) => {
   previous?.scene?.postRender?.removeEventListener?.(onViewerPostRender)
   viewer?.scene?.postRender?.addEventListener?.(onViewerPostRender)
   stopMapPick({ keepSelection: false })
   removeMapPointMarker()
+  clearRouteTrack()
   clearOceanFrontLayer()
   clearMesoscaleEddyLayer()
   clearFeatureBoundary()
+  if (routeMapPoints.value.length) rebuildRouteTrack()
   restoreStoredFeatureOverlays()
   restoreStoredFeatureSelection()
 }, { immediate: true })
@@ -1393,6 +1856,15 @@ async function submitFeature() {
     const submittedFeature = activeFeature.value
     // 在异步请求前冻结本次查询边界，避免等待期间表单变化导致结果与框选范围错位。
     const submittedBounds = activeMode.value === 'region' ? boundsPayload() : null
+    // 航线可能被手工修改过，提交前用输入框内容刷新一次地球上的连线。
+    if (submittedFeatureId === 'environment' && activeMode.value === 'route') {
+      const parsed = parseRouteTextPoints(form.routeText)
+      if (parsed.length >= 2) {
+        routeMapPoints.value = parsed
+        routePointAddedAt = parsed.map(() => 0)
+        rebuildRouteTrack()
+      }
+    }
     const response = await dispatchFeature()
     const data = unwrap(response)
     if (submittedFeatureId === 'ocean-front') {
@@ -1415,7 +1887,11 @@ async function submitFeature() {
 onBeforeUnmount(() => {
   props.viewer?.scene?.postRender?.removeEventListener?.(onViewerPostRender)
   stopMapPick({ keepSelection: false })
+  stopCameraGuard()
+  cancelScheduledDoubleClickRestore()
+  restoreViewerDoubleClick()
   removeMapPointMarker()
+  clearRouteTrack()
   clearOceanFrontLayer()
   clearMesoscaleEddyLayer()
   clearFeatureBoundary()
@@ -1463,16 +1939,25 @@ onBeforeUnmount(() => {
 .environment-selection-load { position: absolute; z-index: 27; min-width: 64px; height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; color: #ffe4df; border: 1px solid rgba(255,105,94,.84); border-radius: 4px; background: rgba(62,18,21,.92); box-shadow: 0 6px 18px rgba(0,8,18,.5), 0 0 12px rgba(255,90,82,.18); cursor: pointer; font: 650 11px 'Microsoft YaHei',sans-serif; letter-spacing: 1px; transform: translateX(-50%); }
 .environment-selection-load:hover { color: #fff; border-color: #ff8178; background: rgba(91,25,29,.96); }
 .environment-selection-load > span { width: 8px; height: 8px; border: 1.5px solid #ff6b62; background: rgba(255,90,82,.16); }
-.globe-feature-menus { position: absolute; right: 18px; top: 82px; z-index: 23; width: 220px; display: grid; gap: 8px; color: #c9eefc; font-family: 'Microsoft YaHei', sans-serif; }
-.globe-feature-menu { overflow: hidden; border: 1px solid rgba(46,113,139,.9); border-radius: 8px; background: rgba(5,24,38,.94); box-shadow: 0 12px 30px rgba(0,11,24,.52); backdrop-filter: blur(6px); }
-.feature-menu-title { display: flex; align-items: center; justify-content: space-between; height: 32px; padding: 0 10px; border-bottom: 1px solid rgba(33,72,92,.9); background: linear-gradient(90deg,rgba(17,79,103,.52),rgba(7,29,44,.38)); }
-.feature-menu-title span { display: flex; align-items: center; gap: 7px; color: #d4f4ff; font-size: 11px; font-weight: 600; letter-spacing: .8px; }
+.globe-feature-menus { position: absolute; right: 16px; top: 82px; z-index: 23; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; color: #c9eefc; font-family: 'Microsoft YaHei', sans-serif; }
+.globe-menu-launch { position: relative; width: 52px; height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0; color: #65f0d2; border: 1px solid #218b84; border-radius: 8px; background: #0b1d2ef2; box-shadow: 0 8px 22px #00101d88; font: 9px 'Microsoft YaHei', sans-serif; cursor: pointer; }
+.globe-menu-launch:hover { background: #153b40; }
+.globe-menu-ico { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.globe-menu-dot { position: absolute; right: 7px; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: #496776; }
+.globe-menu-dot.enabled { background: #4ff0b7; box-shadow: 0 0 8px rgba(79,240,183,.8); }
+.globe-feature-menu { width: 286px; max-height: calc(100vh - 150px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid #2b5570; border-radius: 8px; background: #0b1d2ef5; box-shadow: 0 8px 22px #00101d88; backdrop-filter: blur(6px); }
+.feature-menu-title { flex: none; height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid #244052; }
+.feature-menu-title span { display: flex; align-items: center; gap: 7px; color: #7bd9f3; font-size: 12px; font-weight: 600; letter-spacing: .8px; }
 .feature-menu-title span i { width: 7px; height: 7px; border-radius: 50%; background: #55e4ff; box-shadow: 0 0 8px rgba(85,228,255,.85); }
-.feature-menu-title small { color: #638fa4; font: 8px ui-monospace,monospace; letter-spacing: .5px; }
-.feature-button { width: calc(100% - 12px); min-height: 48px; display: flex; align-items: center; gap: 8px; margin: 6px; padding: 6px 8px; color: #9ccbdd; border: 1px solid transparent; border-radius: 6px; background: rgba(8,35,52,.72); text-align: left; cursor: pointer; transition: border-color .16s,background .16s,color .16s; }
-.feature-button:hover,.feature-button.active { color: #e7fbff; border-color: rgba(85,228,255,.7); background: rgba(18,75,96,.82); }
-.environment-feature { min-height: 54px; margin-block: 4px; }
-.feature-icon { display: grid; place-items: center; width: 27px; height: 27px; flex: none; color: #55e4ff; border: 1px solid rgba(85,228,255,.35); border-radius: 6px; background: rgba(9,58,77,.7); font: 18px/1 serif; }
+.feature-menu-title small { margin-left: auto; color: #638fa4; font: 8px ui-monospace,monospace; letter-spacing: .5px; }
+.feature-menu-title .feature-menu-close { width: 26px; height: 26px; display: grid; place-items: center; padding: 0; color: #dc7181; border: 1px solid transparent; border-radius: 4px; background: transparent; cursor: pointer; font-size: 16px; line-height: 1; }
+.feature-menu-title .feature-menu-close:hover { background: #2a1a23; }
+.feature-menu-body { min-height: 0; overflow-y: auto; padding: 4px 8px 8px; scrollbar-width: thin; scrollbar-color: #245f73 #061a28; }
+.feature-button { width: 100%; min-height: 48px; display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 6px; color: #9ccbdd; border: 0; border-bottom: 1px solid #1d3446; border-radius: 0; background: transparent; text-align: left; cursor: pointer; transition: background .16s,color .16s; }
+.feature-button:last-child { border-bottom: 0; }
+.feature-button:hover,.feature-button.active { color: #e7fbff; background: #14313f; }
+.environment-feature { min-height: 52px; }
+.feature-icon { display: grid; place-items: center; width: 26px; height: 26px; flex: none; color: #55e4ff; border: 1px solid rgba(85,228,255,.35); border-radius: 6px; background: rgba(9,58,77,.7); font: 16px/1 serif; }
 .feature-copy { min-width: 0; flex: 1; display: grid; gap: 2px; }
 .feature-copy b { color: inherit; font-size: 11px; font-weight: 600; letter-spacing: .4px; }
 .feature-copy small { overflow: hidden; color: #678fa2; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1481,11 +1966,15 @@ onBeforeUnmount(() => {
 .feature-arrow { color: #4f8ba2; font-size: 18px; }
 .feature-status { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #496776; }
 .feature-status.enabled { background: #4ff0b7; box-shadow: 0 0 8px rgba(79,240,183,.8); }
-.feature-parameter-panel { position: absolute; right: 250px; top: 82px; z-index: 25; width: 336px; max-height: calc(100% - 110px); display: flex; flex-direction: column; overflow: hidden; color: #bde2ef; border: 1px solid rgba(69,150,181,.62); border-radius: 6px; background: rgba(8,29,42,.96); box-shadow: 0 14px 38px rgba(0,8,18,.58); font-family: 'Microsoft YaHei',sans-serif; backdrop-filter: blur(8px); }
-.feature-parameter-panel > header { min-height: 38px; display: flex; align-items: center; justify-content: space-between; padding-left: 13px; color: #dceff6; border-bottom: 1px solid rgba(69,150,181,.28); background: linear-gradient(90deg,rgba(31,83,104,.92),rgba(12,43,58,.94)); }
+.feature-parameter-panel { position: absolute; right: 304px; top: 82px; z-index: 25; width: 336px; min-width: 300px; min-height: 240px; max-width: calc(100% - 320px); max-height: calc(100% - 110px); display: flex; flex-direction: column; overflow: hidden; resize: both; color: #b9d0e4; border: 1px solid #2b5570; border-radius: 8px; background: #0b1d2ef5; box-shadow: 0 8px 22px #00101d88; font-family: 'Microsoft YaHei',sans-serif; backdrop-filter: blur(8px); }
+.feature-parameter-panel.dragging { user-select: none; }
+.feature-parameter-panel > header { flex: none; height: 36px; min-height: 36px; display: flex; align-items: center; justify-content: space-between; padding-left: 12px; color: #7bd9f3; border-bottom: 1px solid #244052; cursor: move; }
+.feature-parameter-panel.dragging > header { cursor: grabbing; }
+.feature-param-resize-handle { position: absolute; z-index: 30; right: 2px; bottom: 2px; width: 13px; height: 13px; pointer-events: none; background: repeating-linear-gradient(135deg, transparent 0 3px, rgba(92,207,224,.78) 3px 4px); clip-path: polygon(100% 0, 100% 100%, 0 100%); }
 .feature-parameter-panel > header span { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; }
 .feature-parameter-panel > header i { color: #55e4ff; font: normal 18px serif; }
-.feature-parameter-panel > header button { width: 38px; height: 38px; border: 0; color: #80a9ba; background: transparent; cursor: pointer; font-size: 22px; }
+.feature-parameter-panel > header button { width: 26px; height: 26px; display: grid; place-items: center; margin-right: 6px; border: 1px solid transparent; border-radius: 4px; color: #dc7181; background: transparent; cursor: pointer; font-size: 16px; line-height: 1; }
+.feature-parameter-panel > header button:hover { background: #2a1a23; }
 .feature-panel-body { min-height: 0; padding: 12px 14px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #245f73 #061a28; }
 .protocol-hint,.mode-note { margin: 0 0 10px; color: #6f9bac; font-size: 9px; line-height: 1.55; }
 .mode-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin-bottom: 12px; padding: 3px; border-radius: 5px; background: #071d2c; }
@@ -1495,6 +1984,9 @@ onBeforeUnmount(() => {
 .map-pick-bar button { height: 29px; color: #a9d3df; border: 1px solid rgba(95,158,184,.42); border-radius: 3px; background: rgba(104,144,165,.18); cursor: pointer; font-size: 11px; }
 .map-pick-bar button:hover,.map-pick-bar button.active { color: #e6fbff; border-color: #2fc4f1; background: rgba(28,112,139,.46); box-shadow: 0 0 0 2px rgba(47,196,241,.1); }
 .map-pick-bar small { color: #668d9d; font-size: 9px; text-align: center; }
+.route-pick-meta { display: flex; align-items: center; gap: 6px; padding-top: 6px; border-top: 1px solid rgba(67,154,183,.22); }
+.route-pick-meta span { min-width: 0; flex: 1; color: #d9d18a; font: 9px ui-monospace,monospace; }
+.route-pick-meta button { height: 22px; padding: 0 7px; font-size: 9px; }
 .parameter-grid { display: grid; grid-template-columns: 1fr; gap: 7px; }
 .parameter-grid label { min-width: 0; display: grid; grid-template-columns: 106px minmax(0,1fr); align-items: center; gap: 8px; min-height: 31px; color: #b5cfdb; font-size: 11px; }
 .parameter-grid label.full { grid-column: auto; grid-template-columns: 1fr; }
@@ -1514,7 +2006,7 @@ onBeforeUnmount(() => {
 .feature-parameter-panel > footer .cancel { color: #82a9b8; border: 1px solid #31586a; background: transparent; }
 .feature-parameter-panel > footer .submit { color: #e9fcff; border: 1px solid #35b9d2; background: #12647e; }
 .feature-parameter-panel > footer .submit:disabled { cursor: wait; opacity: .55; }
-.ocean-front-legend { position: absolute; right: 250px; bottom: 42px; z-index: 24; box-sizing: border-box; width: 300px; padding: 8px 10px; color: #b9dce8; border: 1px solid rgba(56,133,158,.72); border-radius: 6px; background: rgba(5,24,38,.93); box-shadow: 0 8px 24px rgba(0,8,18,.5); font-family: 'Microsoft YaHei',sans-serif; }
+.ocean-front-legend { position: absolute; right: 304px; bottom: 42px; z-index: 24; box-sizing: border-box; width: 300px; padding: 8px 10px; color: #b9dce8; border: 1px solid rgba(56,133,158,.72); border-radius: 6px; background: rgba(5,24,38,.93); box-shadow: 0 8px 24px rgba(0,8,18,.5); font-family: 'Microsoft YaHei',sans-serif; }
 .ocean-front-legend header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 10px; }
 .ocean-front-legend header button { width: 20px; height: 20px; color: #779eae; border: 0; background: transparent; cursor: pointer; font-size: 16px; }
 .ocean-front-gradient { height: 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 2px; background: linear-gradient(90deg,#30123b,#433ea7,#287ddc,#1abcb4,#5cde61,#cadd35,#faa12c,#e24923,#7a0403); }
@@ -1523,7 +2015,7 @@ onBeforeUnmount(() => {
 .ocean-front-axis-key i { width: 28px; height: 0; border-top: 2px solid #000; box-shadow: 0 0 0 1px rgba(255,255,255,.18); }
 .ocean-front-axis-key em { margin-left: auto; color: #668f9f; font: normal 8px ui-monospace,monospace; }
 .ocean-front-legend.with-eddy-legend { bottom: 132px; }
-.mesoscale-eddy-legend { position: absolute; right: 250px; bottom: 42px; z-index: 24; box-sizing: border-box; width: 300px; padding: 8px 10px; color: #b9dce8; border: 1px solid rgba(56,133,158,.72); border-radius: 6px; background: rgba(5,24,38,.93); box-shadow: 0 8px 24px rgba(0,8,18,.5); font-family: 'Microsoft YaHei',sans-serif; }
+.mesoscale-eddy-legend { position: absolute; right: 304px; bottom: 42px; z-index: 24; box-sizing: border-box; width: 300px; padding: 8px 10px; color: #b9dce8; border: 1px solid rgba(56,133,158,.72); border-radius: 6px; background: rgba(5,24,38,.93); box-shadow: 0 8px 24px rgba(0,8,18,.5); font-family: 'Microsoft YaHei',sans-serif; }
 .mesoscale-eddy-legend header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 10px; }
 .mesoscale-eddy-legend header button { width: 20px; height: 20px; color: #779eae; border: 0; background: transparent; cursor: pointer; font-size: 16px; }
 .mesoscale-eddy-gradient { height: 9px; border: 1px solid rgba(255,255,255,.2); border-radius: 2px; background: linear-gradient(90deg,#14349c,#226fd2,#6fb1e8,#ebf4f7,#f4a98b,#d34c3e,#800026); }
@@ -1534,7 +2026,8 @@ onBeforeUnmount(() => {
 .eddy-types i.cold { border-color: #2495ff; }
 .eddy-types i.warm { border-color: #ff4545; }
 .eddy-types time { min-width: 0; margin-left: auto; overflow: hidden; color: #5f899a; font: 8px ui-monospace,monospace; text-overflow: ellipsis; white-space: nowrap; }
-@media(max-height: 760px) { .environment-feature { min-height: 45px; padding-block: 4px; }.feature-copy small { display: none; }.globe-feature-menus { gap: 5px; }.feature-parameter-panel { max-height: calc(100% - 95px); } }
-@media(max-width: 850px) { .globe-feature-menus { right: 8px; top: 70px; width: 190px; }.feature-parameter-panel { right: 206px; top: 70px; width: min(336px, calc(100% - 222px)); }.ocean-front-legend,.mesoscale-eddy-legend { right: 206px; } }
-@media(max-width: 600px) { .feature-parameter-panel { right: 8px; width: calc(100% - 16px); }.parameter-grid { grid-template-columns: 1fr; }.parameter-grid label.full { grid-column: auto; } }
+@media(max-height: 760px) { .environment-feature { min-height: 46px; padding-block: 5px; }.feature-copy small { display: none; }.globe-feature-menus { gap: 5px; }.feature-parameter-panel { max-height: calc(100% - 95px); } }
+@media(max-width: 850px) { .globe-feature-menus { right: 8px; top: 70px; }.globe-feature-menu { width: 260px; }.feature-parameter-panel { right: 270px; top: 70px; width: min(336px, calc(100% - 278px)); max-width: calc(100% - 278px); }.ocean-front-legend,.mesoscale-eddy-legend { right: 270px; width: min(300px, calc(100% - 278px)); } }
+@media(max-width: 600px) { .globe-feature-menu { width: calc(100% - 80px); }.feature-parameter-panel { right: 8px; width: calc(100% - 16px); }.ocean-front-legend,.mesoscale-eddy-legend { right: 8px; width: calc(100% - 16px); }.parameter-grid { grid-template-columns: 1fr; }.parameter-grid label.full { grid-column: auto; } }
 </style>
+

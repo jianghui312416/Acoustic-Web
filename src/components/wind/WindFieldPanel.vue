@@ -1,6 +1,13 @@
 <template>
-  <aside v-if="windFieldState.panelOpen" class="wind-field-panel" :aria-label="`本机 ${flowKind.title} 控制`">
-    <header>
+  <aside
+    v-if="windFieldState.panelOpen"
+    ref="windPanelRef"
+    class="wind-field-panel"
+    :class="{ dragging: windPanelDragging }"
+    :style="windPanelDragStyle"
+    :aria-label="`本机 ${flowKind.title} 控制`"
+  >
+    <header title="拖动移动参数窗口，双击复位" @pointerdown="startWindPanelDrag" @dblclick="resetWindPanelPosition">
       <span><i aria-hidden="true"></i>{{ flowKind.title }}</span>
       <button type="button" title="关闭流场面板" aria-label="关闭流场面板" @click="closeWindFieldPanel">×</button>
     </header>
@@ -115,6 +122,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { useDraggablePanel } from '@/composables/useDraggablePanel.js'
 import {
   FLOW_FIELD_KINDS,
   WIND_COLOR_SCALES,
@@ -132,6 +140,15 @@ import {
   windFieldState,
   windFieldStatus,
 } from '@/modules/wind/windFieldStore.js'
+
+// 参数窗口可拖动；右下角用原生 resize 手柄调整大小。
+const {
+  panelRef: windPanelRef,
+  dragging: windPanelDragging,
+  dragStyle: windPanelDragStyle,
+  startDragging: startWindPanelDrag,
+  resetPanelPosition: resetWindPanelPosition,
+} = useDraggablePanel()
 
 const paletteOptions = Object.values(WIND_COLOR_SCALES)
 const trailOptions = Object.values(WIND_TRAIL_PRESETS)
@@ -183,13 +200,16 @@ function refresh() {
 <style scoped>
 .wind-field-panel {
   position: absolute;
-  right: 250px;
+  right: 68px;
   top: 82px;
   z-index: 24;
   width: 286px;
-  max-width: calc(100% - 36px);
+  min-width: 260px;
+  min-height: 220px;
+  max-width: calc(100% - 84px);
   max-height: calc(100% - 192px);
   overflow-y: auto;
+  resize: both;
   scrollbar-width: thin;
   scrollbar-color: #2e718b transparent;
   padding: 0 10px 9px;
@@ -201,6 +221,7 @@ function refresh() {
   font: 11px 'Microsoft YaHei', sans-serif;
   backdrop-filter: blur(6px);
 }
+.wind-field-panel.dragging { user-select: none; }
 .wind-field-panel header {
   display: flex;
   align-items: center;
@@ -210,7 +231,9 @@ function refresh() {
   padding: 0 10px;
   border-bottom: 1px solid #21485c;
   font-weight: 600;
+  cursor: move;
 }
+.wind-field-panel.dragging header { cursor: grabbing; }
 .wind-field-panel header span { flex: 1; display: flex; align-items: center; gap: 6px; }
 .wind-field-panel header i { width: 7px; height: 7px; border-radius: 50%; background: #55e4ff; box-shadow: 0 0 8px #55e4ff; }
 .wind-field-panel header button {

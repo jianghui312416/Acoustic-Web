@@ -1,7 +1,7 @@
 import { computed, reactive } from 'vue'
 import {
   analyseForecastEnvironmentNoise, analyseRegionalForecastEnvironmentNoise,
-  getRealtimeAis, getRegionalOceanCurrent, getRegionalWeatherForecast,
+  getEnvDataRegion, getRealtimeAis, getRegionalWeatherForecast,
 } from '@/api/soundFieldApi.js'
 import {
   bandNoiseMetricsDb,
@@ -311,25 +311,58 @@ export async function loadRegionalNoiseForecast(options = {}) {
 }
 
 let oceanCurrentRequestGeneration = 0
-let oceanCurrentAbortController = null
 
-/** 请求当前地形范围与滑杆时次最近的HYCOM原生三维海流u/v网格。 */
+function unwrapEnvRegion(response) {
+  return response?.Data?.Units?.[0]?.Response ?? response
+}
+
+function envRegionCurrentTime(value) {
+  const text = String(value || '').trim()
+  if (!text) return ''
+  return text.replace('T', ' ').replace(/Z$/i, '').slice(0, 19)
+}
+
+function currentLayerValues(rows, row, col) {
+  if (!Array.isArray(rows) || rows.length !== row) throw new Error('区域海流返回 data 行列不正确。')
+  return rows.map(values => {
+    if (!Array.isArray(values) || values.length !== col) throw new Error('区域海流返回 data 列数不正确。')
+    return values.map(value => {
+      const number = Number(value)
+      return Number.isFinite(number) && Math.abs(number) < 9990 ? number : Number.NaN
+    })
+  })
+}
+
+function regionGridSlices(region) {
+  const data = region?.data
+  if (!Array.isArray(data) || !data.length) return []
+  const layered = Array.isArray(data[0]) && Array.isArray(data[0][0])
+  return layered ? data : [data]
+}
+
+function regionDepthAxis(region, count) {
+  const raw = region?.depths_m
+  if (Array.isArray(raw)) {
+    const depths = raw.map(Number).filter(Number.isFinite)
+    if (depths.length === count) return depths
+  }
+  return count <= 1 ? [0] : Array.from({ length: count }, (_, index) => index)
+}
+
+/**
+ * 用 GetEnvDataRegion 查询区域海流 U/V（z=-1 返回全部深度层）。
+ * 数据源由后端 DATA_SOURCES.current_u/current_v.mode 决定：file=本地文件，hycom=远端 HYCOM。
+ */
 export async function loadRegionalOceanCurrent(options = {}) {
   const bounds = weatherNoiseState.terrainBounds
-  // 天气/噪声结果加载失败时没有 frame；海流改用当前整点作为回退时间，
-  // 保证海流开关仍可独立打开，不受天气预报结果影响。
-  const forecastTime = overlayForecastTimeIso.value
-    || `${new Date().toISOString().slice(0, 16)}Z`
-  if (!bounds || !forecastTime) return weatherNoiseState.regionalOceanCurrent
-  const key = `${bounds.west},${bounds.south},${bounds.east},${bounds.north}|${forecastTime}`
+  if (!bounds) return weatherNoiseState.regionalOceanCurrent
+  const requestTime = envRegionCurrentTime(overlayForecastTimeIso.value)
+  const key = `region|${bounds.west},${bounds.south},${bounds.east},${bounds.north}|${requestTime}`
   if (!options.force && weatherNoiseState.regionalOceanCurrent &&
       weatherNoiseState.regionalOceanCurrentKey === key) {
     return weatherNoiseState.regionalOceanCurrent
   }
   const generation = ++oceanCurrentRequestGeneration
-  oceanCurrentAbortController?.abort()
-  const requestController = new AbortController()
-  oceanCurrentAbortController = requestController
   if (weatherNoiseState.regionalOceanCurrentKey !== key) {
     weatherNoiseState.regionalOceanCurrent = null
     weatherNoiseState.regionalOceanCurrentKey = ''
@@ -337,17 +370,58 @@ export async function loadRegionalOceanCurrent(options = {}) {
   weatherNoiseState.regionalOceanCurrentLoading = true
   weatherNoiseState.regionalOceanCurrentError = ''
   try {
-    const result = await getRegionalOceanCurrent({
+    const common = {
       bottomLeftX: bounds.west,
       bottomLeftY: bounds.south,
       topRightX: bounds.east,
       topRightY: bounds.north,
-      forecastTime,
-    }, { signal: requestController.signal })
+      dataSource: 'HYCOM',
+      time: requestTime,
+      timeRes: 0,
+      z: -1,
+    }
+    const [uResponse, vResponse] = await Promise.all([
+      getEnvDataRegion({ ...common, dataType: 'DT_ENV_CURRENT_U' }),
+      getEnvDataRegion({ ...common, dataType: 'DT_ENV_CURRENT_V' }),
+    ])
     if (generation !== oceanCurrentRequestGeneration) return null
+    const uRegion = unwrapEnvRegion(uResponse)
+    const vRegion = unwrapEnvRegion(vResponse)
+    const row = Number(uRegion?.row)
+    const col = Number(uRegion?.col)
+    if (row !== Number(vRegion?.row) || col !== Number(vRegion?.col)) {
+      throw new Error('区域海流 U/V 网格不一致。')
+    }
+    const uSlices = regionGridSlices(uRegion)
+    const vSlices = regionGridSlices(vRegion)
+    if (!uSlices.length || uSlices.length !== vSlices.length) {
+      throw new Error('区域海流 U/V 深度层不一致。')
+    }
+    const depths = Array.isArray(uRegion?.depths_m)
+      ? regionDepthAxis(uRegion, uSlices.length)
+      : regionDepthAxis(vRegion, uSlices.length)
+    const uLayers = uSlices.map(slice => currentLayerValues(slice, row, col))
+    const vLayers = vSlices.map(slice => currentLayerValues(slice, row, col))
+    const west = Number(bounds.west)
+    const east = Number(bounds.east)
+    const south = Number(bounds.south)
+    const north = Number(bounds.north)
+    const latitudes = Array.from({ length: row }, (_, index) => (
+      south + (north - south) * (row <= 1 ? 0 : index / (row - 1))
+    ))
+    const longitudes = Array.from({ length: col }, (_, index) => (
+      west + (east - west) * (col <= 1 ? 0 : index / (col - 1))
+    ))
+    const result = {
+      grid: { latitudes, longitudes, bounds: { west, south, east, north } },
+      depths_m: depths,
+      data: { u_mps: uLayers, v_mps: vLayers },
+      validTime: requestTime,
+      source: 'GetEnvDataRegion(DT_ENV_CURRENT_U/V)',
+      resolutionDeg: col > 1 ? Math.abs(east - west) / (col - 1) : 0,
+    }
     weatherNoiseState.regionalOceanCurrent = result
     weatherNoiseState.regionalOceanCurrentKey = key
-    const depths = result.depths_m || []
     const hasSelectedDepth = weatherNoiseState.oceanCurrentDepth !== '' &&
       depths.some(depth => Math.abs(Number(depth) - Number(weatherNoiseState.oceanCurrentDepth)) < 1e-6)
     if (!hasSelectedDepth) {
@@ -355,16 +429,12 @@ export async function loadRegionalOceanCurrent(options = {}) {
     }
     return result
   } catch (error) {
-    if (error?.name === 'AbortError') return null
     if (generation === oceanCurrentRequestGeneration) {
-      weatherNoiseState.regionalOceanCurrentError = error?.message || 'HYCOM区域海流请求失败'
+      weatherNoiseState.regionalOceanCurrentError = error?.message || '区域海流查询失败'
     }
-    console.error('[HYCOM海流覆盖层] 请求失败：', error)
+    console.error('[区域海流] 查询失败：', error)
     return null
   } finally {
-    if (oceanCurrentAbortController === requestController) {
-      oceanCurrentAbortController = null
-    }
     if (generation === oceanCurrentRequestGeneration) {
       weatherNoiseState.regionalOceanCurrentLoading = false
     }

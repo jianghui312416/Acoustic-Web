@@ -52,6 +52,8 @@
       ref="terrainPreviewRef"
       v-show="viewMode === 'terrain'"
       :active="viewMode === 'terrain'"
+      :fps="renderFps"
+      :frame-ms="renderFrameMs"
       :dataset="calcParams.dataset" :time="calcParams.time" :running="loading"
       @station-run="runAtTerrainStation" @station-parameters="loadTerrainStationParameters"
       @station-pick="syncSimulationLocationFromTerrain"
@@ -560,6 +562,7 @@
           <br />结果图层：{{ resultLayerLabel }}
         </p> -->
       </footer>
+      <span class="parameter-window-resize-handle" aria-hidden="true"></span>
     </aside>
 
     <aside v-if="false" ref="parameterPanelRef" class="parameter-window" :class="{ dragging: parameterPanelDragging }" :style="parameterPanelDragStyle">
@@ -13309,6 +13312,9 @@ input[type='range']:disabled {
   top: 70px;
   left: 18px;
   width: 324px;
+  min-width: 280px;
+  min-height: 240px;
+  max-width: calc(100% - 36px);
   max-height: calc(100% - 96px);
   display: flex;
   flex-direction: column;
@@ -13319,6 +13325,19 @@ input[type='range']:disabled {
   box-shadow: 0 0 0 3px rgba(20, 72, 98, 0.22), 0 15px 40px rgba(0, 8, 20, 0.42);
   backdrop-filter: none;
   overflow: hidden;
+  resize: both;
+}
+
+.parameter-window-resize-handle {
+  position: absolute;
+  z-index: 30;
+  right: 2px;
+  bottom: 2px;
+  width: 13px;
+  height: 13px;
+  pointer-events: none;
+  background: repeating-linear-gradient(135deg, transparent 0 3px, rgba(92, 207, 224, 0.78) 3px 4px);
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
 }
 
 .parameter-window.dragging {
