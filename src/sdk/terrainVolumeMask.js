@@ -1,56 +1,15 @@
 /**
- * 用本地 GEBCO 450 m 双线性地形进一步裁剪极坐标声场体。
+ * 用后端 GEBCO 450 m 求解地形进一步裁剪极坐标声场体。
  *
  * Analyse3DTLRD 的 altitudeList 只沿少量扇区提供海底剖面；当传播圆跨过
  * 海岸线时，扇区之间的角向插值仍可能越过真实陆地。本模块在纹理的
- * “方位 × 距离”列上采样 GEBCO 地形：正高程整列视为陆地，负高程还可
+ * “方位 × 距离”列直接复用后端地形：陆地整列屏蔽，负高程还可
  * 作为额外海深约束。仅修改 A 通道，TL 数值和颜色保持原样。
  */
-
-import { loadBathymetry, squareTerrainBounds } from '../utils/bathymetry.js'
 
 const Cesium = window.GeoVis
 
 const EARTH_RADIUS_M = 6371008.8
-const TERRAIN_SPACING_M = 450
-
-export function sampleGebcoGridBilinear(grid, lon, lat) {
-  const width = Number(grid?.width)
-  const height = Number(grid?.height)
-  const bounds = grid?.bounds ?? {}
-  if (!(width > 1 && height > 1) || !grid?.values) return NaN
-  let longitude = Number(lon)
-  const latitude = Number(lat)
-  if (![longitude, latitude, bounds.west, bounds.east, bounds.south, bounds.north].every(Number.isFinite)) return NaN
-  while (longitude < bounds.west) longitude += 360
-  while (longitude > bounds.east) longitude -= 360
-  const x = ((longitude - bounds.west) / (bounds.east - bounds.west)) * (width - 1)
-  // GEBCO frontend grids are stored north -> south.
-  const y = ((bounds.north - latitude) / (bounds.north - bounds.south)) * (height - 1)
-  if (x < 0 || x > width - 1 || y < 0 || y > height - 1) return NaN
-  const x0 = Math.floor(x)
-  const y0 = Math.floor(y)
-  const x1 = Math.min(width - 1, x0 + 1)
-  const y1 = Math.min(height - 1, y0 + 1)
-  const wx = x - x0
-  const wy = y - y0
-  const values = grid.values
-  const samples = [
-    [values[y0 * width + x0], (1 - wx) * (1 - wy)],
-    [values[y0 * width + x1], wx * (1 - wy)],
-    [values[y1 * width + x0], (1 - wx) * wy],
-    [values[y1 * width + x1], wx * wy],
-  ]
-  let weighted = 0
-  let weight = 0
-  for (const [value, part] of samples) {
-    if (Number.isFinite(value) && part > 0) {
-      weighted += Number(value) * part
-      weight += part
-    }
-  }
-  return weight > 0 ? weighted / weight : NaN
-}
 
 function destinationLonLat(lonDeg, latDeg, bearingDeg, distanceM) {
   const angular = Number(distanceM) / EARTH_RADIUS_M
@@ -145,14 +104,14 @@ export async function sampleTerrainProfile(terrainProvider, options = {}) {
 
 /**
  * @param {object} texture decodeTlrdPolarVolume 返回的可变纹理对象
- * @param {object} terrainProvider GeoVis scene.terrainProvider
- * @param {object} [options]
- * @param {number} [options.landThresholdM=1] 高于此海拔视为陆地；0 m 可能代表无海底高程的海面
- * @param {number} [options.chunkSize=1024] 单批地形采样点数
+ * @param {object} terrainProvider 保留的兼容参数；掩膜固定使用后端返回地形
+ * @param {object} [options] 保留的兼容参数
  * @returns {Promise<{supported:boolean,sampledColumns:number,landColumns:number,blockedColumns:number,maskedVoxels:number,visiblePathMaxM:number,sourceOnLand:boolean}>}
  */
 export async function maskVolumeByTerrain(texture, terrainProvider, options = {}) {
   const canSample = texture?.data instanceof Uint8Array
+    && texture?.terrainElevationM instanceof Float32Array
+    && texture?.terrainLandMask instanceof Uint8Array
   if (!canSample) {
     return { supported: false, sampledColumns: 0, landColumns: 0, maskedVoxels: 0, visiblePathMaxM: 0 }
   }
@@ -187,40 +146,26 @@ export async function maskVolumeByTerrain(texture, terrainProvider, options = {}
     }
   }
 
-  const terrainBounds = squareTerrainBounds(
-    { lon: sourceLon, lat: sourceLat },
-    Math.max(0.1, pathMax * 2 / 1000),
-  )
-  const latSpanM = Math.abs(terrainBounds.north - terrainBounds.south) * 111320
-  const lonSpanM = Math.abs(terrainBounds.east - terrainBounds.west) * 111320
-    * Math.max(0.05, Math.cos(sourceLat * Math.PI / 180))
-  const resolution = Math.max(2, Math.min(512,
-    Math.ceil(Math.max(latSpanM, lonSpanM) / TERRAIN_SPACING_M) + 1))
-  const gridLoader = options.loadBathymetry || loadBathymetry
-  const gebcoGrid = await gridLoader(terrainBounds, resolution, { source: 'local' })
-  const sampled = positions.map(position => ({
+  const sampled = positions.map((position, index) => ({
     ...position,
-    height: sampleGebcoGridBilinear(gebcoGrid, position.lon, position.lat),
+    height: Number(texture.terrainElevationM[index]),
+    land: Boolean(texture.terrainLandMask[index]),
   }))
-  const landThresholdM = Number.isFinite(Number(options.landThresholdM))
-    ? Number(options.landThresholdM)
-    : 1
   const depthValues = Array.isArray(texture.depthValues) ? texture.depthValues : []
   let landColumns = 0
   let blockedColumns = 0
   let maskedVoxels = 0
-  const sourceHeight = sampleGebcoGridBilinear(gebcoGrid, sourceLon, sourceLat)
-  const sourceOnLand = Number.isFinite(sourceHeight) && sourceHeight > landThresholdM
+  const sourceOnLand = Boolean(texture.terrainLandMask[0])
 
   for (let y = 0; y < height; y++) {
     let landBarrierReached = false
     for (let x = 0; x < width; x++) {
       const terrainHeight = Number(sampled[y * width + x]?.height)
       if (!Number.isFinite(terrainHeight) && !landBarrierReached) continue
-      const isLand = Number.isFinite(terrainHeight) && terrainHeight > landThresholdM
+      const isLand = Boolean(sampled[y * width + x]?.land)
       if (isLand) landBarrierReached = true
       const isBlockedBehindLand = landBarrierReached && !isLand
-      const terrainWaterDepth = terrainHeight < -landThresholdM ? -terrainHeight : Infinity
+      const terrainWaterDepth = !isLand && terrainHeight < 0 ? -terrainHeight : Infinity
       if (isLand) landColumns++
       else if (isBlockedBehindLand) blockedColumns++
       if (!landBarrierReached && !Number.isFinite(terrainWaterDepth)) continue
@@ -281,8 +226,8 @@ export async function maskVolumeByTerrain(texture, terrainProvider, options = {}
     visibleColumns,
     visiblePathMaxM,
     sourceOnLand,
-    source: gebcoGrid.source || 'GEBCO',
-    spacingM: TERRAIN_SPACING_M,
+    source: 'backend-GEBCO-bilinear-450m',
+    spacingM: 450,
     visibleGeoBounds: Number.isFinite(visibleLonMin)
       ? {
           lonMin: visibleLonMin,

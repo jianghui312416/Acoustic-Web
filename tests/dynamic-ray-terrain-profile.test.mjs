@@ -18,19 +18,7 @@ globalThis.window = {
   },
 }
 
-const { maskVolumeByTerrain, sampleGebcoGridBilinear, sampleTerrainProfile } = await import('../src/sdk/terrainVolumeMask.js')
-
-test('bilinearly samples the north-to-south GEBCO mask grid', () => {
-  const grid = {
-    width: 2,
-    height: 2,
-    bounds: { west: 0, east: 1, south: 0, north: 1 },
-    values: new Float32Array([0, 100, 200, 300]),
-  }
-  assert.equal(sampleGebcoGridBilinear(grid, 0.5, 0.5), 150)
-  assert.equal(sampleGebcoGridBilinear(grid, 0, 1), 0)
-  assert.equal(sampleGebcoGridBilinear(grid, 1, 0), 300)
-})
+const { maskVolumeByTerrain, sampleTerrainProfile } = await import('../src/sdk/terrainVolumeMask.js')
 
 test('samples a finite terrain profile from source to arrow range', async () => {
   const profile = await sampleTerrainProfile(
@@ -61,13 +49,15 @@ test('does not sample an ellipsoid-only terrain provider', async () => {
   assert.equal(profile, null)
 })
 
-test('volume mask uses the local GEBCO grid and keeps land blocking continuous', async () => {
+test('volume mask consumes backend GEBCO columns and keeps land blocking continuous', async () => {
   const texture = {
     width: 3,
     height: 1,
     depth: 2,
     depthValues: [10, 200],
     data: new Uint8Array(3 * 1 * 2 * 4).fill(255),
+    terrainElevationM: new Float32Array([-100, 1, -900]),
+    terrainLandMask: new Uint8Array([0, 1, 0]),
     wedgeMeta: {
       sourceLon: 0,
       sourceLat: 0,
@@ -77,22 +67,9 @@ test('volume mask uses the local GEBCO grid and keeps land blocking continuous',
       pathMaxM: 2000,
     },
   }
-  let requestedSource = null
-  const result = await maskVolumeByTerrain(texture, null, {
-    loadBathymetry: async (bounds, _resolution, options) => {
-      requestedSource = options.source
-      return {
-        width: 2,
-        height: 2,
-        bounds,
-        source: 'test-GEBCO',
-        values: new Float32Array([-100, 100, -100, 100]),
-      }
-    },
-  })
+  const result = await maskVolumeByTerrain(texture, null)
 
-  assert.equal(requestedSource, 'local')
-  assert.equal(result.source, 'test-GEBCO')
+  assert.equal(result.source, 'backend-GEBCO-bilinear-450m')
   assert.equal(result.spacingM, 450)
   assert.equal(result.sourceOnLand, false)
   assert.ok(result.landColumns >= 1)

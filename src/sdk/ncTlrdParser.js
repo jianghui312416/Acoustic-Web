@@ -101,6 +101,8 @@ export class TlrdSoundFieldData {
     this.tl = new Float32Array(0)
     /** @type {number[][]} 海底高程（m，海面 0、向下为负），[sectorIndex][distanceIndex] */
     this.bottom = []
+    /** Backend-authoritative GEBCO terrain mask, aligned with bottom. */
+    this.terrainMask = []
     /** @type {{depth:number[], speed:number[]}} 声速剖面（reconstructDataVS） */
     this.soundProfile = { depth: [], speed: [] }
     /** @type {{validCount:number, invalidWaterCount:number, invalidSubstrateCount:number, valueMin:number, valueMax:number, mean:number}} */
@@ -309,6 +311,17 @@ export function parseAnalyse3DTlrd(json, opts = {}) {
     result.bottom = paired
       .slice(0, sector)
       .map((p) => (Array.isArray(p?.y) ? Array.from(p.y, Number) : []))
+    result.terrainMask = paired
+      .slice(0, sector)
+      .map((p, sectorIndex) => {
+        if (Array.isArray(p?.terrainMask)) {
+          return Array.from(p.terrainMask, value => Number(value) ? 1 : 0)
+        }
+        return Array.from(
+          result.bottom[sectorIndex] ?? [],
+          elevation => (!Number.isFinite(elevation) || elevation >= 0) ? 1 : 0,
+        )
+      })
   }
 
   // ---- TL 体数据（扇区优先：sectorIndex * row + depthIndex）----
@@ -502,16 +515,32 @@ export function decodeTlrdPolarVolume(parsed, opts = {}) {
   // 沿距离轴继续线性采样；严格模式则精确保存原扇区海深。这样海底裁剪不再依赖
   // 离散深度层的 A 通道边界，可先硬裁剪，再在海底上方做透明羽化。
   const bottomNorm = new Uint8Array(height * col)
+  const terrainLandMask = new Uint8Array(height * col)
+  const terrainElevationM = new Float32Array(height * col)
+  terrainElevationM.fill(NaN)
   for (let y = 0; y < height; y++) {
     const s0 = s0Arr[y]
     const s1 = s1Arr[y]
     const fraction = fracArr[y]
     for (let ix = 0; ix < col; ix++) {
+      const land0 = Boolean(parsed.terrainMask?.[s0]?.[ix])
+      const land1 = Boolean(parsed.terrainMask?.[s1]?.[ix])
+      // The complete terrain column follows the nearest backend bearing. This
+      // never invents a second GEBCO elevation in the browser.
+      const useFirst = strictNearest || fraction < 0.5
+      const land = useFirst ? land0 : land1
       const d0 = parsed.seabedDepthAt(s0, ix)
       const d1 = parsed.seabedDepthAt(s1, ix)
-      const depth = Number.isFinite(d0) && Number.isFinite(d1)
-        ? d0 + (d1 - d0) * fraction
-        : Number.isFinite(d0) ? d0 : Number.isFinite(d1) ? d1 : depthMaxM
+      const water0 = !land0 && Number.isFinite(d0)
+      const water1 = !land1 && Number.isFinite(d1)
+      const depth = land
+        ? 0
+        : useFirst
+          ? water0 ? d0 : water1 ? d1 : depthMaxM
+          : water1 ? d1 : water0 ? d0 : depthMaxM
+      const terrainOffset = y * col + ix
+      terrainLandMask[terrainOffset] = land ? 1 : 0
+      terrainElevationM[terrainOffset] = land ? 1 : -depth
       const norm = depthMaxM > depthMinM
         ? Math.max(0, Math.min(255, Math.round(((depth - depthMinM) / (depthMaxM - depthMinM)) * 255)))
         : 255
@@ -622,6 +651,8 @@ export function decodeTlrdPolarVolume(parsed, opts = {}) {
     depthMin: depthMinM,
     depthMax: depthMaxM,
     depthValues,
+    terrainLandMask,
+    terrainElevationM,
     sourceWidth: col,
     sourceHeight: height,
     sourceDepth: row,

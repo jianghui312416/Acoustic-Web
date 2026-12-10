@@ -18,8 +18,8 @@ function fixture() {
         Response: {
           altitudeList: {
             pairedDataVS: [
-              { x: [0, 100], y: [-20, -20] },
-              { x: [0, 100], y: [12, 15] },
+              { x: [0, 100], y: [-20, -20], terrainMask: [0, 0] },
+              { x: [0, 100], y: [12, 15], terrainMask: [1, 1] },
             ],
           },
           loadingTlv: {
@@ -82,6 +82,8 @@ test('strict nearest mode retains finite 200 values at the texture upper end', (
   assert.equal(texture.height, 2, 'one texture row per original sector, no angle interpolation')
   assert.equal(texture.textureFilter, 'nearest')
   assert.equal(texture.strictNearest, true)
+  assert.deepEqual(Array.from(texture.terrainLandMask), [0, 0, 1, 1])
+  assert.deepEqual(Array.from(texture.terrainElevationM), [-20, -20, 1, 1])
   const voxel = (z, y, x) => {
     const o = (((z * texture.height + y) * texture.width + x) * 4)
     return texture.data.slice(o, o + 4)
