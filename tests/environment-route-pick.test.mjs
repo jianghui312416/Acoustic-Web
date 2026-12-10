@@ -75,18 +75,19 @@ test('global route picking adds measurement-like feedback', async () => {
   assert.match(source, /function finishRoutePick\(\{ dropDoubleClick = false \} = \{\}\)/)
 })
 
-test('global right menu collapses into scene-style launchers', async () => {
+test('global right menu collapses and expands params inline', async () => {
   const source = await read('../src/components/environment/GlobeEnvironmentMenus.vue')
   assert.match(source, /class="globe-menu-launch"/)
   assert.match(source, /function openEnvironmentMenu\(\)/)
   assert.match(source, /function closeEnvironmentMenu\(\)/)
-  assert.match(source, /class: 'feature-menu-close'/)
-  // 参数窗口紧贴菜单，且可拖动、右下角可调整大小。
-  assert.match(source, /\.feature-parameter-panel \{ position: absolute; right: 304px;/)
-  assert.match(source, /useDraggablePanel/)
-  assert.match(source, /ref="featurePanelRef"/)
-  assert.match(source, /resize: both/)
-  assert.match(source, /class="feature-param-resize-handle"/)
+  assert.match(source, /class="feature-menu-close"/)
+  assert.match(source, /\.feature-menu-close \{[^}]*margin-left: auto/)
+  // 参数在菜单内向下展开，不再向左弹出独立窗口。
+  assert.match(source, /class="environment-feature-group"/)
+  assert.match(source, /class="environment-inline-params"/)
+  assert.match(source, /class="inline-actions"/)
+  assert.match(source, /function toggleFeaturePanel\(id\)/)
+  assert.doesNotMatch(source, /class="feature-parameter-panel"/)
 })
 
 test('popup parameter windows are draggable and resizable at the bottom-right', async () => {

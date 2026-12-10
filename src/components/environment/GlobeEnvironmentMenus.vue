@@ -31,7 +31,11 @@
     </button>
 
     <aside v-if="motionMenuOpen" class="globe-feature-menu motion-menu" aria-label="全球视图动效显示菜单">
-      <MenuHeader title="动效显示" subtitle="全球视图" closable @close="closeMotionMenu" />
+      <header class="feature-menu-title">
+        <span><i aria-hidden="true"></i>动效显示</span>
+        <small>全球视图</small>
+        <button type="button" class="feature-menu-close" aria-label="收起动效显示" @click="closeMotionMenu">×</button>
+      </header>
       <div class="feature-menu-body">
         <button
           type="button"
@@ -49,26 +53,134 @@
     </aside>
 
     <aside v-if="environmentMenuOpen" class="globe-feature-menu environment-menu" aria-label="全球视图环境特征菜单">
-      <MenuHeader title="环境特征" subtitle="分析查询" closable @close="closeEnvironmentMenu" />
+      <header class="feature-menu-title">
+        <span><i aria-hidden="true"></i>环境特征</span>
+        <button type="button" class="feature-menu-close" aria-label="收起环境特征" @click="closeEnvironmentMenu">×</button>
+      </header>
       <div class="feature-menu-body">
-        <button
+        <div
           v-for="feature in FEATURES"
           :key="feature.id"
-          type="button"
-          class="feature-button environment-feature"
-          :class="{ active: activeFeatureId === feature.id }"
-          @click="openFeature(feature.id)"
+          class="environment-feature-group"
+          :class="{ open: activeFeatureId === feature.id }"
         >
-          <span class="feature-icon" aria-hidden="true">{{ feature.icon }}</span>
-          <span class="feature-copy">
-            <b>{{ feature.label }}</b>
-            <small>{{ feature.description }}</small>
-            <span class="mode-badges">
-              <em v-for="mode in feature.modes" :key="mode">{{ MODE_LABELS[mode] }}</em>
+          <button
+            type="button"
+            class="feature-button environment-feature"
+            :class="{ active: activeFeatureId === feature.id }"
+            :aria-expanded="activeFeatureId === feature.id"
+            @click="toggleFeaturePanel(feature.id)"
+          >
+            <span class="feature-icon" aria-hidden="true">{{ feature.icon }}</span>
+            <span class="feature-copy">
+              <b>{{ feature.label }}</b>
+              <small>{{ feature.description }}</small>
+              <span class="mode-badges">
+                <em v-for="mode in feature.modes" :key="mode">{{ MODE_LABELS[mode] }}</em>
+              </span>
             </span>
-          </span>
-        <span class="feature-arrow" aria-hidden="true">›</span>
-        </button>
+            <span class="feature-arrow" :class="{ open: activeFeatureId === feature.id }" aria-hidden="true">›</span>
+          </button>
+
+          <div v-if="activeFeatureId === feature.id" class="environment-inline-params">
+            <nav v-if="activeFeature.modes.length > 1" class="mode-tabs" aria-label="查询范围">
+              <button
+                v-for="mode in activeFeature.modes"
+                :key="mode"
+                type="button"
+                :class="{ active: activeMode === mode }"
+                @click="activeMode = mode"
+              >{{ MODE_LABELS[mode] }}</button>
+            </nav>
+
+            <div v-if="activeMode === 'point' || activeMode === 'region'" class="map-pick-bar">
+              <button type="button" :class="{ active: mapPickActive }" @click="toggleMapPick">
+                <span aria-hidden="true">{{ activeMode === 'region' ? '▱' : '⌖' }}</span>
+                {{ mapPickActive ? '取消地图选取' : activeMode === 'region' ? '鼠标框选范围' : '在地球上取点' }}
+              </button>
+              <small>{{ mapPickActive ? mapPickHint : '也可以直接输入下方经纬度' }}</small>
+            </div>
+            <div v-else-if="activeMode === 'route'" class="map-pick-bar route-pick-bar">
+              <button type="button" :class="{ active: mapPickActive }" @click="toggleMapPick">
+                <span aria-hidden="true">⋮</span>
+                {{ mapPickActive ? '结束地图航线取点' : '在地球上取航线点' }}
+              </button>
+              <small>{{ mapPickActive ? mapPickHint : (routeMapPoints.length ? '可继续取点，或直接修改下方经纬度' : '也可以直接输入下方经纬度') }}</small>
+              <div v-if="routeMapPoints.length" class="route-pick-meta">
+                <span>已取 {{ routeMapPoints.length }} 点<template v-if="routeDistanceLabel"> · 总长 {{ routeDistanceLabel }}</template></span>
+                <button type="button" @click="undoRouteMapPoint">撤销</button>
+                <button type="button" @click="clearRouteMapPoints">清空</button>
+              </div>
+            </div>
+
+            <div class="parameter-grid">
+              <label><span>数据源</span><input v-model="form.dataSource" disabled /></label>
+              <label><span>数据时间</span><input v-model="form.time" type="datetime-local" step="1" /></label>
+
+              <template v-if="activeFeature.id === 'environment'">
+                <label><span>数据类型</span>
+                  <select v-model="form.dataType">
+                    <option value="DT_ENV_SOUND">声速</option>
+                    <option value="DT_ENV_TEMP">温度</option>
+                    <option value="DT_ENV_SALT">盐度</option>
+                    <option value="DT_ENV_DENS">密度</option>
+                    <option value="DT_ENV_CURRENT">海流</option>
+                  </select>
+                </label>
+              </template>
+
+              <template v-if="activeMode === 'point'">
+                <label><span>经度 coordX</span><input v-model.number="form.coordX" type="number" min="-180" max="180" step="0.01" /></label>
+                <label><span>纬度 coordY</span><input v-model.number="form.coordY" type="number" min="-90" max="90" step="0.01" /></label>
+              </template>
+
+              <template v-else-if="activeMode === 'route'">
+                <label class="full"><span>航线点 points</span><textarea v-model="form.routeText" rows="5" placeholder="每行一个点：经度, 纬度\n116.0, 16.0\n117.0, 17.0"></textarea><small>至少两个点，按顺序生成 [{ x, y }]</small></label>
+              </template>
+
+              <template v-else>
+                <label><span>左下经度</span><input v-model.number="form.bottomLeftX" type="number" min="-180" max="180" step="0.01" /></label>
+                <label><span>左下纬度</span><input v-model.number="form.bottomLeftY" type="number" min="-90" max="90" step="0.01" /></label>
+                <label><span>右上经度</span><input v-model.number="form.topRightX" type="number" min="-180" max="360" step="0.01" /></label>
+                <label><span>右上纬度</span><input v-model.number="form.topRightY" type="number" min="-90" max="90" step="0.01" /></label>
+                <label v-if="activeFeature.id === 'environment'"><span>查询深度 z (m)</span><input v-model.number="form.z" type="number" min="0" step="1" /></label>
+              </template>
+
+              <template v-if="activeFeature.id === 'mixed-layer'">
+                <label><span>分析深度 (m)</span><input v-model.number="form.analysisDepth" type="number" min="1" step="1" /></label>
+                <label><span>密度阈值</span><input v-model.number="form.densityThreshold" type="number" min="0.001" step="0.01" /></label>
+              </template>
+
+              <template v-if="activeFeature.id === 'waveguide'">
+                <label><span>声源深度 (m)</span><input v-model.number="form.srcDepth" type="number" min="1" step="1" /></label>
+                <label><span>频率下限 (Hz)</span><input v-model.number="form.minFreq" type="number" min="1" step="1" /></label>
+                <label><span>频率上限 (Hz)</span><input v-model.number="form.maxFreq" type="number" min="1" step="1" /></label>
+                <label><span>最小发射角 (°)</span><input v-model.number="form.minDegree" type="number" min="-90" max="90" step="1" /></label>
+                <label><span>最大发射角 (°)</span><input v-model.number="form.maxDegree" type="number" min="-90" max="90" step="1" /></label>
+                <label><span>扫描频率下限</span><input v-model.number="form.minScanFreq" type="number" min="0.1" step="0.1" /></label>
+                <label><span>扫描频率上限</span><input v-model.number="form.maxScanFreq" type="number" min="0.1" step="0.1" /></label>
+              </template>
+
+              <label v-if="activeFeature.id === 'ocean-front'"><span>分析要素</span>
+                <select v-model="form.frontDataType">
+                  <option value="DT_ENV_TEMP">温度锋</option>
+                  <option value="DT_ENV_SALT">盐度锋</option>
+                  <option value="DT_ENV_DENS">密度锋</option>
+                </select>
+              </label>
+              <label v-if="activeFeature.id === 'eddy'"><span>连续天数</span><input v-model.number="form.dayCount" type="number" min="1" max="366" step="1" /></label>
+            </div>
+
+            <p v-if="errorText" class="submit-message error">{{ errorText }}</p>
+            <p v-else-if="resultSummary" class="submit-message success">{{ resultSummary }}</p>
+            <details v-if="resultJson" class="result-details"><summary>查看接口响应</summary><pre>{{ resultJson }}</pre></details>
+
+            <div class="inline-actions">
+              <button type="button" class="inline-cancel" @click="closePanel">取消</button>
+              <button type="button" class="inline-submit" :disabled="submitting" @click="submitFeature">{{ submitting ? '查询中…' : '开始查询' }}</button>
+            </div>
+          </div>
+        </div>
       </div>
     </aside>
   </div>
@@ -128,124 +240,6 @@
     <span aria-hidden="true"></span>加载
   </button>
 
-  <section
-    v-if="activeFeature"
-    ref="featurePanelRef"
-    class="feature-parameter-panel"
-    :class="{ dragging: featurePanelDragging }"
-    :style="featurePanelDragStyle"
-    role="dialog"
-    :aria-label="`${activeFeature.label}参数`"
-  >
-    <header title="拖动移动参数窗口，双击复位" @pointerdown="startFeaturePanelDrag" @dblclick="resetFeaturePanelPosition">
-      <span><i aria-hidden="true">{{ activeFeature.icon }}</i>{{ activeFeature.label }}</span>
-      <button type="button" aria-label="关闭环境特征参数" @click="closePanel">×</button>
-    </header>
-
-    <div class="feature-panel-body">
-      <p class="protocol-hint">{{ activeFeature.protocol }}</p>
-      <nav v-if="activeFeature.modes.length > 1" class="mode-tabs" aria-label="查询范围">
-        <button
-          v-for="mode in activeFeature.modes"
-          :key="mode"
-          type="button"
-          :class="{ active: activeMode === mode }"
-          @click="activeMode = mode"
-        >{{ MODE_LABELS[mode] }}</button>
-      </nav>
-
-      <div v-if="activeMode === 'point' || activeMode === 'region'" class="map-pick-bar">
-        <button type="button" :class="{ active: mapPickActive }" @click="toggleMapPick">
-          <span aria-hidden="true">{{ activeMode === 'region' ? '▱' : '⌖' }}</span>
-          {{ mapPickActive ? '取消地图选取' : activeMode === 'region' ? '鼠标框选范围' : '在地球上取点' }}
-        </button>
-        <small>{{ mapPickActive ? mapPickHint : '也可以直接输入下方经纬度' }}</small>
-      </div>
-      <div v-else-if="activeMode === 'route'" class="map-pick-bar route-pick-bar">
-        <button type="button" :class="{ active: mapPickActive }" @click="toggleMapPick">
-    <span aria-hidden="true"></span>加载
-          {{ mapPickActive ? '结束地图航线取点' : '在地球上取航线点' }}
-        </button>
-        <small>{{ mapPickActive ? mapPickHint : (routeMapPoints.length ? '可继续取点，或直接修改下方经纬度' : '也可以直接输入下方经纬度') }}</small>
-        <div v-if="routeMapPoints.length" class="route-pick-meta">
-          <span>已取 {{ routeMapPoints.length }} 点<template v-if="routeDistanceLabel"> · 总长 {{ routeDistanceLabel }}</template></span>
-          <button type="button" @click="undoRouteMapPoint">撤销</button>
-          <button type="button" @click="clearRouteMapPoints">清空</button>
-        </div>
-      </div>
-
-      <div class="parameter-grid">
-        <label><span>数据源</span><input v-model="form.dataSource" disabled /></label>
-        <label><span>数据时间</span><input v-model="form.time" type="datetime-local" step="1" /></label>
-
-        <template v-if="activeFeature.id === 'environment'">
-          <label><span>数据类型</span>
-            <select v-model="form.dataType">
-              <option value="DT_ENV_SOUND">声速</option>
-              <option value="DT_ENV_TEMP">温度</option>
-              <option value="DT_ENV_SALT">盐度</option>
-              <option value="DT_ENV_DENS">密度</option>
-              <option value="DT_ENV_CURRENT">海流</option>
-            </select>
-          </label>
-          <!-- <label><span>时间偏移</span><input value="0" disabled /><small>timeRes，协议固定为 0</small></label> -->
-        </template>
-
-        <template v-if="activeMode === 'point'">
-          <label><span>经度 coordX</span><input v-model.number="form.coordX" type="number" min="-180" max="180" step="0.01" /></label>
-          <label><span>纬度 coordY</span><input v-model.number="form.coordY" type="number" min="-90" max="90" step="0.01" /></label>
-        </template>
-
-        <template v-else-if="activeMode === 'route'">
-          <label class="full"><span>航线点 points</span><textarea v-model="form.routeText" rows="5" placeholder="每行一个点：经度, 纬度\n116.0, 16.0\n117.0, 17.0"></textarea><small>至少两个点，按顺序生成 [{ x, y }]</small></label>
-        </template>
-
-        <template v-else>
-          <label><span>左下经度</span><input v-model.number="form.bottomLeftX" type="number" min="-180" max="180" step="0.01" /></label>
-          <label><span>左下纬度</span><input v-model.number="form.bottomLeftY" type="number" min="-90" max="90" step="0.01" /></label>
-          <label><span>右上经度</span><input v-model.number="form.topRightX" type="number" min="-180" max="360" step="0.01" /></label>
-          <label><span>右上纬度</span><input v-model.number="form.topRightY" type="number" min="-90" max="90" step="0.01" /></label>
-          <label v-if="activeFeature.id === 'environment'"><span>查询深度 z (m)</span><input v-model.number="form.z" type="number" min="0" step="1" /></label>
-        </template>
-
-        <template v-if="activeFeature.id === 'mixed-layer'">
-          <label><span>分析深度 (m)</span><input v-model.number="form.analysisDepth" type="number" min="1" step="1" /></label>
-          <label><span>密度阈值</span><input v-model.number="form.densityThreshold" type="number" min="0.001" step="0.01" /></label>
-        </template>
-
-        <template v-if="activeFeature.id === 'waveguide'">
-          <label><span>声源深度 (m)</span><input v-model.number="form.srcDepth" type="number" min="1" step="1" /></label>
-          <label><span>频率下限 (Hz)</span><input v-model.number="form.minFreq" type="number" min="1" step="1" /></label>
-          <label><span>频率上限 (Hz)</span><input v-model.number="form.maxFreq" type="number" min="1" step="1" /></label>
-          <label><span>最小发射角 (°)</span><input v-model.number="form.minDegree" type="number" min="-90" max="90" step="1" /></label>
-          <label><span>最大发射角 (°)</span><input v-model.number="form.maxDegree" type="number" min="-90" max="90" step="1" /></label>
-          <label><span>扫描频率下限</span><input v-model.number="form.minScanFreq" type="number" min="0.1" step="0.1" /></label>
-          <label><span>扫描频率上限</span><input v-model.number="form.maxScanFreq" type="number" min="0.1" step="0.1" /></label>
-        </template>
-
-        <label v-if="activeFeature.id === 'ocean-front'"><span>分析要素</span>
-          <select v-model="form.frontDataType">
-            <option value="DT_ENV_TEMP">温度锋</option>
-            <option value="DT_ENV_SALT">盐度锋</option>
-            <option value="DT_ENV_DENS">密度锋</option>
-          </select>
-        </label>
-        <label v-if="activeFeature.id === 'eddy'"><span>连续天数</span><input v-model.number="form.dayCount" type="number" min="1" max="366" step="1" /></label>
-      </div>
-
-      <p v-if="activeFeature.id === 'sound-layer' && activeMode === 'region'" class="mode-note">区域声跃层将拆分为最多 5 × 5 个 AnalyseSoundLayer 单点协议请求。</p>
-      <p v-if="errorText" class="submit-message error">{{ errorText }}</p>
-      <p v-else-if="resultSummary" class="submit-message success">{{ resultSummary }}</p>
-      <details v-if="resultJson" class="result-details"><summary>查看接口响应</summary><pre>{{ resultJson }}</pre></details>
-    </div>
-
-    <footer>
-      <span>{{ activeFeature.endpoint }}</span>
-      <button type="button" class="cancel" @click="closePanel">取消</button>
-      <button type="button" class="submit" :disabled="submitting" @click="submitFeature">{{ submitting ? '查询中…' : '开始查询' }}</button>
-    </footer>
-    <span class="feature-param-resize-handle" aria-hidden="true"></span>
-  </section>
 
   <aside v-if="oceanFrontLegend" class="ocean-front-legend" :class="{ 'with-eddy-legend': mesoscaleEddyLegend }" aria-label="海洋锋强度图例">
         <header><span>海洋锋强度</span><button type="button" title="移除海洋锋图层" @click="removeOceanFrontLayer">×</button></header>
@@ -263,7 +257,7 @@
 </template>
 
 <script setup>
-import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { Cesium } from '@/utils/cesium.js'
 import { buildOceanFrontImage } from '@/utils/oceanFrontOverlay.js'
 import { buildSeaLevelAnomalyImage } from '@/utils/mesoscaleEddyOverlay.js'
@@ -288,7 +282,6 @@ import {
   getEnvDataStation,
 } from '@/api/soundFieldApi.js'
 import { toggleWindFieldPanel, windFieldState } from '@/modules/wind/windFieldStore.js'
-import { useDraggablePanel } from '@/composables/useDraggablePanel.js'
 import { formatDistanceKm, greatCircleDistanceKm, terrainBoundsKm } from '@/utils/terrainPreview.js'
 
 const props = defineProps({
@@ -296,42 +289,16 @@ const props = defineProps({
 })
 const emit = defineEmits(['load-terrain'])
 
-// 参数窗口可拖动；右下角用原生 resize 手柄调整大小。
-const {
-  panelRef: featurePanelRef,
-  dragging: featurePanelDragging,
-  dragStyle: featurePanelDragStyle,
-  startDragging: startFeaturePanelDrag,
-  resetPanelPosition: resetFeaturePanelPosition,
-} = useDraggablePanel()
 
-const MenuHeader = defineComponent({
-  props: { title: String, subtitle: String, closable: Boolean },
-  emits: ['close'],
-  setup(props, { emit }) {
-    return () => h('header', { class: 'feature-menu-title' }, [
-      h('span', [h('i', { 'aria-hidden': 'true' }), props.title]),
-      h('small', props.subtitle),
-      props.closable
-        ? h('button', {
-          type: 'button',
-          class: 'feature-menu-close',
-          'aria-label': `收起${props.title || ''}`,
-          onClick: () => emit('close'),
-        }, '×')
-        : null,
-    ])
-  },
-})
 
 const MODE_LABELS = Object.freeze({ point: '单点', route: '航线', region: '区域' })
 const FEATURES = Object.freeze([
-  { id: 'environment', label: '环境查询', icon: '⌖', description: '温盐声速等环境场', modes: ['point', 'route', 'region'], endpoint: 'GetEnvDataStation / Route / Region', protocol: '按环境数据接口协议查询指定数据类型；区域查询需提供深度 z。' },
-  { id: 'mixed-layer', label: '海表混合层', icon: '≋', description: '混合层深度与均值', modes: ['point', 'region'], endpoint: 'AnalyseArcticMixedLayer · SN 16', protocol: '密度阈值法提取海表混合层，默认分析至 200 m。' },
-  { id: 'sound-layer', label: '声跃层', icon: '↯', description: '声速梯度跃层识别', modes: ['point', 'region'], endpoint: 'AnalyseSoundLayer · SN 16', protocol: '后端接口为单点协议；区域模式由前端生成规则网格并逐点调用。' },
-  { id: 'waveguide', label: '波导特征', icon: '⌁', description: '声道轴与截止频率', modes: ['point'], endpoint: 'AnalyseWaveguide · SN 16', protocol: '分析指定位置的声道轴、波导截止频率及有效模态。' },
-  { id: 'ocean-front', label: '海洋峰', icon: '∿', description: '海洋表层锋区域分析', modes: ['region'], endpoint: 'AnalyseOceanFront · SN 145', protocol: '后端 AnalyseOceanFront：查询区域经纬跨度均不得小于 0.5°。' },
-  { id: 'eddy', label: '中尺度涡', icon: '◉', description: '涡旋识别与轨迹', modes: ['region'], endpoint: 'AnalysePetEddy · SN 145', protocol: '查询区域经纬跨度均不得小于 1°，连续天数为 1–366。' },
+  { id: 'environment', label: '环境查询', icon: '⌖', description: '温盐声速等环境场', modes: ['point', 'route', 'region'], endpoint: 'GetEnvDataStation / Route / Region' },
+  { id: 'mixed-layer', label: '海表混合层', icon: '≋', description: '混合层深度与均值', modes: ['point', 'region'], endpoint: 'AnalyseArcticMixedLayer · SN 16' },
+  { id: 'sound-layer', label: '声跃层', icon: '↯', description: '声速梯度跃层识别', modes: ['point', 'region'], endpoint: 'AnalyseSoundLayer · SN 16' },
+  { id: 'waveguide', label: '波导特征', icon: '⌁', description: '声道轴与截止频率', modes: ['point'], endpoint: 'AnalyseWaveguide · SN 16' },
+  { id: 'ocean-front', label: '海洋峰', icon: '∿', description: '海洋表层锋区域分析', modes: ['region'], endpoint: 'AnalyseOceanFront · SN 145' },
+  { id: 'eddy', label: '中尺度涡', icon: '◉', description: '涡旋识别与轨迹', modes: ['region'], endpoint: 'AnalysePetEddy · SN 145' },
 ])
 
 const SELECTION_HANDLES = Object.freeze([
@@ -1677,6 +1644,14 @@ function openFeature(id) {
   activeFeatureId.value = id
   activeMode.value = feature.modes[0]
 }
+// 菜单内点击特征：已展开则收起，否则在当前位置向下展开参数。
+function toggleFeaturePanel(id) {
+  if (activeFeatureId.value === id) {
+    closePanel()
+    return
+  }
+  openFeature(id)
+}
 function openMotionMenu() {
   environmentMenuOpen.value = false
   if (activeFeatureId.value) closePanel()
@@ -1949,8 +1924,8 @@ onBeforeUnmount(() => {
 .feature-menu-title { flex: none; height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid #244052; }
 .feature-menu-title span { display: flex; align-items: center; gap: 7px; color: #7bd9f3; font-size: 12px; font-weight: 600; letter-spacing: .8px; }
 .feature-menu-title span i { width: 7px; height: 7px; border-radius: 50%; background: #55e4ff; box-shadow: 0 0 8px rgba(85,228,255,.85); }
-.feature-menu-title small { margin-left: auto; color: #638fa4; font: 8px ui-monospace,monospace; letter-spacing: .5px; }
-.feature-menu-title .feature-menu-close { width: 26px; height: 26px; display: grid; place-items: center; padding: 0; color: #dc7181; border: 1px solid transparent; border-radius: 4px; background: transparent; cursor: pointer; font-size: 16px; line-height: 1; }
+.feature-menu-title small { margin-left: 2px; color: #638fa4; font: 8px ui-monospace,monospace; letter-spacing: .5px; }
+.feature-menu-title .feature-menu-close { width: 26px; height: 26px; display: grid; place-items: center; margin-left: auto; padding: 0; color: #dc7181; border: 1px solid transparent; border-radius: 4px; background: transparent; cursor: pointer; font-size: 16px; line-height: 1; }
 .feature-menu-title .feature-menu-close:hover { background: #2a1a23; }
 .feature-menu-body { min-height: 0; overflow-y: auto; padding: 4px 8px 8px; scrollbar-width: thin; scrollbar-color: #245f73 #061a28; }
 .feature-button { width: 100%; min-height: 48px; display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 6px; color: #9ccbdd; border: 0; border-bottom: 1px solid #1d3446; border-radius: 0; background: transparent; text-align: left; cursor: pointer; transition: background .16s,color .16s; }
@@ -1963,20 +1938,21 @@ onBeforeUnmount(() => {
 .feature-copy small { overflow: hidden; color: #678fa2; font-size: 8px; text-overflow: ellipsis; white-space: nowrap; }
 .mode-badges { display: flex; gap: 3px; margin-top: 2px; }
 .mode-badges em { padding: 1px 4px; color: #72b9ce; border: 1px solid rgba(74,154,181,.3); border-radius: 3px; font: normal 7px sans-serif; }
-.feature-arrow { color: #4f8ba2; font-size: 18px; }
+.feature-arrow { color: #4f8ba2; font-size: 18px; transition: transform .16s; }
+.feature-arrow.open { transform: rotate(90deg); }
 .feature-status { width: 7px; height: 7px; flex: none; border-radius: 50%; background: #496776; }
 .feature-status.enabled { background: #4ff0b7; box-shadow: 0 0 8px rgba(79,240,183,.8); }
-.feature-parameter-panel { position: absolute; right: 304px; top: 82px; z-index: 25; width: 336px; min-width: 300px; min-height: 240px; max-width: calc(100% - 320px); max-height: calc(100% - 110px); display: flex; flex-direction: column; overflow: hidden; resize: both; color: #b9d0e4; border: 1px solid #2b5570; border-radius: 8px; background: #0b1d2ef5; box-shadow: 0 8px 22px #00101d88; font-family: 'Microsoft YaHei',sans-serif; backdrop-filter: blur(8px); }
-.feature-parameter-panel.dragging { user-select: none; }
-.feature-parameter-panel > header { flex: none; height: 36px; min-height: 36px; display: flex; align-items: center; justify-content: space-between; padding-left: 12px; color: #7bd9f3; border-bottom: 1px solid #244052; cursor: move; }
-.feature-parameter-panel.dragging > header { cursor: grabbing; }
-.feature-param-resize-handle { position: absolute; z-index: 30; right: 2px; bottom: 2px; width: 13px; height: 13px; pointer-events: none; background: repeating-linear-gradient(135deg, transparent 0 3px, rgba(92,207,224,.78) 3px 4px); clip-path: polygon(100% 0, 100% 100%, 0 100%); }
-.feature-parameter-panel > header span { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; }
-.feature-parameter-panel > header i { color: #55e4ff; font: normal 18px serif; }
-.feature-parameter-panel > header button { width: 26px; height: 26px; display: grid; place-items: center; margin-right: 6px; border: 1px solid transparent; border-radius: 4px; color: #dc7181; background: transparent; cursor: pointer; font-size: 16px; line-height: 1; }
-.feature-parameter-panel > header button:hover { background: #2a1a23; }
+.environment-feature-group { border-bottom: 1px solid #1d3446; }
+.environment-feature-group:last-child { border-bottom: 0; }
+.environment-feature-group.open { background: #081d2b; }
+.environment-feature-group .feature-button { border-bottom: 0; }
+.environment-inline-params { display: grid; gap: 8px; padding: 0 8px 10px 10px; background: #081d2b; }
+.inline-actions { display: flex; justify-content: flex-end; gap: 7px; padding-top: 2px; }
+.inline-cancel,.inline-submit { height: 27px; padding: 0 12px; border-radius: 4px; cursor: pointer; font-size: 10px; }
+.inline-cancel { color: #82a9b8; border: 1px solid #31586a; background: transparent; }
+.inline-submit { color: #e9fcff; border: 1px solid #35b9d2; background: #12647e; }
+.inline-submit:disabled { cursor: wait; opacity: .55; }
 .feature-panel-body { min-height: 0; padding: 12px 14px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #245f73 #061a28; }
-.protocol-hint,.mode-note { margin: 0 0 10px; color: #6f9bac; font-size: 9px; line-height: 1.55; }
 .mode-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin-bottom: 12px; padding: 3px; border-radius: 5px; background: #071d2c; }
 .mode-tabs button { height: 25px; color: #6f9bac; border: 0; border-radius: 4px; background: transparent; cursor: pointer; font-size: 10px; }
 .mode-tabs button.active { color: #e3faff; background: #155873; box-shadow: inset 0 0 0 1px #2b86a5; }
@@ -1993,6 +1969,8 @@ onBeforeUnmount(() => {
 .parameter-grid input,.parameter-grid select,.parameter-grid textarea { box-sizing: border-box; width: 100%; min-height: 28px; padding: 4px 7px; color: #dceff6; border: 1px solid rgba(95,158,184,.32); border-radius: 3px; outline: none; background: rgba(104,144,165,.22); font: 11px ui-monospace,monospace; }
 .parameter-grid textarea { resize: vertical; line-height: 1.55; }
 .parameter-grid input:focus,.parameter-grid select:focus,.parameter-grid textarea:focus { border-color: #45cbe4; box-shadow: 0 0 0 2px rgba(69,203,228,.12); }
+.parameter-grid select option { color: #dceff6; background: #0b2635; }
+.parameter-grid select option:checked { color: #e6fbff; background: #155873; }
 .parameter-grid input:disabled { color: #6d91a0; background: #0b2635; }
 .parameter-grid label small { grid-column: 2; color: #527889; font-size: 8px; }
 .submit-message { margin: 11px 0 0; padding: 7px 9px; border-radius: 4px; font-size: 9px; }
@@ -2000,12 +1978,7 @@ onBeforeUnmount(() => {
 .submit-message.success { color: #78efc1; border: 1px solid #257b65; background: rgba(17,76,62,.35); }
 .result-details { margin-top: 8px; color: #72a9bc; font-size: 9px; }
 .result-details pre { max-height: 190px; overflow: auto; padding: 8px; color: #a6d7e6; border: 1px solid #214b5e; border-radius: 4px; background: #041722; font: 8px/1.45 ui-monospace,monospace; white-space: pre-wrap; }
-.feature-parameter-panel > footer { min-height: 43px; display: flex; align-items: center; gap: 7px; padding: 0 10px; border-top: 1px solid #214d60; background: #071e2d; }
-.feature-parameter-panel > footer span { min-width: 0; flex: 1; overflow: hidden; color: #50798a; font: 8px ui-monospace,monospace; text-overflow: ellipsis; white-space: nowrap; }
-.feature-parameter-panel > footer button { height: 27px; padding: 0 12px; border-radius: 4px; cursor: pointer; font-size: 10px; }
-.feature-parameter-panel > footer .cancel { color: #82a9b8; border: 1px solid #31586a; background: transparent; }
-.feature-parameter-panel > footer .submit { color: #e9fcff; border: 1px solid #35b9d2; background: #12647e; }
-.feature-parameter-panel > footer .submit:disabled { cursor: wait; opacity: .55; }
+
 .ocean-front-legend { position: absolute; right: 304px; bottom: 42px; z-index: 24; box-sizing: border-box; width: 300px; padding: 8px 10px; color: #b9dce8; border: 1px solid rgba(56,133,158,.72); border-radius: 6px; background: rgba(5,24,38,.93); box-shadow: 0 8px 24px rgba(0,8,18,.5); font-family: 'Microsoft YaHei',sans-serif; }
 .ocean-front-legend header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 10px; }
 .ocean-front-legend header button { width: 20px; height: 20px; color: #779eae; border: 0; background: transparent; cursor: pointer; font-size: 16px; }
@@ -2026,8 +1999,8 @@ onBeforeUnmount(() => {
 .eddy-types i.cold { border-color: #2495ff; }
 .eddy-types i.warm { border-color: #ff4545; }
 .eddy-types time { min-width: 0; margin-left: auto; overflow: hidden; color: #5f899a; font: 8px ui-monospace,monospace; text-overflow: ellipsis; white-space: nowrap; }
-@media(max-height: 760px) { .environment-feature { min-height: 46px; padding-block: 5px; }.feature-copy small { display: none; }.globe-feature-menus { gap: 5px; }.feature-parameter-panel { max-height: calc(100% - 95px); } }
-@media(max-width: 850px) { .globe-feature-menus { right: 8px; top: 70px; }.globe-feature-menu { width: 260px; }.feature-parameter-panel { right: 270px; top: 70px; width: min(336px, calc(100% - 278px)); max-width: calc(100% - 278px); }.ocean-front-legend,.mesoscale-eddy-legend { right: 270px; width: min(300px, calc(100% - 278px)); } }
-@media(max-width: 600px) { .globe-feature-menu { width: calc(100% - 80px); }.feature-parameter-panel { right: 8px; width: calc(100% - 16px); }.ocean-front-legend,.mesoscale-eddy-legend { right: 8px; width: calc(100% - 16px); }.parameter-grid { grid-template-columns: 1fr; }.parameter-grid label.full { grid-column: auto; } }
+@media(max-height: 760px) { .environment-feature { min-height: 46px; padding-block: 5px; }.feature-copy small { display: none; }.globe-feature-menus { gap: 5px; } }
+@media(max-width: 850px) { .globe-feature-menus { right: 8px; top: 70px; }.globe-feature-menu { width: 260px; }.ocean-front-legend,.mesoscale-eddy-legend { right: 270px; width: min(300px, calc(100% - 278px)); } }
+@media(max-width: 600px) { .globe-feature-menu { width: calc(100% - 80px); }.ocean-front-legend,.mesoscale-eddy-legend { right: 8px; width: calc(100% - 16px); }.parameter-grid { grid-template-columns: 1fr; }.parameter-grid label.full { grid-column: auto; } }
 </style>
 
