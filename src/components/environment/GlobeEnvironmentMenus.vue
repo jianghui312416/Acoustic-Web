@@ -1893,17 +1893,48 @@ function renderMesoscaleEddyLayer(payload, queryBounds) {
 }
 
 // 切换到另一个特征时，清掉上一个特征的临时取点/框选，但保留其面板与参数。
-function leaveActiveFeature(id) {
-  if (activeFeatureId.value && activeFeatureId.value !== id) {
-    stopMapPick({ keepSelection: false })
-    removeMapPointMarker()
-    forgetFeatureSelection()
+/**
+ * 新特征继承上一个特征的公共查询位置：点/区域/数据源与时间，
+ * 区域优先使用当前仍在地球上显示、可按“加载”的选框。
+ */
+function copySharedCoords(targetId) {
+  const sourceId = activeFeatureId.value
+  if (!sourceId || sourceId === targetId) return
+  const source = stateOf(sourceId)
+  const target = stateOf(targetId)
+  target.form.dataSource = source.form.dataSource
+  target.form.time = source.form.time
+  target.form.coordX = source.form.coordX
+  target.form.coordY = source.form.coordY
+  target.form.z = source.form.z
+  if (selectionComplete.value && selectedBounds) {
+    target.form.bottomLeftX = selectedBounds.west
+    target.form.bottomLeftY = selectedBounds.south
+    target.form.topRightX = selectedBounds.east
+    target.form.topRightY = selectedBounds.north
+  } else {
+    target.form.bottomLeftX = source.form.bottomLeftX
+    target.form.bottomLeftY = source.form.bottomLeftY
+    target.form.topRightX = source.form.topRightX
+    target.form.topRightY = source.form.topRightY
   }
+}
+function leaveActiveFeature(id) {
+  if (!activeFeatureId.value || activeFeatureId.value === id) return
+  // 结束上一个特征的临时取点，但保留选框/点标记，方便直接沿用“加载”。
+  if (mapPickActive.value) stopMapPick({ keepSelection: true })
+  copySharedCoords(id)
 }
 function openFeature(id) {
   const feature = FEATURES.find(item => item.id === id)
   if (!feature) return
-  leaveActiveFeature(id)
+  const switching = activeFeatureId.value && activeFeatureId.value !== id
+  if (switching) {
+    leaveActiveFeature(id)
+    // 查询范围跟随上一个特征：有区域选框则进入区域，有点则进入点。
+    const sourceMode = (selectionComplete.value && selectedBounds) ? 'region' : stateOf(activeFeatureId.value).mode
+    stateOf(id).mode = feature.modes.includes(sourceMode) ? sourceMode : feature.modes[0]
+  }
   if (!expandedFeatureIds.value.includes(id)) {
     expandedFeatureIds.value = [...expandedFeatureIds.value, id]
   }
@@ -1943,9 +1974,13 @@ function setFeatureMode(id, mode) {
     activeFeatureId.value = id
     return
   }
-  // 同一特征切换范围时也要结束旧的地图取点，避免旧处理器继续写入新表单。
-  stopMapPick({ keepSelection: false })
-  removeMapPointMarker()
+  // 切到区域且已有选框时沿用同一区域，保留边框和“加载”按钮。
+  const keepRegion = mode === 'region' && selectionComplete.value && Boolean(selectedBounds)
+  if (!keepRegion) {
+    // 同一特征切换范围时也要结束旧的地图取点，避免旧处理器继续写入新表单。
+    stopMapPick({ keepSelection: false })
+    removeMapPointMarker()
+  }
   activeFeatureId.value = id
   state.mode = mode
   state.error = ''
@@ -1956,7 +1991,18 @@ function setFeatureMode(id, mode) {
     routeMapPoints.value = []
     routePointAddedAt = []
   }
-  forgetFeatureSelection()
+  if (keepRegion) {
+    state.form.bottomLeftX = selectedBounds.west
+    state.form.bottomLeftY = selectedBounds.south
+    state.form.topRightX = selectedBounds.east
+    state.form.topRightY = selectedBounds.north
+    selectionGeoLocked.value = true
+    ensureSelectionEntity()
+    projectSelectionToScreen()
+    liveViewer()?.scene?.requestRender?.()
+  } else {
+    forgetFeatureSelection()
+  }
 }
 function toggleFeatureMapPick(id) {
   const pickingThis = mapPickActive.value && pickFeatureId.value === id

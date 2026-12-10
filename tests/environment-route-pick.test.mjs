@@ -88,6 +88,10 @@ test('global right menu collapses and expands params inline', async () => {
   assert.match(source, /class="inline-actions"/)
   assert.match(source, /function toggleFeaturePanel\(id\)/)
   assert.doesNotMatch(source, /class="feature-parameter-panel"/)
+  // 打开另一特征时继承相同的点/区域，并保留“加载”。
+  assert.match(source, /function copySharedCoords\(targetId\)/)
+  assert.match(source, /selectionComplete\.value && selectedBounds/)
+  assert.match(source, /stopMapPick\(\{ keepSelection: true \}\)/)
   // 图层显隐与场景模式一致，取消按钮移除。
   assert.match(source, /environmentFeatureOverlayState\.layers\[feature\.id === 'ocean-front'/)
   assert.match(source, /function applyOverlayVisibility\(\)/)
