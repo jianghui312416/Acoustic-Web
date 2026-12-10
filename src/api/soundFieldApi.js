@@ -439,21 +439,6 @@ export function analyse2dDynamicRTRD(params) {
   )
 }
 
-/** 从二维动态声线的一次组合响应中取出可交给 TL 解析器的门户响应。 */
-export function dynamicRayTransmissionLossResponse(portalResponse) {
-  const units = portalResponse?.Data?.Units
-  const unit = Array.isArray(units) ? units[0] : null
-  const transmissionLoss = unit?.Response?.transmissionLoss
-  if (!transmissionLoss) throw new Error('二维动态声线响应缺少传播损失结果')
-  return {
-    ...portalResponse,
-    Data: {
-      ...portalResponse.Data,
-      Units: [{ ...unit, Response: transmissionLoss }],
-    },
-  }
-}
-
 /** 冰区二维动态声线轨迹 (SN=19 → AnalyseIce2DRTRDDynamic)，请求体同 `analyseIce2dRTRD`。 */
 export function analyseIce2dDynamicRTRD(params) {
   return callPortal(

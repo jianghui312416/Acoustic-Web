@@ -230,9 +230,9 @@ test('多航线各自显示方向方位线并可计算真实方位二维切面�
   assert.match(view, /for \(const layer of visibleFieldDirectionLayers\.value\)/)
   assert.match(view, /activeSignalSliceRouteId/)
   assert.match(view, /loadExactBearing2dSlice\(source, sliceParams, \{[\s\S]*?fieldTaskId:/)
-  // Bellhop 一次动态声线请求同时返回 TL；Kraken/RAM 才单独请求二维 TL。
-  assert.match(view, /rayJson = ice \? await analyseIce2dDynamicRTRD[\s\S]*?tlJson = dynamicRayTransmissionLossResponse\(rayJson\)/)
-  assert.match(view, /else \{[\s\S]*?tlJson = await analyse2dTLRDByModel\(payload, model, ice\)/)
+  // 二维 TL 与动态声线分接口串行请求：先 TL，后声线。
+  assert.match(view, /const tlJson = await analyse2dTLRDByModel\(payload, model, ice\)[\s\S]*?rayJson = ice \? await analyseIce2dDynamicRTRD/)
+  assert.match(view, /async function load2dData\(\)[\s\S]*?const tlJson = await analyse2dTLRDByModel[\s\S]*?render2dFieldOnEarth\(raySourceData\.value\)[\s\S]*?await analyseIce2dDynamicRTRD/)
   assert.match(view, /fieldTaskId: currentJobId\.value/)
   assert.match(view, /fieldTaskId: layer\.jobId/)
   // 二维切面按钮让最新“声线数”参与动态声线重算。

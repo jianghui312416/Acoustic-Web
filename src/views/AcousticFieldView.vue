@@ -1651,7 +1651,6 @@ import {
   analyseIce2dRTRD,
   analyse2dDynamicRTRD,
   analyseIce2dDynamicRTRD,
-  dynamicRayTransmissionLossResponse,
   analyse3dDynamicRTRD,
   analyseIce3dDynamicRTRD,
   portalPluginForModel,
@@ -8907,7 +8906,8 @@ async function loadExactBearing2dSlice(source, params = null, options = {}) {
   payload.coherent = Boolean(baseParams.coherent)
   const ice = String(baseParams.regionType || calcParams.value.regionType) === 'ice'
   const model = String(baseParams.model || calcParams.value.model || 'bellhop').toLowerCase()
-  let tlJson = null
+  // TL 与声线使用独立接口：先完成二维传播损失，再请求动态声线。
+  const tlJson = await analyse2dTLRDByModel(payload, model, ice)
   let rayJson = null
   if (model === 'bellhop') {
     const rayPayload = { ...payload }
@@ -8918,15 +8918,6 @@ async function loadExactBearing2dSlice(source, params = null, options = {}) {
       rangeNm,
     )
     rayJson = ice ? await analyseIce2dDynamicRTRD(rayPayload) : await analyse2dDynamicRTRD(rayPayload)
-    // 二维声线请求不携带相干性；但二维切面的 TL 必须按当前相干性单独计算，
-    // 否则相干三维体对应的切面会变成非相干 TL。
-    const coherent = payload.coherent
-    tlJson = coherent
-      ? await analyse2dTLRDByModel(payload, model, ice)
-      : dynamicRayTransmissionLossResponse(rayJson)
-  } else {
-    // Kraken / RAM 没有动态声线，只按需计算当前方位的二维 TL。
-    tlJson = await analyse2dTLRDByModel(payload, model, ice)
   }
   // 单独保存真实方位的二维剖面，不覆盖三维场的 raySourceData / 历史层 field，
   // 避免破坏三维体渲染；切面图表优先使用这份精确数据。
@@ -11341,21 +11332,11 @@ async function load2dData() {
       rtimeRes: 0,
     })
     const ice = calcParams.value.regionType === 'ice'
-    let tlJson = null
+    loadingMessage.value = '正在加载二维传播损失…'
+    const tlJson = await analyse2dTLRDByModel(payload, calcParams.value.model, ice)
     let rayJson = null
-    if (isRayModel.value) {
-      const rayPayload = { ...payload }
-      await attachRayTerrainProfile(rayPayload, calcParams.value, azimuth, fieldRangeNm)
-      // Bellhop 二维声场只执行一次动态声线求解；同一响应同时提供 TL 与声线，
-      // 因而只产生一个声场任务 ID 和一个方位目录。
-      rayJson = ice ? await analyseIce2dDynamicRTRD(rayPayload) : await analyse2dDynamicRTRD(rayPayload)
-      tlJson = dynamicRayTransmissionLossResponse(rayJson)
-    } else {
-      tlJson = await analyse2dTLRDByModel(payload, calcParams.value.model, ice)
-    }
-
     raySourceData.value = adapt2dTlResponse(tlJson, azimuth)
-    staticRayData.value = rayJson
+    staticRayData.value = null
     sourcePoint.value = {
       lon: Number(calcParams.value.coordX),
       lat: Number(calcParams.value.coordY),
@@ -11373,11 +11354,34 @@ async function load2dData() {
     }
     receiverArrayMarker.value = { ...defaultReceiver }
     syncEnvironmentNoiseReceiver(defaultReceiver)
+    statusText.value = ``
+    render2dFieldOnEarth(raySourceData.value)
+    focus2dField()
+    cleanGlobeView.value = false
+    parameterPanelOpen.value = false
+    resultPanelOpen.value = true
+    await nextTick()
+    const tlJobId = String(tlJson?.Data?.TaskId || '').trim()
+    if (isRayModel.value) {
+      loadingMessage.value = '二维传播损失已加载，正在加载动态声线…'
+      const rayPayload = { ...payload }
+      await attachRayTerrainProfile(rayPayload, calcParams.value, azimuth, fieldRangeNm)
+      try {
+        rayJson = ice
+          ? await analyseIce2dDynamicRTRD(rayPayload)
+          : await analyse2dDynamicRTRD(rayPayload)
+        staticRayData.value = rayJson
+      } catch (rayError) {
+        console.error('[2D Dynamic Ray]', rayError)
+        runtimeError.value = `二维传播损失已加载；动态声线加载失败：${rayError?.message || String(rayError)}`
+      }
+    }
+    const rayJobId = String(rayJson?.Data?.TaskId || '').trim()
     publishPropagationLink({
-      bellhopJobId: isRayModel.value ? String(rayJson?.Data?.TaskId || '').trim() : '',
-      rayJobId: isRayModel.value ? String(rayJson?.Data?.TaskId || '').trim() : '',
+      bellhopJobId: rayJobId,
+      rayJobId,
       rayInterface: calcParams.value.rayInterface,
-      reusable: isRayModel.value,
+      reusable: Boolean(rayJobId),
       model: calcParams.value.model,
       ice,
       source: {
@@ -11392,14 +11396,6 @@ async function load2dData() {
       portalParams: payload,
     })
     void loadBottomTypesForRoute({ bearingDeg: azimuth, distanceM: fieldRangeNm * 1852 })
-    statusText.value = ``
-    render2dFieldOnEarth(raySourceData.value)
-    focus2dField()
-    cleanGlobeView.value = false
-    parameterPanelOpen.value = false
-    resultPanelOpen.value = true
-    const tlJobId = String(tlJson?.Data?.TaskId || '').trim()
-    const rayJobId = String(rayJson?.Data?.TaskId || '').trim()
     if (tlJobId) {
       // 仅登记到当前会话；点击“保存当前工作区”后才持久化。
       upsertWorkspaceResultRef({

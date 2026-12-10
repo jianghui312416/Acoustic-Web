@@ -11,31 +11,12 @@ const {
   analyseIce2dRTRD,
   analyse2dDynamicRTRD,
   analyseIce2dDynamicRTRD,
-  dynamicRayTransmissionLossResponse,
   analyse3dDynamicRTRD,
   analyseIce3dDynamicRTRD,
   analyseEnvironmentNoise,
   getDatasetList,
   getDatasetTimeList,
 } = await import('../src/api/soundFieldApi.js')
-
-test('extracts TL from the combined dynamic-ray response without another request', () => {
-  const portal = {
-    Data: {
-      Units: [{
-        Plugin: 'Analyse2DRTRDDynamic',
-        ResultCode: 0,
-        Response: {
-          frames: [{ time: 0 }],
-          transmissionLoss: { transLossData: { size: 2 } },
-        },
-      }],
-    },
-  }
-  const tlPortal = dynamicRayTransmissionLossResponse(portal)
-  assert.deepEqual(tlPortal.Data.Units[0].Response, { transLossData: { size: 2 } })
-  assert.deepEqual(portal.Data.Units[0].Response.frames, [{ time: 0 }])
-})
 
 test('uses a dedicated ten-minute timeout only for acoustic calculations', () => {
   assert.equal(SOUND_FIELD_TIMEOUT_MS, 600_000)
