@@ -179,7 +179,7 @@
     <DynamicAnalysisControls @run="$emit('run-dynamic')" />
 
     <nav>
-      <button type="button" class="run-action" :disabled="busy" @click="dynamic ? $emit('run-dynamic') : $emit('run')">
+      <button type="button" class="run-action" :disabled="busy" @click="$emit('run')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7Z" fill="currentColor" /></svg>
         <span>运行</span>
       </button>
@@ -253,9 +253,8 @@ function applyCoordEdit() {
   coordOriginal.value = null
   coordEditing.value = false
   coordDraft.value = ''
-  // 动态声场按动态分析重算，普通声场按普通仿真运行。
-  if (props.dynamic) emit('run-dynamic')
-  else emit('run')
+  // 参数卡片里的“运行”始终执行普通仿真；动态分析只由“动态分析”菜单触发。
+  emit('run')
 }
 const maxDepthM = computed(() => Math.max(1, Math.round(depthM.value)))
 const bathyText = computed(() => (Number.isFinite(depthM.value) ? `${maxDepthM.value} m` : '—'))

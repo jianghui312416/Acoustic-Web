@@ -3303,7 +3303,8 @@ async function runHistoryDynamic2dSlice(layer) {
       profile: record.profile,
       soundField: layer.field,
       soundProfile: record.profile.soundProfile || layer.field?.soundProfile || null,
-      label: layer.time || '时间未记录',
+      // 动态切面标题保留该声场自己的维度帧标签（时间/频率/深度），不要用运行时间。
+      label: labels[index] || record.label || layer.time || '时间未记录',
       accent: layer.accent,
       minimized: false,
       kind: 'history',
@@ -10650,6 +10651,41 @@ function onDepthExagChange() {
  * 旧 SoundField 实例及其原始 TL 纹理继续保留；新计算使用新的实例，因此不会
  * 因 setVolume/destroy 覆盖上一声场，也不会重新执行旧任务。
  */
+/** 当前声场归档后，把已打开的当前二维切面窗口迁移到该历史声场 id，保证历史滑杆还能控制切面。 */
+function migrateCurrentSliceWindowToHistory(layer, previousFieldId) {
+  const nextFieldId = `history:${layer?.id || ''}`
+  if (!layer?.id) return
+  const tokens = new Set([
+    String(previousFieldId || ''),
+    currentFieldWindowId(),
+    `current:${CURRENT_RUN_PANEL_ID}`,
+  ].filter(Boolean))
+  const wins = signalSliceWindows.value.filter(item => (
+    tokens.has(item.fieldId) && String(item.fieldId || '').startsWith('current:')
+  ))
+  if (!wins.length) return
+  const dynamic2d = Array.isArray(layer.dynamic2dFrames) ? layer.dynamic2dFrames : []
+  const dynamicIndex = Math.max(0, Math.min(
+    Math.max(0, dynamic2d.length - 1),
+    Math.round(Number(layer.dynamicIndex) || 0),
+  ))
+  const frameLabel = layer.dynamic
+    ? layer.dynamicLabels?.[dynamicIndex] || dynamic2d[dynamicIndex]?.label || ''
+    : ''
+  for (const win of wins) {
+    updateSignalSliceWindow(win.id, {
+      fieldId: nextFieldId,
+      kind: 'history',
+      soundField: layer.field,
+      soundProfile: win.soundProfile || layer.field?.soundProfile || null,
+      // 优先保留当前动态帧的维度标签，而不是归档时刻的运行时间。
+      label: frameLabel || win.label || layer.time,
+      accent: layer.accent,
+    })
+  }
+  if (tokens.has(activeSignalSliceRouteId.value)) activeSignalSliceRouteId.value = nextFieldId
+}
+
 function archiveCurrent3dRun() {
   if (!soundField?.loaded || !raySourceData.value || !volumeData.value) return
   let field = null
@@ -10661,6 +10697,7 @@ function archiveCurrent3dRun() {
     depth: Number(rawSource?.depth_m ?? rawSource?.depth) || 0,
   }
   if (!Number.isFinite(source.lon) || !Number.isFinite(source.lat)) return
+  const previousSliceFieldId = currentFieldSliceId()
   const id = `run-${Date.now()}-${runHistoryLayers.value.length + 1}`
   // 归档参数必须锁定到该声场自己的声源 / 深度 / 距离；否则之后重新补算历史声线
   // 会误用新一次运行的坐标，导致多个声场显示同一份动态声线数据。
@@ -10697,7 +10734,9 @@ function archiveCurrent3dRun() {
         }))
       : [],
     dynamicIndex: Math.max(0, Math.round(Number(dynamicAnalysisControls.sliderIndex) || 0)),
-    dynamic2dFrames: [],
+    dynamic2dFrames: currentFieldIsDynamic.value && dynamic2dFrames.value.length
+      ? [...dynamic2dFrames.value]
+      : [],
     jobId: currentJobId.value || undefined,
     windowOwnerId: currentFieldWindowId(),
     field,
@@ -10742,6 +10781,9 @@ function archiveCurrent3dRun() {
     appliedDynamicGroupIndices.set(layer.id, layer.dynamicIndex)
     removeDynamicGroup('current')
   }
+  // 当前声场的二维切面窗口原本挂在 current:<jobId> 下，归档后改挂到 history:<layerId>，
+  // 这样该历史声场的滑杆继续调用 applyHistoryDynamicFrame 时能找到并更新这个切面。
+  migrateCurrentSliceWindowToHistory(layer, previousSliceFieldId)
   currentJobId.value = ''
   // 再次计算后保持原声场为活动对象：方向方位线 / 剖切继续落在刚归档的声场上，
   // 新结果作为独立图层显示；只有点击该图层的「二维切面」按钮才切到新声场。
@@ -11110,7 +11152,11 @@ function applyHistoryDynamicFrame(layerId, index) {
     const windowId = `history:${layerId}`
     const win = signalSliceWindows.value.find(item => item.fieldId === windowId)
     if (win && frame2d?.profile) {
-      updateSignalSliceWindow(win.id, { profile: frame2d.profile, label: layer.time || '时间未记录' })
+      updateSignalSliceWindow(win.id, {
+        profile: frame2d.profile,
+        // 跟随该动态声场滑杆时，标题继续显示当前帧的维度值（时间/频率/深度）。
+        label: layer.dynamicLabels?.[index2d] || frame2d.label || layer.time || '时间未记录',
+      })
     }
   }
 }
