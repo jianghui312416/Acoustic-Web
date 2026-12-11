@@ -10856,6 +10856,19 @@ async function runDynamicField(options = {}) {
   // 重新运行动态分析会替换当前动态声场，移除其旧滑杆分组。
   removeDynamicGroup('current')
   terrainRunTime.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+  // 动态声场一开始运行就显示声场胶囊（计算中），而不是等全部帧算完才出现。
+  if (props.viewMode === 'terrain' && analysisMode.value === '3d') {
+    terrainRunVisible.value = true
+    terrainRunMinimized.value = false
+    terrainAnchor.value = null
+    terrainSource.value = {
+      lon: Number(calcParams.value.coordX),
+      lat: Number(calcParams.value.coordY),
+      depth: Number(calcParams.value.srcDepth),
+    }
+    terrainRadiusKm.value = Math.max(0.1, Number(calcParams.value.range) * 1.852)
+    currentFieldIsDynamic.value = true
+  }
   try {
     if (!soundField) throw new Error('Cesium 未就绪，请稍后重试')
     await detectModelSeaIce()
